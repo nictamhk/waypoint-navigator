@@ -12,7 +12,7 @@ public enum LocationAuthorization: String, Sendable, Equatable {
 /// - Needs `NSLocationWhenInUseUsageDescription` in the app's Info.
 /// - Background updates are enabled only if `UIBackgroundModes` contains "location"; setting
 ///   `allowsBackgroundLocationUpdates` without it raises an exception, so this is checked first.
-public final class CoreLocationService: NSObject, CLLocationManagerDelegate, LocationServicing, @unchecked Sendable {
+public final class CoreLocationService: NSObject, CLLocationManagerDelegate, LocationAuthorizationProviding, @unchecked Sendable {
     public struct Configuration: Sendable {
         public var desiredAccuracy: CLLocationAccuracy = kCLLocationAccuracyBestForNavigation
         public var activityType: CLActivityType = .automotiveNavigation

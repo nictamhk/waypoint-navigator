@@ -3,6 +3,32 @@ import Observation
 import NavigationCore
 import CoreLocation
 
+enum RouteSnapshotConversionError: LocalizedError {
+    case incompleteRoute
+    case missingGeometry(leg: Int)
+    case invalidGeometry(leg: Int)
+    case disconnectedLegs(afterLeg: Int, gap: Double)
+    case invalidLegMetadata(leg: Int)
+    case invalidMergedGeometry
+
+    var errorDescription: String? {
+        switch self {
+        case .incompleteRoute:
+            return "The route is incomplete. Wait for every driving leg to finish calculating."
+        case .missingGeometry(let leg):
+            return "Driving leg \(leg + 1) has no route geometry. Recalculate the route."
+        case .invalidGeometry(let leg):
+            return "Driving leg \(leg + 1) has invalid or zero-length route geometry."
+        case .disconnectedLegs(let leg, let gap):
+            return "Driving legs \(leg + 1) and \(leg + 2) are disconnected by about \(Int(gap.rounded())) m. Recalculate the route."
+        case .invalidLegMetadata(let leg):
+            return "Driving leg \(leg + 1) has invalid distance or travel time."
+        case .invalidMergedGeometry:
+            return "The calculated route geometry cannot be used for navigation."
+        }
+    }
+}
+
 /// Holds the waypoints and the driving legs between them.
 /// Asks Apple Maps for one leg at a time, and remembers legs it has already fetched.
 @MainActor
@@ -14,6 +40,8 @@ final class RouteViewModel {
     private(set) var saveMessage: String?
     private(set) var savedRoute: SavedRoute?
     private(set) var isRefreshingSavedRoute = false
+    private(set) var isRefreshingRoute = false
+    private(set) var routeRefreshError: String?
     private(set) var shouldOfferOSMRetry = false
     private(set) var etaRetrySecondsRemaining: Int?
 
@@ -50,6 +78,147 @@ final class RouteViewModel {
 
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
     var totalTravelTime: TimeInterval { legs.reduce(0) { $0 + $1.travelTime } }
+
+    /// Converts the current calculated planner route without requesting directions again.
+    /// Throws when the route is incomplete or its calculated polylines cannot form one route.
+    func navigationSnapshot(plannedDeparture requestedDeparture: Date? = nil) throws -> RouteSnapshot {
+        let orderedLegs = legs
+        guard waypoints.count >= 2, orderedLegs.count == waypoints.count - 1 else {
+            throw RouteSnapshotConversionError.incompleteRoute
+        }
+
+        var vertices: [GeoCoordinate] = []
+        var legEndVertexIndices: [Int] = []
+        for (index, leg) in orderedLegs.enumerated() {
+            guard leg.key.from == waypoints[index].id,
+                  leg.key.to == waypoints[index + 1].id else {
+                throw RouteSnapshotConversionError.incompleteRoute
+            }
+            guard leg.distance.isFinite, leg.distance >= 0,
+                  leg.travelTime.isFinite, leg.travelTime >= 0 else {
+                throw RouteSnapshotConversionError.invalidLegMetadata(leg: index)
+            }
+
+            let coordinates = Self.coordinates(in: leg.polyline)
+            guard coordinates.count >= 2 else {
+                throw RouteSnapshotConversionError.missingGeometry(leg: index)
+            }
+            let points = coordinates.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
+            guard points.allSatisfy(Self.isValidCoordinate) else {
+                throw RouteSnapshotConversionError.invalidGeometry(leg: index)
+            }
+            let legLength = zip(points, points.dropFirst()).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
+            guard legLength.isFinite, legLength > 0 else {
+                throw RouteSnapshotConversionError.invalidGeometry(leg: index)
+            }
+
+            if let previous = vertices.last {
+                let gap = previous.distance(to: points[0])
+                // Directions for adjacent legs should meet at the shared waypoint. A small
+                // snap discrepancy is retained as a short connector; a large one is invalid.
+                guard gap.isFinite else { throw RouteSnapshotConversionError.invalidMergedGeometry }
+                guard gap <= 100 else {
+                    throw RouteSnapshotConversionError.disconnectedLegs(afterLeg: index - 1, gap: gap)
+                }
+                if gap >= 0.01 { vertices.append(points[0]) }
+            } else {
+                vertices.append(points[0])
+            }
+            for point in points.dropFirst() {
+                if let previous = vertices.last, previous.distance(to: point) < 0.01 { continue }
+                vertices.append(point)
+            }
+            guard let endIndex = vertices.indices.last,
+                  endIndex > (legEndVertexIndices.last ?? -1) else {
+                throw RouteSnapshotConversionError.invalidGeometry(leg: index)
+            }
+            legEndVertexIndices.append(endIndex)
+        }
+
+        guard vertices.count >= 2 else { throw RouteSnapshotConversionError.invalidMergedGeometry }
+        let geometry = RouteGeometry(vertices: vertices, legEndVertexIndices: legEndVertexIndices)
+        guard geometry.totalLength.isFinite, geometry.totalLength > 0,
+              legEndVertexIndices.count == orderedLegs.count else {
+            throw RouteSnapshotConversionError.invalidMergedGeometry
+        }
+
+        guard waypoints.allSatisfy({ Self.isValidCoordinate(GeoCoordinate($0.coordinate)) }) else {
+            throw RouteSnapshotConversionError.invalidMergedGeometry
+        }
+
+        let savedWaypointByID = Dictionary((savedRoute?.waypoints ?? []).map { ($0.id, $0) },
+                                           uniquingKeysWith: { first, _ in first })
+        // A reversed preset has valid original waypoint IDs but its original schedule no longer
+        // applies. Only carry its stored ETAs forward when the current order matches the saved one.
+        let isOriginalPresetOrder = savedRoute.map { route in
+            route.waypoints.map(\.id) == waypoints.map(\.id)
+        } ?? false
+        let departure = requestedDeparture
+            ?? (isOriginalPresetOrder ? waypoints.first.flatMap { savedWaypointByID[$0.id]?.estimatedArrival } : nil)
+            ?? .now
+
+        let navigationWaypoints = waypoints.enumerated().map { index, waypoint in
+            let source: Waypoint.Source
+            if index == 0 { source = .origin }
+            else if index == waypoints.count - 1 { source = .destination }
+            else { source = waypoint.names.isEmpty ? .manual : .generated }
+
+            var nameValues = waypoint.names.filter { $0.key != "default" }
+            if let title = waypoint.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                nameValues["en"] = nameValues["en"] ?? title
+            }
+            if let defaultName = waypoint.names["default"], nameValues["en"] == nil {
+                nameValues["en"] = defaultName
+            }
+            let fallback = index == 0 ? "Origin" : (index == waypoints.count - 1 ? "Destination" : "Stop \(index)")
+            let name = LocalizedText(nameValues.isEmpty ? ["en": fallback] : nameValues)
+            let nameSource: Waypoint.NameSource = waypoint.names.isEmpty
+                ? (waypoint.title == nil ? .placeholder : .user)
+                : .landmark
+            return Waypoint(id: waypoint.id, coordinate: GeoCoordinate(waypoint.coordinate),
+                            name: name, source: source, nameSource: nameSource)
+        }
+
+        let routeLegs = orderedLegs.map { leg in
+            RouteLeg(fromWaypointID: leg.key.from, toWaypointID: leg.key.to,
+                     distance: leg.distance, expectedTravelTime: leg.travelTime,
+                     fetchedAt: Date())
+        }
+        var stops: [StopPlan] = []
+        var offset = 0.0
+        for index in navigationWaypoints.indices {
+            if index > 0 { offset += orderedLegs[index - 1].travelTime }
+            let chainage = index == 0 ? 0 : geometry.cumulativeDistance[legEndVertexIndices[index - 1]]
+            let savedArrival = requestedDeparture == nil && isOriginalPresetOrder
+                ? savedWaypointByID[navigationWaypoints[index].id]?.estimatedArrival
+                : nil
+            let arrival = savedArrival ?? departure.addingTimeInterval(offset)
+            stops.append(StopPlan(waypointID: navigationWaypoints[index].id, index: index,
+                                  chainage: chainage, baselineOffset: arrival.timeIntervalSince(departure),
+                                  baselineArrival: arrival))
+        }
+
+        var warnings: [RouteWarning] = []
+        var previousEnd = 0.0
+        for (index, endIndex) in legEndVertexIndices.enumerated() {
+            let end = geometry.cumulativeDistance[endIndex]
+            let mergedLegLength = end - previousEnd
+            let reportedDistance = orderedLegs[index].distance
+            if abs(mergedLegLength - reportedDistance) > max(25, 0.02 * reportedDistance) {
+                warnings.append(.legDistanceMismatch(legIndex: index, mapKitMeters: reportedDistance,
+                                                     geometryMeters: mergedLegLength))
+            }
+            previousEnd = end
+        }
+
+        return RouteSnapshot(plannedDeparture: departure, waypoints: navigationWaypoints,
+                             legs: routeLegs, geometry: geometry, stops: stops, warnings: warnings)
+    }
+
+    private static func isValidCoordinate(_ coordinate: GeoCoordinate) -> Bool {
+        coordinate.latitude.isFinite && coordinate.longitude.isFinite
+            && (-90...90).contains(coordinate.latitude) && (-180...180).contains(coordinate.longitude)
+    }
 
     /// Estimated drive time for the leg ending at the waypoint at `index`.
     func estimatedLegTime(at index: Int) -> TimeInterval? {
@@ -549,15 +718,33 @@ final class RouteViewModel {
 
     /// Fetches every missing leg, one request at a time (Apple Maps throttles bursts).
     /// Safe to call again: finished legs are cached, and a cancelled call just stops.
-    func updateRoute() async {
+    func refreshRoute() async {
+        guard hasCompleteRoute, !isRefreshingRoute else { return }
+        await updateRoute(refreshAllLegs: true)
+    }
+
+    func updateRoute(refreshAllLegs: Bool = false) async {
+        if refreshAllLegs {
+            cacheGeneration += 1
+            isRefreshingRoute = true
+            routeRefreshError = nil
+            errorMessage = nil
+            etaRetrySecondsRemaining = nil
+        } else {
+            routeRefreshError = nil
+        }
+        defer {
+            if refreshAllLegs { isRefreshingRoute = false }
+        }
+
         errorMessage = nil
         let generation = cacheGeneration
 
-        let missingPairs = zip(waypoints, waypoints.dropFirst()).filter { pair in
-            legCache[LegKey(from: pair.0.id, to: pair.1.id)] == nil
+        let pairsToFetch = zip(waypoints, waypoints.dropFirst()).filter { pair in
+            refreshAllLegs || legCache[LegKey(from: pair.0.id, to: pair.1.id)] == nil
         }
 
-        for pair in missingPairs {
+        for pair in pairsToFetch {
             while true {
                 do {
                     let leg = try await fetchLeg(from: pair.0, to: pair.1)
@@ -568,8 +755,12 @@ final class RouteViewModel {
                 } catch {
                     if Task.isCancelled { return }
                     guard isLoadingThrottled(error) else {
-                        errorMessage = message(for: error)
-                        if isRefreshingSavedRoute {
+                        if refreshAllLegs {
+                            routeRefreshError = message(for: error)
+                        } else {
+                            errorMessage = message(for: error)
+                        }
+                        if isRefreshingSavedRoute && !refreshAllLegs {
                             isRefreshingSavedRoute = false
                             saveMessage = "Route loaded, but its ETAs could not be refreshed."
                         }
@@ -591,6 +782,7 @@ final class RouteViewModel {
             if Task.isCancelled { return }
         }
 
+        if refreshAllLegs { errorMessage = nil }
         if isRefreshingSavedRoute && hasCompleteRoute {
             isRefreshingSavedRoute = false
             saveMessage = "Loaded route \(savedRoute?.routeNumber ?? ""). ETAs refreshed."

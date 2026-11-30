@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import NavigationCore
+import UIKit
 
 struct DebugRouteView: View {
     @State private var model = DebugRouteModel()
@@ -110,6 +111,13 @@ struct DebugRouteView: View {
             }
             .buttonStyle(.borderedProminent)
             Text(model.driveStatus).font(.footnote.monospacedDigit())
+            if case .locationPermissionDenied = model.driveState {
+                Button("Open Settings") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(.bordered)
+            }
         }
     }
 }

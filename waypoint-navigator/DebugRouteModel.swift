@@ -7,6 +7,16 @@ import NavigationCore
 @MainActor
 @Observable
 final class DebugRouteModel {
+    enum DriveState: Equatable {
+        case idle
+        case acquiringGPS
+        case driving
+        case locationPermissionDenied(LocationAuthorization)
+        case locationUnavailable
+        case signalLost
+        case finished
+    }
+
     struct StopRow: Identifiable {
         let id: UUID
         let title: String
@@ -35,7 +45,13 @@ final class DebugRouteModel {
     var addJitter = true
     var addDropout = false
     var replaySpeed = 10.0
-    var isDriving = false
+    private(set) var driveState: DriveState = .idle
+    var isDriving: Bool {
+        switch driveState {
+        case .acquiringGPS, .driving, .signalLost: true
+        default: false
+        }
+    }
     var latest: RouteMatchingService.Observation?
     var rawFix: LocationFix?
     var signal: SignalState = .acquiring
@@ -47,9 +63,16 @@ final class DebugRouteModel {
     private var service: RouteMatchingService?
     private var driveTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
+    private var authorizationTask: Task<Void, Never>?
+    private let sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)?
+    private let acquisitionTimeout: TimeInterval
+    private var acquisitionStartedAt: Date?
     private var lastFixWall = Date()
 
-    init() {
+    init(acquisitionTimeout: TimeInterval = 20,
+         sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)? = nil) {
+        self.acquisitionTimeout = acquisitionTimeout
+        self.sourceFactory = sourceFactory
         let store = try? FileSnapshotStore.defaultStore()
         manager = RouteManager(provider: MapKitDirectionsProvider(), store: store)
     }
@@ -155,7 +178,7 @@ final class DebugRouteModel {
 
     func startDrive() {
         guard let snapshot else { return }
-        stopDrive()
+        cancelSessionTasks()
         service = RouteMatchingService(geometry: snapshot.geometry)
         latest = nil
         rawFix = nil
@@ -166,8 +189,12 @@ final class DebugRouteModel {
         let live = useLiveGPS
         let multiplier = live ? 1.0 : replaySpeed
         let source: any LocationServicing
-        if live {
-            source = CoreLocationService()
+        if let sourceFactory {
+            source = sourceFactory(live, snapshot.geometry)
+        } else if live {
+            var configuration = CoreLocationService.Configuration()
+            configuration.requestsBackgroundUpdates = false
+            source = CoreLocationService(configuration: configuration)
         } else {
             let track = TrackBuilder.along(snapshot.geometry, speed: 12, interval: 1)
             var faults = ReplayLocationService.Faults()
@@ -179,31 +206,66 @@ final class DebugRouteModel {
             source = ReplayLocationService(track: track, speedMultiplier: replaySpeed, faults: faults)
         }
 
-        isDriving = true
+        driveState = live ? .acquiringGPS : .driving
+        acquisitionStartedAt = live ? Date() : nil
         lastFixWall = Date()
         driveTask = Task { [weak self] in
             for await fix in source.fixStream() {
                 guard let self, !Task.isCancelled else { break }
                 self.handle(fix, live: live)
             }
-            self?.isDriving = false
+            guard !Task.isCancelled else { return }
+            self?.finishDrive(as: .finished)
         }
-        // Watchdog: signal loss is noticed even when no fixes arrive.
+        if let authorizationSource = source as? any LocationAuthorizationProviding {
+            authorizationTask = Task { [weak self] in
+                for await authorization in authorizationSource.authorizationStream() {
+                    guard let self, !Task.isCancelled else { break }
+                    switch authorization {
+                    case .denied, .restricted:
+                        self.finishDrive(as: .locationPermissionDenied(authorization))
+                    case .whenInUse, .always:
+                        break
+                    case .notDetermined:
+                        break
+                    }
+                }
+            }
+        }
+        // This watchdog covers both initial GPS acquisition and gaps during a drive.
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self else { return }
+                if live, self.driveState == .acquiringGPS,
+                   let started = self.acquisitionStartedAt,
+                   Date().timeIntervalSince(started) >= self.acquisitionTimeout {
+                    self.finishDrive(as: .locationUnavailable)
+                    return
+                }
                 self.tick(live: live, multiplier: multiplier)
             }
         }
     }
 
     func stopDrive() {
+        guard driveState != .idle && driveState != .finished else { return }
+        finishDrive(as: .finished)
+    }
+
+    private func cancelSessionTasks() {
         driveTask?.cancel()
         tickTask?.cancel()
+        authorizationTask?.cancel()
         driveTask = nil
         tickTask = nil
-        isDriving = false
+        authorizationTask = nil
+        acquisitionStartedAt = nil
+    }
+
+    private func finishDrive(as state: DriveState) {
+        cancelSessionTasks()
+        driveState = state
     }
 
     private func handle(_ fix: LocationFix, live: Bool) {
@@ -214,7 +276,13 @@ final class DebugRouteModel {
         rawFix = fix
         latest = observation
         signal = observation.signal
-        if case .rejected = observation.verdict { rejectedCount += 1 } else { acceptedCount += 1 }
+        if case .rejected = observation.verdict {
+            rejectedCount += 1
+        } else {
+            acceptedCount += 1
+            driveState = .driving
+            acquisitionStartedAt = nil
+        }
     }
 
     private func tick(live: Bool, multiplier: Double) {
@@ -222,11 +290,25 @@ final class DebugRouteModel {
         let now = live ? Date() : fix.timestamp.addingTimeInterval(Date().timeIntervalSince(lastFixWall) * multiplier)
         signal = current.tick(now: now)
         service = current
+        if signal == .lost, driveState == .driving { driveState = .signalLost }
+        else if signal != .lost, driveState == .signalLost { driveState = .driving }
     }
 
     var driveStatus: String {
-        guard let observation = latest else { return isDriving ? "Waiting for the first fix..." : "" }
+        switch driveState {
+        case .idle: return ""
+        case .acquiringGPS: return "Waiting for a GPS location…"
+        case .locationPermissionDenied(.restricted): return "Location access is restricted on this device. Check Screen Time or device management restrictions."
+        case .locationPermissionDenied: return "Location access is off. Allow While Using the App in Settings to start a live drive."
+        case .locationUnavailable: return "Could not acquire a GPS location. Move to an open area and try again."
+        case .signalLost: break
+        case .finished:
+            if latest == nil { return "Drive finished." }
+        case .driving: break
+        }
+        guard let observation = latest else { return driveState == .signalLost ? "GPS signal lost. Waiting for a location fix…" : "Waiting for the first fix..." }
         var lines: [String] = []
+        if driveState == .signalLost { lines.append("GPS signal lost; waiting for a fix") }
         lines.append("signal \(signal.rawValue) \u{2022} fix \(describe(observation.verdict)) \u{2022} accepted \(acceptedCount), rejected \(rejectedCount)")
         if let match = observation.match {
             lines.append(String(format: "chainage %.0f m \u{2022} progress %.0f m \u{2022} speed %.1f m/s", match.chainage, match.progress, match.alongSpeed))

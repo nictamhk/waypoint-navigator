@@ -20,6 +20,8 @@ struct WaypointMapView: View {
     @State private var includesRouteSuffix = false
     @State private var routeNameInput = ""
     @State private var selectedRouteColor: Color = .blue
+    @State private var routeSummaryColor = Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
+    @State private var routeSummaryColorRouteID: String?
     @State private var routeCreationMode: RouteCreationMode = .manual
     @State private var isShowingRouteLibrary = false
     @State private var savedRoutes: [SavedRoute] = []
@@ -51,8 +53,14 @@ struct WaypointMapView: View {
     @FocusState private var isRouteNumberFocused: Bool
     @FocusState private var focusedWaypointNameID: UUID?
     @State private var editingWaypointID: UUID?
+    @State private var routeSummaryNumber: String?
+    @State private var routeSummaryName: String?
 
     @Environment(\.openURL) private var openURL
+
+    private var routeSummaryTaskID: String {
+        routeViewModel.routeTaskID + "|" + routeViewModel.waypoints.map { $0.title ?? "" }.joined(separator: "|")
+    }
 
     var body: some View {
         // Read the model once per redraw so SwiftUI reliably refreshes the map content.
@@ -60,6 +68,7 @@ struct WaypointMapView: View {
         let legs = routeViewModel.legs
 
         GeometryReader { geometry in
+            let compactAutomaticSetup = routeCreationMode == .automatic && !hasGeneratedAutomaticRoute
             let mapHeight: CGFloat = {
                 if isMapExpanded {
                     return min(max(geometry.size.height * (routeCreationMode == .automatic ? 0.28 : 0.40), 210), 520)
@@ -75,15 +84,21 @@ struct WaypointMapView: View {
                 routeModePicker
 
                 if focusedWaypointNameID == nil && (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil) {
-                    mapPreview(waypoints: waypoints, legs: legs)
-                        .frame(height: mapHeight)
+                    if compactAutomaticSetup {
+                        mapPreview(waypoints: waypoints, legs: legs)
+                            .frame(minHeight: isMapExpanded ? 320 : 260)
+                            .frame(maxHeight: .infinity)
+                    } else {
+                        mapPreview(waypoints: waypoints, legs: legs)
+                            .frame(height: mapHeight)
+                    }
                 }
 
                 routeModePanel(
                     waypoints: waypoints,
                     isCompact: isMapExpanded
                 )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: compactAutomaticSetup ? nil : .infinity, alignment: .top)
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
@@ -92,7 +107,11 @@ struct WaypointMapView: View {
             .background(Color(uiColor: .systemGroupedBackground))
         }
         .task { locationManager.start() }
-        .task(id: routeViewModel.routeTaskID) { await routeViewModel.updateRoute() }
+        .task(id: routeSummaryTaskID) {
+            let taskID = routeSummaryTaskID
+            await routeViewModel.updateRoute()
+            await updateRouteSummarySuggestions(for: taskID)
+        }
         .onChange(of: locationManager.hasFix) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
         .sheet(isPresented: $isShowingSaveForm) { saveRouteForm }
         .alert("OSM Data Unavailable", isPresented: $isShowingOSMFailureAlert) {
@@ -383,56 +402,44 @@ struct WaypointMapView: View {
     }
 
     private func routeModePanel(waypoints: [MapWaypoint], isCompact: Bool) -> some View {
-        GeometryReader { geometry in
-            let reservedHeight: CGFloat = {
-                if routeCreationMode == .automatic && hasGeneratedAutomaticRoute {
-                    return areAutomaticControlsExpanded ? 400 : 130
-                }
-                if routeCreationMode == .loadPreset && routeViewModel.savedRoute != nil {
-                    return isPresetChooserExpanded ? 400 : 150
-                }
-                if routeCreationMode == .manual { return 240 }
-                return 400
-            }()
-            VStack(spacing: 8) {
-                if routeCreationMode == .automatic && hasGeneratedAutomaticRoute && focusedWaypointNameID == nil {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            areAutomaticControlsExpanded.toggle()
-                        }
-                    } label: {
-                        HStack {
-                            Text("Route settings")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Image(systemName: areAutomaticControlsExpanded ? "chevron.up" : "chevron.down")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .contentShape(Rectangle())
+        VStack(spacing: routeViewModel.hasCompleteRoute ? 0 : 8) {
+            if routeCreationMode == .automatic && hasGeneratedAutomaticRoute && focusedWaypointNameID == nil {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        areAutomaticControlsExpanded.toggle()
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 4)
+                } label: {
+                    HStack {
+                        Text("Route settings")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: areAutomaticControlsExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .contentShape(Rectangle())
                 }
-
-                if focusedWaypointNameID == nil && (routeCreationMode != .automatic || !hasGeneratedAutomaticRoute || areAutomaticControlsExpanded) {
-                    routeModeControls
-                        .zIndex(addressResults.isEmpty ? 0 : 20)
-                }
-                if focusedWaypointNameID == nil && !isCompact && (routeCreationMode != .automatic || !hasGeneratedAutomaticRoute) {
-                    statusPanel(waypoints: waypoints)
-                }
-                if routeCreationMode != .automatic && (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil) || hasGeneratedAutomaticRoute {
-                    // The list should consume the same remaining card height when the map is
-                    // expanded; compact mode only hides the status panel, it does not shrink the list.
-                    let availableListHeight = max(110, geometry.size.height - reservedHeight)
-                    waypointPanel(waypoints: waypoints, listHeight: availableListHeight)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 4)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if focusedWaypointNameID == nil && (routeCreationMode != .automatic || !hasGeneratedAutomaticRoute || areAutomaticControlsExpanded) {
+                routeModeControls
+                    .zIndex(addressResults.isEmpty ? 0 : 20)
+            }
+            if focusedWaypointNameID == nil && !isCompact && routeCreationMode != .automatic
+                && !routeViewModel.hasCompleteRoute {
+                statusPanel(waypoints: waypoints)
+            }
+            if routeCreationMode != .automatic && (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil)
+                || hasGeneratedAutomaticRoute {
+                waypointPanel(waypoints: waypoints)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(10)
+        .frame(maxWidth: .infinity,
+               maxHeight: routeCreationMode == .automatic && !hasGeneratedAutomaticRoute ? nil : .infinity,
+               alignment: .top)
         .zIndex(2)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
@@ -471,14 +478,28 @@ struct WaypointMapView: View {
                         if interval == 1_000.0 { return "1 000 m" }
                         return "\(Int(interval)) m"
                     }()
+                    let descriptor: String = {
+                        switch interval {
+                        case 200: return "LOCAL"
+                        case 300: return "AREA"
+                        case 500: return "REGIONAL"
+                        default: return "EXPRESS"
+                        }
+                    }()
 
                     Button(action: {
                         stopIntervalMeters = interval
                         stopIntervalInput = formattedStopInterval(interval)
                     }) {
-                        Text(labelText)
-                            .font(.caption.weight(.semibold))
+                        VStack(spacing: 2) {
+                            Text(labelText)
+                                .font(.caption.weight(.semibold))
+                            Text(descriptor)
+                                .font(.system(size: 8, weight: .bold, design: .rounded))
+                                .tracking(0.3)
+                        }
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 2)
                     }
                     .buttonStyle(.bordered)
                     .tint(isSelected ? .accentColor : .secondary)
@@ -819,10 +840,7 @@ struct WaypointMapView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if routeViewModel.hasCompleteRoute {
-                Text("\(formattedDistance(routeViewModel.totalDistance)) · \(formattedDuration(routeViewModel.totalTravelTime))")
-                    .font(.subheadline)
-            } else if routeViewModel.isCalculating {
+            if routeViewModel.isCalculating {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text("Calculating route…").font(.subheadline)
@@ -832,6 +850,40 @@ struct WaypointMapView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+
+    private func updateRouteSummarySuggestions(for taskID: String) async {
+        guard routeSummaryTaskID == taskID else { return }
+        guard routeViewModel.hasCompleteRoute else {
+            routeSummaryNumber = nil
+            routeSummaryName = nil
+            return
+        }
+
+        let routeNumber = routeViewModel.savedRoute?.routeNumber ?? suggestedRouteNumber()
+        routeSummaryNumber = routeNumber
+
+        ensureRouteSummaryColorForCurrentRoute()
+
+        if let savedRoute = routeViewModel.savedRoute,
+           savedRoute.waypoints.map(\.id) == routeViewModel.waypoints.map(\.id) {
+            routeSummaryName = savedRoute.name
+            return
+        }
+
+        routeSummaryName = "Generating route name…"
+        guard let suggestion = await routeViewModel.suggestedRouteName(routeNumber: routeNumber),
+              routeSummaryTaskID == taskID else {
+            if routeSummaryTaskID == taskID {
+                routeSummaryName = suggestedRouteName(number: routeNumber)
+            }
+            return
+        }
+        let generatedName = suggestion.name.uppercased()
+        routeSummaryName = generatedName
+        if isShowingSaveForm && routeNameInput == suggestedRouteName(number: routeNumber) {
+            routeNameInput = generatedName
+        }
     }
 
     private func addressSearchPanel(isAutomatic: Bool) -> some View {
@@ -892,24 +944,24 @@ struct WaypointMapView: View {
                 Divider()
             }
         }
-        .padding(isAutomatic && !isMapExpanded ? 14 : 10)
+        .padding(.horizontal, isAutomatic && !isMapExpanded ? 14 : 10)
+        .padding(.top, isAutomatic && !isMapExpanded ? 14 : 10)
+        .padding(.bottom, routeViewModel.hasCompleteRoute ? 4 : (isAutomatic && !isMapExpanded ? 14 : 10))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func waypointPanel(waypoints: [MapWaypoint], listHeight: CGFloat) -> some View {
+    private func waypointPanel(waypoints: [MapWaypoint]) -> some View {
         VStack(spacing: 0) {
             if !waypoints.isEmpty {
-                HStack {
-                    Spacer()
-                    Button(isEditingWaypoints ? "Done" : "Reorder") {
-                        withAnimation { isEditingWaypoints.toggle() }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .disabled(waypoints.count < 2)
+                if routeViewModel.hasCompleteRoute {
+                    routeSummaryRow
+                        .padding(.horizontal, 12)
+                        .padding(.top, 2)
+                        .padding(.bottom, 1)
                 }
-                .padding(.horizontal)
-                .padding(.top, 10)
-                .padding(.bottom, 4)
+
+                reorderRow
+                    .padding(.horizontal, 12)
 
                 ScrollViewReader { scrollProxy in
                     List {
@@ -923,11 +975,18 @@ struct WaypointMapView: View {
                             routeViewModel.moveWaypoints(from: source, to: destination)
                         }
                         .onDelete(perform: routeViewModel.removeWaypoints(at:))
+                        if routeViewModel.hasCompleteRoute {
+                            routeRefreshRow
+                                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .contentMargins(.top, 0, for: .scrollContent)
                     .environment(\.editMode, .constant(isEditingWaypoints ? .active : .inactive))
-                    .frame(height: max(0, listHeight))
+                    .frame(maxHeight: .infinity)
                     .onChange(of: focusedWaypointNameID) { _, id in
                         guard let id else { return }
                         withAnimation { scrollProxy.scrollTo(id, anchor: .top) }
@@ -943,21 +1002,17 @@ struct WaypointMapView: View {
                     }
                     Spacer(minLength: 0)
                     Button {
-                        let routeNumber = routeViewModel.savedRoute?.routeNumber ?? suggestedRouteNumber()
+                        let routeNumber = routeViewModel.savedRoute?.routeNumber
+                            ?? routeSummaryNumber
+                            ?? suggestedRouteNumber()
+                        ensureRouteSummaryColorForCurrentRoute()
                         configureRouteNumberFields(from: routeNumber)
-                        routeNameInput = routeViewModel.savedRoute?.name ?? suggestedRouteName(number: routeNumber)
-                        if let savedRoute = routeViewModel.savedRoute {
-                            selectedRouteColor = savedRoute.color.swiftUIColor
-                        }
+                        routeNameInput = routeViewModel.savedRoute?.name
+                            ?? (routeSummaryName == "Generating route name…"
+                                ? suggestedRouteName(number: routeNumber)
+                                : routeSummaryName ?? suggestedRouteName(number: routeNumber))
+                        selectedRouteColor = routeViewModel.savedRoute?.color.swiftUIColor ?? routeSummaryColor
                         isShowingSaveForm = true
-                        if routeViewModel.savedRoute == nil {
-                            let initialName = routeNameInput
-                            Task {
-                                guard let suggestion = await routeViewModel.suggestedRouteName(routeNumber: routeNumber),
-                                      routeNameInput == initialName else { return }
-                                routeNameInput = suggestion.name.uppercased()
-                            }
-                        }
                     } label: {
                         Label("Save", systemImage: "square.and.arrow.down")
                     }
@@ -1031,6 +1086,74 @@ struct WaypointMapView: View {
                 permissionDeniedBanner
                     .padding(.horizontal)
                     .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private var reorderRow: some View {
+        HStack {
+            Spacer()
+            Button(isEditingWaypoints ? "Done" : "Reorder") {
+                withAnimation { isEditingWaypoints.toggle() }
+            }
+            .font(.subheadline.weight(.semibold))
+            .disabled(routeViewModel.waypoints.count < 2)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var routeSummaryRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Route Summary")
+                .font(.headline.weight(.bold))
+            HStack(spacing: 8) {
+                Text(routeSummaryNumber ?? "—")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(routeSummaryColor, in: RoundedRectangle(cornerRadius: 5))
+                Text(routeSummaryName ?? "Generating route name…")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            Text("\(formattedDistance(routeViewModel.totalDistance))  ·  \(formattedDuration(routeViewModel.totalTravelTime))  ·  \(max(routeViewModel.waypoints.count - 2, 0)) stops  ·  ETA \(routeViewModel.estimatedArrival(at: routeViewModel.waypoints.count - 1)?.formatted(date: .omitted, time: .shortened) ?? "Pending")")
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var routeRefreshRow: some View {
+        VStack(spacing: 6) {
+            Button {
+                Task { await routeViewModel.refreshRoute() }
+            } label: {
+                HStack(spacing: 8) {
+                    if routeViewModel.isRefreshingRoute {
+                        ProgressView().controlSize(.small)
+                        Text("Refreshing travel times and ETAs…")
+                    } else {
+                        Label("Refresh travel times and ETA", systemImage: "arrow.clockwise")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(routeViewModel.isRefreshingRoute)
+
+            if let error = routeViewModel.routeRefreshError {
+                Text("Could not refresh route: \(error)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -1152,7 +1275,7 @@ struct WaypointMapView: View {
                             }
                     }
 
-                    LabeledContent("Complete route number", value: completeRouteNumber.isEmpty ? "—" : completeRouteNumber)
+                    LabeledContent("Complete Route Number", value: completeRouteNumber.isEmpty ? "—" : completeRouteNumber)
                 }
 
                 Section("Route Name") {
@@ -1201,9 +1324,9 @@ struct WaypointMapView: View {
         }
         .presentationDetents([.medium])
         .onAppear {
-            if routeNumberDigits.isEmpty {
-                configureRouteNumberFields(from: suggestedRouteNumber())
-            }
+            configureRouteNumberFields(
+                from: routeViewModel.savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
+            )
         }
         .alert("Overwrite saved route?", isPresented: $isConfirmingRouteOverwrite) {
             Button("Cancel", role: .cancel) { }
@@ -1221,6 +1344,17 @@ struct WaypointMapView: View {
         var nextNumber = (routes.compactMap { Int(String($0.routeNumber.filter(\.isNumber))) }.max() ?? 0) + 1
         while usedNumbers.contains(String(nextNumber)) { nextNumber += 1 }
         return String(nextNumber)
+    }
+
+    private func randomRouteColor() -> Color {
+        Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
+    }
+
+    private func ensureRouteSummaryColorForCurrentRoute() {
+        let routeID = routeViewModel.routeTaskID
+        guard routeSummaryColorRouteID != routeID else { return }
+        routeSummaryColorRouteID = routeID
+        routeSummaryColor = routeViewModel.savedRoute?.color.swiftUIColor ?? randomRouteColor()
     }
 
     private var completeRouteNumber: String {
@@ -1298,10 +1432,17 @@ struct WaypointMapView: View {
             Text(message)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
-            Button("Retry") {
-                Task { await routeViewModel.updateRoute() }
+            Button(routeViewModel.hasCompleteRoute ? "Retry refresh" : "Retry") {
+                Task {
+                    if routeViewModel.hasCompleteRoute {
+                        await routeViewModel.refreshRoute()
+                    } else {
+                        await routeViewModel.updateRoute()
+                    }
+                }
             }
             .buttonStyle(.bordered)
+            .disabled(routeViewModel.isRefreshingRoute)
         }
         .padding()
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
