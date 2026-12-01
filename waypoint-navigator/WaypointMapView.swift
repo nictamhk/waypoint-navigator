@@ -3,6 +3,17 @@ import MapKit
 import UIKit
 import NavigationCore
 
+@MainActor
+private struct PlannerFullScreenPresentation: Identifiable {
+    enum Content {
+        case driver(RouteSnapshot, DriveSessionModel, routeNumber: String, routeName: String, routeColor: Color)
+        case routeLibrary
+    }
+
+    let id = UUID()
+    let content: Content
+}
+
 struct WaypointMapView: View {
     @State private var locationManager = LocationManager()
     @State private var routeViewModel = RouteViewModel()
@@ -23,7 +34,8 @@ struct WaypointMapView: View {
     @State private var routeSummaryColor = Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
     @State private var routeSummaryColorRouteID: String?
     @State private var routeCreationMode: RouteCreationMode = .manual
-    @State private var isShowingRouteLibrary = false
+    @State private var fullScreenPresentation: PlannerFullScreenPresentation?
+    @State private var isPreparingDrive = false
     @State private var savedRoutes: [SavedRoute] = []
     @State private var selectedPresetID: UUID?
     @State private var isPresetChooserExpanded = true
@@ -60,6 +72,7 @@ struct WaypointMapView: View {
     @State private var editingWaypointID: UUID?
     @State private var routeSummaryNumber: String?
     @State private var routeSummaryName: String?
+    @State private var drivePreparationError: String?
 
     @Environment(\.openURL) private var openURL
 
@@ -119,6 +132,29 @@ struct WaypointMapView: View {
         }
         .onChange(of: locationManager.hasFix) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
         .sheet(isPresented: $isShowingSaveForm) { saveRouteForm }
+        .fullScreenCover(item: $fullScreenPresentation, onDismiss: { refreshSavedRoutes() }) { presentation in
+            switch presentation.content {
+            case .driver(let snapshot, let session, let routeNumber, let routeName, let routeColor):
+                DriverView(snapshot: snapshot, session: session,
+                           routeNumber: routeNumber, routeName: routeName, routeColor: routeColor)
+            case .routeLibrary:
+                RouteLibraryView { route, reversed in
+                    routeViewModel.loadSavedRoute(route, reversed: reversed)
+                    selectedPresetID = route.id
+                    isPresetChooserExpanded = false
+                    automaticDestination = nil
+                    focusMap(on: route)
+                }
+            }
+        }
+        .alert("Route Can't Start", isPresented: Binding(
+            get: { drivePreparationError != nil },
+            set: { if !$0 { drivePreparationError = nil } }
+        )) {
+            Button("OK", role: .cancel) { drivePreparationError = nil }
+        } message: {
+            Text(drivePreparationError ?? "")
+        }
         .alert("OSM Data Unavailable", isPresented: $isShowingOSMFailureAlert) {
             Button("Retry OSM Fetch") { generateAutomaticRoute() }
             Button("Use Default Stop Spacing") { generateAutomaticRoute(useDefaultSpacingAfterOSMFailure: true) }
@@ -148,15 +184,6 @@ struct WaypointMapView: View {
         } message: { suggestion in
             Text(modeSuggestionMessage(suggestion))
         }
-        .fullScreenCover(isPresented: $isShowingRouteLibrary, onDismiss: { refreshSavedRoutes() }) {
-            RouteLibraryView { route, reversed in
-                routeViewModel.loadSavedRoute(route, reversed: reversed)
-                selectedPresetID = route.id
-                isPresetChooserExpanded = false
-                automaticDestination = nil
-                focusMap(on: route)
-            }
-        }
         .onChange(of: routeCreationMode) { _, mode in
             isMapExpanded = false
             automaticGenerationID = UUID()
@@ -185,7 +212,7 @@ struct WaypointMapView: View {
             }
             if mode == .loadPreset {
                 refreshSavedRoutes()
-                isShowingRouteLibrary = true
+                fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
             }
             isPresetChooserExpanded = true
         }
@@ -685,7 +712,9 @@ struct WaypointMapView: View {
                         .font(.subheadline.weight(.medium))
                 }
                 Spacer()
-                Button("Route Library") { isShowingRouteLibrary = true }
+                Button("Route Library") {
+                    fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
+                }
                     .font(.subheadline.weight(.semibold))
             }
 
@@ -1085,6 +1114,48 @@ struct WaypointMapView: View {
                     }
                 }
 
+                if routeViewModel.hasCompleteRoute {
+                    if let validationError = routeViewModel.navigationSnapshotValidationError {
+                        Label("Drive unavailable: \(validationError)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+                    } else {
+                        Button(action: startDrive) {
+                            if isPreparingDrive || routeViewModel.isRefreshingRoute {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text("Refreshing leg times…")
+                                }
+                                .frame(maxWidth: .infinity)
+                            } else {
+                                Label("Start Drive", systemImage: "car.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isPreparingDrive || routeViewModel.isRefreshingRoute)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 6)
+                    }
+                } else if waypoints.count >= 2 {
+                    Label("Complete route calculations before starting a drive.", systemImage: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 6)
+                } else if !waypoints.isEmpty {
+                    Label("Add a destination and complete the route before starting a drive.", systemImage: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 6)
+                }
+
                 HStack(spacing: 12) {
                     if !routeViewModel.hasCompleteRoute && routeViewModel.isCalculating {
                         ProgressView().controlSize(.small)
@@ -1178,6 +1249,45 @@ struct WaypointMapView: View {
                 permissionDeniedBanner
                     .padding(.horizontal)
                     .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func startDrive() {
+        guard !isPreparingDrive, !routeViewModel.isRefreshingRoute else { return }
+        isPreparingDrive = true
+        let startingWaypointIDs = routeViewModel.waypointIDs
+
+        Task { @MainActor in
+            await routeViewModel.refreshRoute()
+            defer { isPreparingDrive = false }
+
+            guard routeViewModel.waypointIDs == startingWaypointIDs,
+                  routeViewModel.hasCompleteRoute else {
+                drivePreparationError = "The route changed or became incomplete while its leg times were refreshing. Rebuild the route before starting a drive."
+                return
+            }
+            if let refreshError = routeViewModel.routeRefreshError {
+                drivePreparationError = "Could not refresh every leg’s travel time and ETA, so the drive was not started. \(refreshError)"
+                return
+            }
+
+            do {
+                let snapshot = try routeViewModel.navigationSnapshot(plannedDeparture: Date())
+                let session = DriveSessionModel()
+                session.startDrive(snapshot: snapshot, liveGPS: true)
+                ensureRouteSummaryColorForCurrentRoute()
+                let savedRoute = routeViewModel.savedRoute
+                let routeNumber = savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
+                let routeName = savedRoute?.name
+                    ?? (routeSummaryName == "Generating route name…" ? suggestedRouteName() : routeSummaryName ?? suggestedRouteName())
+                let routeColor = savedRoute?.color.swiftUIColor ?? routeSummaryColor
+                fullScreenPresentation = PlannerFullScreenPresentation(
+                    content: .driver(snapshot, session, routeNumber: routeNumber,
+                                     routeName: routeName, routeColor: routeColor)
+                )
+            } catch {
+                drivePreparationError = error.localizedDescription
             }
         }
     }

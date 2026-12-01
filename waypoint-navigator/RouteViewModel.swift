@@ -10,6 +10,10 @@ enum RouteSnapshotConversionError: LocalizedError {
     case disconnectedLegs(afterLeg: Int, gap: Double)
     case invalidLegMetadata(leg: Int)
     case invalidMergedGeometry
+    case invalidEndpoints
+    case invalidLegBoundaries
+    case invalidWaypointReference(index: Int)
+    case invalidStopPlan(index: Int)
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +29,14 @@ enum RouteSnapshotConversionError: LocalizedError {
             return "Driving leg \(leg + 1) has invalid distance or travel time."
         case .invalidMergedGeometry:
             return "The calculated route geometry cannot be used for navigation."
+        case .invalidEndpoints:
+            return "The route needs a valid origin and destination before driving can start."
+        case .invalidLegBoundaries:
+            return "The route has invalid leg boundaries. Recalculate the route before starting a drive."
+        case .invalidWaypointReference(let index):
+            return "Route leg \(index + 1) does not connect the expected waypoints. Recalculate the route."
+        case .invalidStopPlan(let index):
+            return "The arrival plan for waypoint \(index + 1) is invalid. Recalculate the route."
         }
     }
 }
@@ -100,6 +112,18 @@ final class RouteViewModel {
 
     var hasCompleteRoute: Bool {
         waypoints.count >= 2 && legs.count == waypoints.count - 1
+    }
+
+    /// Validation used to decide whether the planner can offer Start Drive.
+    /// The snapshot itself is still created on tap so its departure and schedule are fresh.
+    var navigationSnapshotValidationError: String? {
+        guard hasCompleteRoute else { return nil }
+        do {
+            _ = try navigationSnapshot()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     var isCalculating: Bool {
@@ -241,8 +265,74 @@ final class RouteViewModel {
             previousEnd = end
         }
 
-        return RouteSnapshot(plannedDeparture: departure, waypoints: navigationWaypoints,
-                             legs: routeLegs, geometry: geometry, stops: stops, warnings: warnings)
+        let snapshot = RouteSnapshot(plannedDeparture: departure, waypoints: navigationWaypoints,
+                                     legs: routeLegs, geometry: geometry, stops: stops, warnings: warnings)
+        try Self.validateNavigationSnapshot(snapshot)
+        return snapshot
+    }
+
+    private static func validateNavigationSnapshot(_ snapshot: RouteSnapshot) throws {
+        let waypoints = snapshot.waypoints
+        let legs = snapshot.legs
+        let geometry = snapshot.geometry
+        guard waypoints.count >= 2,
+              waypoints.first?.source == .origin,
+              waypoints.last?.source == .destination,
+              Set(waypoints.map(\.id)).count == waypoints.count else {
+            throw RouteSnapshotConversionError.invalidEndpoints
+        }
+        guard legs.count == waypoints.count - 1,
+              legs.allSatisfy({ $0.distance.isFinite && $0.distance > 0
+                  && $0.expectedTravelTime.isFinite && $0.expectedTravelTime >= 0 }),
+              geometry.vertices.count >= 2,
+              geometry.cumulativeDistance.count == geometry.vertices.count,
+              geometry.totalLength.isFinite, geometry.totalLength > 0,
+              geometry.vertices.allSatisfy(isValidCoordinate),
+              geometry.cumulativeDistance.allSatisfy(\.isFinite) else {
+            throw RouteSnapshotConversionError.invalidMergedGeometry
+        }
+
+        let boundaries = geometry.legEndVertexIndices
+        guard boundaries.count == legs.count,
+              boundaries.last == geometry.vertices.indices.last,
+              boundaries.allSatisfy({ geometry.vertices.indices.contains($0) && $0 > 0 }),
+              zip(boundaries, boundaries.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else {
+            throw RouteSnapshotConversionError.invalidLegBoundaries
+        }
+        for index in legs.indices {
+            guard legs[index].fromWaypointID == waypoints[index].id,
+                  legs[index].toWaypointID == waypoints[index + 1].id else {
+                throw RouteSnapshotConversionError.invalidWaypointReference(index: index)
+            }
+            let startIndex = index == 0 ? 0 : boundaries[index - 1]
+            guard boundaries[index] > startIndex else {
+                throw RouteSnapshotConversionError.invalidLegBoundaries
+            }
+        }
+
+        guard snapshot.stops.count == waypoints.count,
+              snapshot.plannedDeparture.timeIntervalSince1970.isFinite else {
+            throw RouteSnapshotConversionError.invalidStopPlan(index: 0)
+        }
+        for index in waypoints.indices {
+            let stop = snapshot.stops[index]
+            let expectedChainage = index == 0 ? 0 : geometry.cumulativeDistance[boundaries[index - 1]]
+            guard stop.index == index,
+                  stop.waypointID == waypoints[index].id,
+                  stop.chainage.isFinite,
+                  abs(stop.chainage - expectedChainage) <= 0.01,
+                  stop.baselineOffset.isFinite,
+                  stop.baselineArrival.timeIntervalSince1970.isFinite else {
+                throw RouteSnapshotConversionError.invalidStopPlan(index: index)
+            }
+        }
+
+        for pair in zip(geometry.vertices, geometry.vertices.dropFirst()) {
+            let segmentLength = pair.0.distance(to: pair.1)
+            guard segmentLength.isFinite, segmentLength > 0 else {
+                throw RouteSnapshotConversionError.invalidMergedGeometry
+            }
+        }
     }
 
     private static func isValidCoordinate(_ coordinate: GeoCoordinate) -> Bool {
