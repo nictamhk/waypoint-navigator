@@ -1,21 +1,39 @@
 import CoreLocation
 
+enum ReverseGeocodingOrder {
+    case streetFirst
+    case municipalityFirst
+}
+
 struct PlaceInfo {
-    let address: String?
-    let neighbourhood: String?
+    let streetAddress: String?
+    let genericName: String?
+    let sublocality: String?
+    let locality: String?
+    let subAdministrativeArea: String?
+
+    var neighbourhood: String? { sublocality }
 }
 
 /// Reverse-geocodes coordinates one at a time. Apple throttles geocoding, so requests are spaced
-/// at least 1.2 s apart, and successful results are remembered for the life of the app.
-///
-/// Name = locality, else street, else place name, else sublocality.
+/// at least 1.2 s apart, and successful placemark components are remembered for the life of the app.
+/// Callers choose the naming order so Regular and Road Trip stops can share the same cache.
 actor AddressResolver {
     private var cache: [String: PlaceInfo] = [:]
     private var nextSlot = Date.distantPast
     private let minimumGap: TimeInterval = 1.2
 
-    func address(at coordinate: CLLocationCoordinate2D) async -> String? {
-        await placeInfo(at: coordinate)?.address
+    func address(at coordinate: CLLocationCoordinate2D,
+                 order: ReverseGeocodingOrder = .streetFirst) async -> String? {
+        guard let info = await placeInfo(at: coordinate) else { return nil }
+        return Self.name(
+            streetAddress: info.streetAddress,
+            genericName: info.genericName,
+            sublocality: info.sublocality,
+            locality: info.locality,
+            subAdministrativeArea: info.subAdministrativeArea,
+            order: order
+        )
     }
 
     func neighbourhood(at coordinate: CLLocationCoordinate2D) async -> String? {
@@ -38,7 +56,16 @@ actor AddressResolver {
             let placemarks = try await CLGeocoder().reverseGeocodeLocation(
                 CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
             guard let placemark = placemarks.first else { return nil }
-            let info = PlaceInfo(address: Self.name(from: placemark), neighbourhood: placemark.subLocality)
+            let street = [placemark.subThoroughfare, placemark.thoroughfare]
+                .compactMap(Self.cleaned)
+                .joined(separator: " ")
+            let info = PlaceInfo(
+                streetAddress: street.isEmpty ? nil : street,
+                genericName: Self.cleaned(placemark.name),
+                sublocality: Self.cleaned(placemark.subLocality),
+                locality: Self.cleaned(placemark.locality),
+                subAdministrativeArea: Self.cleaned(placemark.subAdministrativeArea)
+            )
             cache[key] = info
             return info
         } catch {
@@ -46,15 +73,29 @@ actor AddressResolver {
         }
     }
 
-    private static func name(from placemark: CLPlacemark) -> String? {
-        // Road Trip fallback stops should identify the municipality rather than a nearby road.
-        if let locality = placemark.locality, !locality.isEmpty { return locality }
-        if let municipality = placemark.subAdministrativeArea, !municipality.isEmpty { return municipality }
-        let street = [placemark.subThoroughfare, placemark.thoroughfare]
-            .compactMap { $0 }
-            .joined(separator: " ")
-        if !street.isEmpty { return street }
-        if let name = placemark.name, !name.isEmpty { return name }
-        return placemark.subLocality
+    static func name(streetAddress: String?,
+                     genericName: String?,
+                     sublocality: String?,
+                     locality: String?,
+                     subAdministrativeArea: String?,
+                     order: ReverseGeocodingOrder) -> String? {
+        let streetAddress = cleaned(streetAddress)
+        let genericName = cleaned(genericName)
+        let sublocality = cleaned(sublocality)
+        let locality = cleaned(locality)
+        let subAdministrativeArea = cleaned(subAdministrativeArea)
+
+        switch order {
+        case .streetFirst:
+            return streetAddress ?? genericName ?? sublocality ?? locality ?? subAdministrativeArea
+        case .municipalityFirst:
+            return locality ?? subAdministrativeArea ?? streetAddress ?? genericName ?? sublocality
+        }
+    }
+
+    private static func cleaned(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
     }
 }
