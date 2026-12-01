@@ -4,6 +4,60 @@ import NavigationCore
 @testable import waypoint_navigator
 
 struct waypoint_navigatorTests {
+    @Test func streetFirstReverseGeocodingOrder() {
+        #expect(AddressResolver.name(
+            streetAddress: "123 Main Street",
+            genericName: "Main Street Pharmacy",
+            sublocality: "Centretown",
+            locality: "Ottawa",
+            subAdministrativeArea: "Ottawa Division",
+            order: .streetFirst
+        ) == "123 Main Street")
+        #expect(AddressResolver.name(
+            streetAddress: nil,
+            genericName: "Main Street Pharmacy",
+            sublocality: "Centretown",
+            locality: "Ottawa",
+            subAdministrativeArea: "Ottawa Division",
+            order: .streetFirst
+        ) == "Main Street Pharmacy")
+        #expect(AddressResolver.name(
+            streetAddress: nil,
+            genericName: nil,
+            sublocality: "Centretown",
+            locality: "Ottawa",
+            subAdministrativeArea: "Ottawa Division",
+            order: .streetFirst
+        ) == "Centretown")
+        #expect(AddressResolver.name(
+            streetAddress: nil,
+            genericName: nil,
+            sublocality: nil,
+            locality: "Ottawa",
+            subAdministrativeArea: "Ottawa Division",
+            order: .streetFirst
+        ) == "Ottawa")
+        #expect(AddressResolver.name(
+            streetAddress: nil,
+            genericName: nil,
+            sublocality: nil,
+            locality: nil,
+            subAdministrativeArea: "Ottawa Division",
+            order: .streetFirst
+        ) == "Ottawa Division")
+    }
+
+    @Test func roadTripKeepsMunicipalityFirstReverseGeocoding() {
+        #expect(AddressResolver.name(
+            streetAddress: "123 Main Street",
+            genericName: "Main Street Pharmacy",
+            sublocality: "Centretown",
+            locality: "Ottawa",
+            subAdministrativeArea: "Ottawa Division",
+            order: .municipalityFirst
+        ) == "Ottawa")
+    }
+
     @Test @MainActor func startAndStopDrive() async throws {
         let model = makeModel(timeout: 1) { _, _ in TestLocationSource() }
         model.snapshot = makeSnapshot()
