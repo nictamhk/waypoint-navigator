@@ -8,7 +8,7 @@ struct PlaceInfo {
 /// Reverse-geocodes coordinates one at a time. Apple throttles geocoding, so requests are spaced
 /// at least 1.2 s apart, and successful results are remembered for the life of the app.
 ///
-/// Name = house number + street, else street, else place name, else locality.
+/// Name = locality, else street, else place name, else sublocality.
 actor AddressResolver {
     private var cache: [String: PlaceInfo] = [:]
     private var nextSlot = Date.distantPast
@@ -47,11 +47,14 @@ actor AddressResolver {
     }
 
     private static func name(from placemark: CLPlacemark) -> String? {
+        // Road Trip fallback stops should identify the municipality rather than a nearby road.
+        if let locality = placemark.locality, !locality.isEmpty { return locality }
+        if let municipality = placemark.subAdministrativeArea, !municipality.isEmpty { return municipality }
         let street = [placemark.subThoroughfare, placemark.thoroughfare]
             .compactMap { $0 }
             .joined(separator: " ")
         if !street.isEmpty { return street }
         if let name = placemark.name, !name.isEmpty { return name }
-        return placemark.locality ?? placemark.subLocality
+        return placemark.subLocality
     }
 }

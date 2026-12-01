@@ -37,6 +37,11 @@ struct WaypointMapView: View {
     @State private var isShowingExpressHelp = false
     @State private var isGeneratingRoute = false
     @State private var isShowingOSMFailureAlert = false
+    @State private var automaticStopMode: AutomaticStopMode = .regular
+    @State private var tripHours = 2.0
+    @State private var modeSuggestion: ModeSuggestion?
+    /// True once the user has answered the "switch mode?" prompt for this route, so retries do not ask again.
+    @State private var hasAnsweredModePrompt = false
     @State private var hasGeneratedAutomaticRoute = false
     @State private var areAutomaticControlsExpanded = true
     @State private var automaticRouteTask: Task<Void, Never>?
@@ -121,6 +126,28 @@ struct WaypointMapView: View {
         } message: {
             Text("OpenStreetMap stop data could not be fetched. You can retry, or continue with evenly spaced stops and address-based names.")
         }
+        .alert("Switch Stop Mode?", isPresented: Binding(
+            get: { modeSuggestion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    modeSuggestion = nil
+                    routeViewModel.dismissModeSuggestion()
+                }
+            }
+        ), presenting: modeSuggestion) { suggestion in
+            Button(suggestion.suggested == .roadTrip ? "Switch to Road Trip" : "Switch to Regular") {
+                automaticStopMode = suggestion.suggested
+                hasAnsweredModePrompt = true
+                generateAutomaticRoute()
+            }
+            Button(suggestion.suggested == .roadTrip ? "Keep Regular" : "Keep Road Trip") {
+                hasAnsweredModePrompt = true
+                generateAutomaticRoute()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { suggestion in
+            Text(modeSuggestionMessage(suggestion))
+        }
         .fullScreenCover(isPresented: $isShowingRouteLibrary, onDismiss: { refreshSavedRoutes() }) {
             RouteLibraryView { route, reversed in
                 routeViewModel.loadSavedRoute(route, reversed: reversed)
@@ -156,7 +183,10 @@ struct WaypointMapView: View {
             if let coordinate = locationManager.userCoordinate {
                 cameraPosition = .region(neighborhoodRegion(center: coordinate))
             }
-            if mode == .loadPreset { refreshSavedRoutes() }
+            if mode == .loadPreset {
+                refreshSavedRoutes()
+                isShowingRouteLibrary = true
+            }
             isPresetChooserExpanded = true
         }
         .onChange(of: routeViewModel.savedRoute?.id) { _, _ in refreshSavedRoutes() }
@@ -468,6 +498,97 @@ struct WaypointMapView: View {
                 }
             }
 
+            Picker("Stop placement", selection: $automaticStopMode) {
+                ForEach(AutomaticStopMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if automaticStopMode == .roadTrip {
+                roadTripPresetSection
+            } else {
+                regularIntervalSection
+            }
+
+            HStack(spacing: 10) {
+                Toggle("Expressway Usage", isOn: $isExpressModeEnabled)
+                    .toggleStyle(.switch)
+                Button { isShowingExpressHelp = true } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.title3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Express Mode help")
+                Spacer()
+            }
+
+            Button(action: {
+                hasAnsweredModePrompt = false
+                generateAutomaticRoute()
+            }) {
+                HStack {
+                    Spacer()
+                    Text("Generate Route")
+                    Spacer()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isGenerateDisabled)
+
+            if isGeneratingRoute {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    Text("Generating waypoint list…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if locationManager.userCoordinate == nil {
+                Text("Waiting for your current location to use as the start.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .alert("Express Mode", isPresented: $isShowingExpressHelp) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Route through highways are preferred when Express Mode is on")
+        }
+        .padding(isMapExpanded ? 6 : 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var isGenerateDisabled: Bool {
+        let intervalInvalid = automaticStopMode == .regular && (Double(stopIntervalInput) ?? 0) <= 0
+        return locationManager.userCoordinate == nil || automaticDestination == nil
+            || isResolvingAutomaticDestinationName || isGeneratingRoute || intervalInvalid
+    }
+
+    private var roadTripPresetSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Time Between Stops")
+                .font(.headline)
+            HStack(spacing: 8) {
+                ForEach([1.0, 2.0, 4.0], id: \.self) { hours in
+                    Button(action: { tripHours = hours }) {
+                        Text("\(Int(hours)) h")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(tripHours == hours ? .accentColor : .secondary)
+                }
+            }
+            Text("Stops favour towns and cities, then rest stops and preferred chains, then attractions.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var regularIntervalSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Minimum Stop Interval")
                 .font(.headline)
             HStack(spacing: 8) {
@@ -526,51 +647,22 @@ struct WaypointMapView: View {
                 Text("m")
                     .foregroundStyle(.secondary)
             }
-
-            HStack(spacing: 10) {
-                Toggle("Expressway Usage", isOn: $isExpressModeEnabled)
-                    .toggleStyle(.switch)
-                Button { isShowingExpressHelp = true } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.title3)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Express Mode help")
-                Spacer()
-            }
-
-            Button(action: { generateAutomaticRoute() }) {
-                HStack {
-                    Spacer()
-                    Text("Generate Route")
-                    Spacer()
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(locationManager.userCoordinate == nil || automaticDestination == nil || isResolvingAutomaticDestinationName || isGeneratingRoute || (Double(stopIntervalInput) ?? 0) <= 0)
-
-            if isGeneratingRoute {
-                HStack(spacing: 7) {
-                    ProgressView().controlSize(.small)
-                    Text("Generating waypoint list…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if locationManager.userCoordinate == nil {
-                Text("Waiting for your current location to use as the start.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
-        .alert("Express Mode", isPresented: $isShowingExpressHelp) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("Route through highways are preferred when Express Mode is on")
+    }
+
+    /// Wording for the "switch stop mode?" prompt.
+    private func modeSuggestionMessage(_ suggestion: ModeSuggestion) -> String {
+        let kilometres = String(format: "%.0f km", suggestion.distance / 1_000)
+        let minutes = Int((suggestion.travelTime / 60).rounded())
+        let duration = minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min"
+        switch suggestion.suggested {
+        case .roadTrip:
+            return "This route takes about \(duration) (\(kilometres)). Road Trip mode spaces stops by drive time "
+                + "and favours towns, rest stops and attractions. Switch to Road Trip mode?"
+        case .regular:
+            return "This route is only \(kilometres). Regular mode spaces stops by distance at bus stops and "
+                + "intersections, which suits shorter routes. Switch to Regular mode?"
         }
-        .padding(isMapExpanded ? 6 : 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func formattedStopInterval(_ value: Double) -> String {
@@ -597,82 +689,69 @@ struct WaypointMapView: View {
                     .font(.subheadline.weight(.semibold))
             }
 
-            if routeViewModel.savedRoute != nil && !isPresetChooserExpanded {
-                if let route = routeViewModel.savedRoute {
-                    HStack(spacing: 10) {
-                        Text(route.routeNumber.isEmpty ? "—" : route.routeNumber)
-                            .font(.headline.bold())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(route.color.swiftUIColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(route.color.swiftUIColor, lineWidth: 2))
-                        Text(route.name)
-                            .font(.subheadline.bold())
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                }
-            } else if let presetError {
-                Text(presetError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            } else if savedRoutes.isEmpty {
-                Text("No saved routes yet. Build a route in Manual or Automatic, then save it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search route name or number", text: $presetSearchText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !presetSearchText.isEmpty {
-                        Button {
-                            presetSearchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityLabel("Clear route search")
-                    }
-                }
-                .padding(9)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-
-                let normalizedSearch = presetSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let filteredRoutes = savedRoutes.filter { route in
-                    normalizedSearch.isEmpty || route.name.localizedCaseInsensitiveContains(normalizedSearch) ||
-                    route.routeNumber.localizedCaseInsensitiveContains(normalizedSearch)
-                }
-
-                if filteredRoutes.isEmpty {
-                    Text("No routes match your search.")
+            if isPresetChooserExpanded || routeViewModel.savedRoute == nil {
+                if let presetError {
+                    Text(presetError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else if savedRoutes.isEmpty {
+                    Text("No saved routes yet. Build a route in Manual or Automatic, then save it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 80)
                 } else {
-                    ScrollView(.vertical) {
-                        VStack(spacing: 6) {
-                            ForEach(filteredRoutes) { route in
-                                presetRouteRow(route)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("Search route name or number", text: $presetSearchText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !presetSearchText.isEmpty {
+                            Button {
+                                presetSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
                             }
+                            .accessibilityLabel("Clear route search")
                         }
                     }
-                    .frame(maxHeight: routeViewModel.savedRoute == nil ? 360 : (isMapExpanded ? 88 : 150))
+                    .padding(9)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
 
-                    Button {
-                        guard let selectedPresetID,
-                              let route = savedRoutes.first(where: { $0.id == selectedPresetID }) else { return }
-                        routeViewModel.loadSavedRoute(route)
-                        isPresetChooserExpanded = false
-                        focusMap(on: route)
-                    } label: {
-                        Label("Load Selected Route", systemImage: "arrow.down.to.line")
-                            .frame(maxWidth: .infinity)
+                    let normalizedSearch = presetSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let filteredRoutes = savedRoutes.filter { route in
+                        normalizedSearch.isEmpty || route.name.localizedCaseInsensitiveContains(normalizedSearch) ||
+                        route.routeNumber.localizedCaseInsensitiveContains(normalizedSearch)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedPresetID == nil)
+
+                    if filteredRoutes.isEmpty {
+                        Text("No routes match your search.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 80)
+                    } else {
+                        ScrollView(.vertical) {
+                            VStack(spacing: 6) {
+                                ForEach(filteredRoutes) { route in
+                                    presetRouteRow(route)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: routeViewModel.savedRoute == nil ? 360 : (isMapExpanded ? 88 : 150))
+
+                        Button {
+                            guard let selectedPresetID,
+                                  let route = savedRoutes.first(where: { $0.id == selectedPresetID }) else { return }
+                            routeViewModel.loadSavedRoute(route)
+                            isPresetChooserExpanded = false
+                            focusMap(on: route)
+                        } label: {
+                            Label("Load Selected Route", systemImage: "arrow.down.to.line")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selectedPresetID == nil)
+                    }
                 }
             }
         }
@@ -759,13 +838,19 @@ struct WaypointMapView: View {
     }
 
     private func generateAutomaticRoute(useDefaultSpacingAfterOSMFailure: Bool = false) {
+        let stopMode = automaticStopMode
+        // Road Trip spacing is a time, so the metre interval is only needed (and only updated) in regular mode.
+        let requestedInterval = stopMode == .roadTrip ? max(Double(stopIntervalInput) ?? 1_000, 1)
+                                                      : (Double(stopIntervalInput) ?? 0)
         guard let origin = locationManager.userCoordinate,
               let destination = automaticDestination,
-              let requestedInterval = Double(stopIntervalInput), requestedInterval > 0 else { return }
+              requestedInterval > 0 else { return }
         isGeneratingRoute = true
         let generationID = UUID()
         automaticGenerationID = generationID
         let expressMode = isExpressModeEnabled
+        let hours = tripHours
+        let skipModePrompt = hasAnsweredModePrompt
         automaticRouteTask = Task {
             let effectiveInterval = await routeViewModel.generateAutomaticRoute(
                 from: origin,
@@ -773,15 +858,22 @@ struct WaypointMapView: View {
                 destinationTitle: destination.title,
                 stopInterval: requestedInterval,
                 expressMode: expressMode,
-                useDefaultSpacingAfterOSMFailure: useDefaultSpacingAfterOSMFailure
+                useDefaultSpacingAfterOSMFailure: useDefaultSpacingAfterOSMFailure,
+                stopMode: stopMode,
+                tripHours: hours,
+                skipModePrompt: skipModePrompt
             )
             guard automaticGenerationID == generationID else { return }
             if let effectiveInterval {
-                stopIntervalMeters = effectiveInterval
-                stopIntervalInput = formattedStopInterval(effectiveInterval)
+                if stopMode == .regular {
+                    stopIntervalMeters = effectiveInterval
+                    stopIntervalInput = formattedStopInterval(effectiveInterval)
+                }
                 hasGeneratedAutomaticRoute = true
                 areAutomaticControlsExpanded = false
                 focusMap(onWaypoints: routeViewModel.waypoints)
+            } else if let suggestion = routeViewModel.modeSuggestion {
+                modeSuggestion = suggestion
             } else if routeViewModel.shouldOfferOSMRetry {
                 isShowingOSMFailureAlert = true
             }
@@ -872,16 +964,16 @@ struct WaypointMapView: View {
         }
 
         routeSummaryName = "Generating route name…"
-        guard let suggestion = await routeViewModel.suggestedRouteName(routeNumber: routeNumber),
+        guard let suggestion = await routeViewModel.suggestedRouteName(),
               routeSummaryTaskID == taskID else {
             if routeSummaryTaskID == taskID {
-                routeSummaryName = suggestedRouteName(number: routeNumber)
+                routeSummaryName = suggestedRouteName()
             }
             return
         }
         let generatedName = suggestion.name.uppercased()
         routeSummaryName = generatedName
-        if isShowingSaveForm && routeNameInput == suggestedRouteName(number: routeNumber) {
+        if isShowingSaveForm && routeNameInput == suggestedRouteName() {
             routeNameInput = generatedName
         }
     }
@@ -1009,8 +1101,8 @@ struct WaypointMapView: View {
                         configureRouteNumberFields(from: routeNumber)
                         routeNameInput = routeViewModel.savedRoute?.name
                             ?? (routeSummaryName == "Generating route name…"
-                                ? suggestedRouteName(number: routeNumber)
-                                : routeSummaryName ?? suggestedRouteName(number: routeNumber))
+                                ? suggestedRouteName()
+                                : routeSummaryName ?? suggestedRouteName())
                         selectedRouteColor = routeViewModel.savedRoute?.color.swiftUIColor ?? routeSummaryColor
                         isShowingSaveForm = true
                     } label: {
@@ -1104,8 +1196,6 @@ struct WaypointMapView: View {
 
     private var routeSummaryRow: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Route Summary")
-                .font(.headline.weight(.bold))
             HStack(spacing: 8) {
                 Text(routeSummaryNumber ?? "—")
                     .font(.subheadline.weight(.bold).monospacedDigit())
@@ -1403,19 +1493,18 @@ struct WaypointMapView: View {
         isGeneratingRouteName = true
         Task {
             defer { isGeneratingRouteName = false }
-            guard let suggestion = await routeViewModel.suggestedRouteName(routeNumber: completeRouteNumber) else { return }
+            guard let suggestion = await routeViewModel.suggestedRouteName() else { return }
             routeNameInput = suggestion.name.uppercased()
         }
     }
 
-    private func suggestedRouteName(number: String) -> String {
-        if routeCreationMode == .automatic,
-           let destination = automaticDestination?.title,
-           !destination.isEmpty,
-           destination != "Destination" {
-            return "Route \(number) to \(destination)"
-        }
-        return "Route \(number)"
+    private func suggestedRouteName() -> String {
+        let origin = routeViewModel.waypoints.first?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destination = (routeCreationMode == .automatic ? automaticDestination?.title : nil)
+            ?? routeViewModel.waypoints.last?.title
+        let cleanOrigin = origin.flatMap { $0.isEmpty || $0 == "Origin" ? nil : $0 } ?? "Origin"
+        let cleanDestination = destination.flatMap { $0.isEmpty || $0 == "Destination" ? nil : $0 } ?? "Destination"
+        return "\(cleanOrigin) → \(cleanDestination)"
     }
 
     private func savedRouteColor(from color: Color) -> SavedRouteColor {

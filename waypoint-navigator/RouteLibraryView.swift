@@ -10,7 +10,7 @@ struct RouteLibraryView: View {
     @State private var deleteError: String?
     @State private var routePendingDeletion: SavedRoute?
     @State private var isConfirmingDelete = false
-    @State private var libraryDisplay: LibraryDisplay = .list
+    @State private var libraryDisplay: LibraryDisplay = .map
     @State private var mapCamera: MapCameraPosition = .automatic
     @State private var selectedMapRouteID: UUID?
 
@@ -32,30 +32,11 @@ struct RouteLibraryView: View {
                         .padding(.top, 8)
                         if libraryDisplay == .map {
                             routeMap
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            routeList
+                                .frame(height: 300)
                         } else {
-                            ScrollView {
-                                LazyVStack(spacing: 12) {
-                                    if let deleteError {
-                                        Text(deleteError)
-                                            .font(.caption)
-                                            .foregroundStyle(.red)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    ForEach(routes) { route in
-                                        SavedRouteCard(route: route) {
-                                            onLoad(route, false)
-                                            dismiss()
-                                        } onReverse: {
-                                            onLoad(route, true)
-                                            dismiss()
-                                        } onDelete: {
-                                            routePendingDeletion = route
-                                            isConfirmingDelete = true
-                                        }
-                                    }
-                                }
-                                .padding()
-                            }
+                            routeList
                         }
                     }
                 }
@@ -74,6 +55,32 @@ struct RouteLibraryView: View {
                 Text("Delete route \(route.routeNumber), \(route.name)? This cannot be undone.")
             }
             .task { reloadRoutes() }
+        }
+    }
+
+    private var routeList: some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                if let deleteError {
+                    Text(deleteError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(routes) { route in
+                    SavedRouteCard(route: route) {
+                        onLoad(route, false)
+                        dismiss()
+                    } onReverse: {
+                        onLoad(route, true)
+                        dismiss()
+                    } onDelete: {
+                        routePendingDeletion = route
+                        isConfirmingDelete = true
+                    }
+                }
+            }
+            .padding()
         }
     }
 
@@ -172,6 +179,8 @@ struct SavedRouteCard: View {
     let onReverse: () -> Void
     let onDelete: () -> Void
 
+    @State private var isWaypointListExpanded = false
+
     private var totalTravelTime: TimeInterval {
         route.waypoints.compactMap(\.travelTimeFromPrevious).reduce(0, +)
     }
@@ -199,16 +208,32 @@ struct SavedRouteCard: View {
                 .accessibilityLabel("Delete route \(route.routeNumber)")
             }
 
-            if route.polyline.count >= 2 {
-                RouteLinePreview(coordinates: route.polyline, color: route.color.swiftUIColor)
-                    .frame(height: 84)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            } else {
-                Text("Saved route geometry is unavailable.")
-                    .font(.caption)
+            HStack(spacing: 6) {
+                Text(route.waypoints.first?.title ?? "Origin")
+                    .lineLimit(1)
+                Image(systemName: "arrow.right")
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                Text(route.waypoints.last?.title ?? "Destination")
+                    .lineLimit(1)
             }
+            .font(.subheadline.weight(.medium))
+
+            DisclosureGroup("Waypoints (\(route.waypoints.count))", isExpanded: $isWaypointListExpanded) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, waypoint in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\(index + 1).")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Text(waypoint.title ?? (index == 0 ? "Origin" : "Waypoint \(index + 1)"))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.caption)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.weight(.medium))
 
             HStack {
                 Text("\(route.waypoints.count) waypoints · \(formattedDuration(totalTravelTime))")

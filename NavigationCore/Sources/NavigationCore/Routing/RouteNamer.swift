@@ -241,11 +241,11 @@ public enum RouteNamer {
     /// - Parameters:
     ///   - road: result of `roadName(from:)`.
     ///   - neighbourhood: `NeighbourhoodTally.winner`; pass nil if not checked.
+    ///   - originName: the origin stop's assigned name; nil or blank if it has none.
     ///   - destinationName: the destination stop's assigned name; nil or blank if it has none.
-    ///   - routeNumber: used as "Route N" when the destination has no name.
     ///   - highwayFraction: share of the route on a highway (`StopPlacementService.highwayFraction`).
     public static func finalize(road: (name: String, rule: RouteNameRule)?, neighbourhood: String?,
-                                destinationName: String?, routeNumber: String,
+                                originName: String?, destinationName: String?,
                                 highwayFraction: Double) -> RouteNameSuggestion {
         var name: String
         var rule: RouteNameRule
@@ -253,13 +253,9 @@ public enum RouteNamer {
             name = road.name; rule = road.rule
         } else if let neighbourhood = clean(neighbourhood) {
             name = neighbourhood; rule = .neighbourhood
-        } else if let destination = clean(destinationName) {
-            name = "to \(destination)"; rule = .destination
-        } else if let number = clean(routeNumber) {
-            name = number.lowercased().hasPrefix("route") ? number : "Route \(number)"
-            rule = .routeNumber
         } else {
-            name = "Untitled Route"; rule = .routeNumber
+            name = "\(clean(originName) ?? "Origin") → \(clean(destinationName) ?? "Destination")"
+            rule = .destination
         }
         let express = highwayFraction > expressShare
         if express { name += expressSuffix }

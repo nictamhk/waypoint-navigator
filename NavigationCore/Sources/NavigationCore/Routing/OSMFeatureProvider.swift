@@ -67,6 +67,41 @@ public struct OSMFeatureProvider: Sendable {
                 routeRoads.values.sorted { $0.id < $1.id })
     }
 
+    /// Road trip candidates: places (city 10 km, town 5 km, village 3 km from the route), rest areas and
+    /// service centres, preferred chains (by Wikidata ID, e.g. "Q175106"), and attractions. Roads and
+    /// intersections are not fetched. The route is split into 50 km chunks; caching, retry and
+    /// `degradedRanges` behave as in `features(for:)`.
+    public func tripFeatures(for geometry: RouteGeometry, chainWikidataIDs: [String] = []) async throws
+        -> (features: [StopFeature], degradedRanges: [ClosedRange<Double>]) {
+        guard geometry.vertices.count >= 2 else { return ([], []) }
+        let chainIDs = chainWikidataIDs.filter { $0.range(of: "^Q[0-9]+$", options: .regularExpression) != nil }
+        let chunks = Self.chunks(of: geometry.vertices, length: 50_000)
+
+        var features: [String: StopFeature] = [:]
+        var degraded: [ClosedRange<Double>] = []
+        var lastError: Error?
+        var succeeded = 0
+
+        for (index, chunk) in chunks.enumerated() {
+            try Task.checkCancellation()
+            let query = Self.tripQuery(for: chunk, chainIDs: chainIDs)
+            do {
+                let (data, fromNetwork) = try await responseData(for: query)
+                let parsed = try Self.parse(data, chunk: chunk, geometry: geometry, routeAware: false, trip: true)
+                if fromNetwork { Self.storeResponse(data, for: query) }
+                for feature in parsed.features where features[feature.id] == nil { features[feature.id] = feature }
+                succeeded += 1
+                if fromNetwork, index < chunks.count - 1 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw error }
+                lastError = error
+                degraded.append(chunk.startChainage...chunk.endChainage)
+            }
+        }
+        if succeeded == 0, let lastError { throw lastError }
+        return (features.values.sorted { $0.id < $1.id }, degraded)
+    }
+
     /// Returns the highest-priority named OSM stop feature near a manually added waypoint.
     public func stopName(near coordinate: GeoCoordinate, searchRadius: Double = 100) async throws -> String? {
         let latitudeOffset = searchRadius / 111_000
@@ -86,7 +121,7 @@ public struct OSMFeatureProvider: Sendable {
             switch feature.kind {
             case .busStop, .trainMetroStation, .signalizedMajorIntersection, .minorIntersection: allowedDistance = 50
             case .landmark: allowedDistance = 100
-            case .highwayExit: allowedDistance = 0
+            case .highwayExit, .place, .roadsideStop: allowedDistance = 0
             }
             guard distance <= allowedDistance else { return nil }
             return (feature, distance)
@@ -208,7 +243,27 @@ public struct OSMFeatureProvider: Sendable {
         points += "node\(around(radii.exit))[highway=motorway_junction];"
         for filter in landmarkFilters { points += "nwr\(around(radii.landmark))\(filter);" }
         let roads = "way\(around(radii.road))[highway~\"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)$\"];"
-        return "[out:json][timeout:60];(\(points));out center tags;(\(roads));out geom tags;"
+        let motorwayLinks = "way\(around(radii.exit))[highway=motorway_link];"
+        return "[out:json][timeout:60];(\(points));out center tags;(\(roads)\(motorwayLinks));out geom tags;"
+    }
+
+    private static func tripQuery(for chunk: RouteChunk, chainIDs: [String]) -> String {
+        let line = chunk.coordinates
+            .map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }
+            .joined(separator: ",")
+        func around(_ radius: Double) -> String { "(around:\(Int((radius + chunk.tolerance).rounded())),\(line))" }
+        var points = "node\(around(10_000))[place=city];"
+        points += "node\(around(5_000))[place=town];"
+        points += "node\(around(3_000))[place=village];"
+        points += "nwr\(around(200))[highway~\"^(rest_area|services)$\"];"
+        points += "nwr\(around(1_000))[amenity~\"^(cafe|fast_food)$\"];"
+        if !chainIDs.isEmpty {
+            let pattern = chainIDs.joined(separator: "|")
+            points += "nwr\(around(300))[\"brand:wikidata\"~\"^(\(pattern))$\"];"
+        }
+        points += "nwr\(around(5_000))[tourism~\"^(attraction|museum|viewpoint)$\"];"
+        points += "nwr\(around(5_000))[historic];"
+        return "[out:json][timeout:60];(\(points));out center tags;"
     }
 
     // MARK: - Network, retry and cache
@@ -296,7 +351,8 @@ public struct OSMFeatureProvider: Sendable {
         }
     }
 
-    private static func parse(_ data: Data, chunk: RouteChunk, geometry: RouteGeometry, routeAware: Bool)
+    private static func parse(_ data: Data, chunk: RouteChunk, geometry: RouteGeometry, routeAware: Bool,
+                              trip: Bool = false)
         throws -> (features: [StopFeature], ways: [HighwayWay], roads: [NamedRoad]) {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let elements = root["elements"] as? [[String: Any]] else { throw OSMFeatureProviderError.invalidResponse }
@@ -311,7 +367,30 @@ public struct OSMFeatureProvider: Sendable {
             let type = item["type"] as? String ?? "node"
             let tags = item["tags"] as? [String: String] ?? [:]
 
-            // Roads come back with their geometry.
+            // Motorway link ways carry signposted destinations. Use the point on the link nearest the
+            // route as the exit candidate, since a link's centre can be well away from the motorway.
+            if type == "way", tags["highway"] == "motorway_link",
+               let shape = item["geometry"] as? [[String: Double]] {
+                let coordinates = shape.compactMap { point -> GeoCoordinate? in
+                    guard let lat = point["lat"], let lon = point["lon"] else { return nil }
+                    return GeoCoordinate(latitude: lat, longitude: lon)
+                }
+                let nearest = coordinates.compactMap { coordinate -> (GeoCoordinate, Double)? in
+                    guard let projection = geometry.project(coordinate, window: 0...geometry.totalLength) else {
+                        return nil
+                    }
+                    return (projection.snapped, projection.distance)
+                }.min { $0.1 < $1.1 }
+                if let nearest {
+                    features.append(StopFeature(
+                        id: "way/\(id)", coordinate: nearest.0, kind: .highwayExit,
+                        name: tags["name"], ref: tags["junction:ref"] ?? tags["ref"],
+                        detail: highwayDestination(in: tags), names: localizedNames(tags)))
+                }
+                continue
+            }
+
+            // Other roads come back with their geometry.
             if type == "way", let highway = tags["highway"], roadClasses.contains(highway),
                let shape = item["geometry"] as? [[String: Double]] {
                 let coordinates = shape.compactMap { point -> GeoCoordinate? in
@@ -346,6 +425,14 @@ public struct OSMFeatureProvider: Sendable {
                                                 .joined(separator: " · "), names: names))
             } else if tags["highway"] == "traffic_signals" {
                 signals.insert(VertexKey(coordinate))
+            } else if trip, let place = tags["place"], let score = placeScore(place), let name = names["default"] {
+                // Population decides first; city/town/village class breaks ties.
+                features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .place, name: name,
+                                            names: names, weight: Double(min(population(tags), 99_999_999)) * 4
+                                                + Double(score)))
+            } else if trip, isRoadsideStop(tags), let name = roadsideName(tags, names) {
+                features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .roadsideStop,
+                                            name: name, names: [:], corridorRadius: tripRoadsideRadius(tags)))
             } else if isBusStop(tags), let name = names["default"] {
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .busStop,
                                             name: name, names: names))
@@ -354,7 +441,7 @@ public struct OSMFeatureProvider: Sendable {
                                             name: name, names: names))
             } else if isLandmark(tags), let name = names["default"] {
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .landmark,
-                                            name: name, names: names))
+                                            name: name, names: names, corridorRadius: trip ? 5_000 : nil))
             }
         }
 
@@ -365,6 +452,55 @@ public struct OSMFeatureProvider: Sendable {
             return NamedRoad(id: road.id, name: name, highway: road.highway, coordinates: road.coordinates)
         }
         return (features, highwayWays, namedRoads)
+    }
+
+    private static func placeScore(_ place: String) -> Int? {
+        switch place {
+        case "city": return 3
+        case "town": return 2
+        case "village": return 1
+        default: return nil
+        }
+    }
+
+    private static func population(_ tags: [String: String]) -> Int {
+        Int((tags["population"] ?? "").filter(\.isNumber)) ?? 0
+    }
+
+    private static func highwayDestination(in tags: [String: String]) -> String? {
+        // Keep the requested canonical order first, while retaining less common directional/lane
+        // variants and the legacy exit_to tag so existing OSM-tagged exits remain usable.
+        let keys = [
+            "destination:street", "destination:ref", "destination",
+            "destination:forward", "destination:backward",
+            "destination:lanes:forward", "destination:lanes:backward", "destination:lanes",
+            "exit_to"
+        ]
+        var seen = Set<String>()
+        let values = keys
+            .compactMap { tags[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .filter { seen.insert($0.lowercased()).inserted }
+        return values.isEmpty ? nil : values.joined(separator: " · ")
+    }
+
+    private static func isRoadsideStop(_ tags: [String: String]) -> Bool {
+        tags["highway"] == "rest_area" || tags["highway"] == "services"
+            || ["cafe", "fast_food"].contains(tags["amenity"] ?? "")
+            || tags["brand:wikidata"] != nil
+    }
+
+    private static func tripRoadsideRadius(_ tags: [String: String]) -> Double {
+        if tags["highway"] == "rest_area" || tags["highway"] == "services" { return 200 }
+        if ["cafe", "fast_food"].contains(tags["amenity"] ?? "") { return 1_000 }
+        return 300 // preferred chain candidates retain their existing Road Trip corridor
+    }
+
+    /// Brand first ("Tim Hortons"), then the place's own name; unnamed rest areas become "Rest Area".
+    private static func roadsideName(_ tags: [String: String], _ names: [String: String]) -> String? {
+        if let brand = tags["brand"]?.trimmingCharacters(in: .whitespacesAndNewlines), !brand.isEmpty { return brand }
+        if let name = names["default"] { return name }
+        return (tags["highway"] == "rest_area" || tags["highway"] == "services") ? "Rest Area" : nil
     }
 
     private static func isBusStop(_ tags: [String: String]) -> Bool {
@@ -500,7 +636,7 @@ public struct OSMFeatureProvider: Sendable {
         case .signalizedMajorIntersection: return 2
         case .minorIntersection: return 3
         case .landmark: return 4
-        case .highwayExit: return 5
+        case .highwayExit, .place, .roadsideStop: return 5
         }
     }
 }

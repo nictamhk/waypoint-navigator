@@ -29,6 +29,22 @@ enum RouteSnapshotConversionError: LocalizedError {
     }
 }
 
+/// How automatic stops are placed.
+enum AutomaticStopMode: String, CaseIterable, Identifiable {
+    /// Urban bus style: minimum spacing in metres, bus stops and intersections.
+    case regular = "Regular"
+    /// Spacing by drive time (1, 2 or 4 h): places, chains and rest stops, attractions.
+    case roadTrip = "Road Trip"
+    var id: String { rawValue }
+}
+
+/// Raised when the route does not suit the chosen stop mode; the screen asks the user what to do.
+struct ModeSuggestion: Equatable {
+    let suggested: AutomaticStopMode
+    let distance: CLLocationDistance
+    let travelTime: TimeInterval
+}
+
 /// Holds the waypoints and the driving legs between them.
 /// Asks Apple Maps for one leg at a time, and remembers legs it has already fetched.
 @MainActor
@@ -44,6 +60,20 @@ final class RouteViewModel {
     private(set) var routeRefreshError: String?
     private(set) var shouldOfferOSMRetry = false
     private(set) var etaRetrySecondsRemaining: Int?
+    /// Set (and generation stopped) when the route length does not match the chosen stop mode.
+    private(set) var modeSuggestion: ModeSuggestion?
+
+    /// A regular route longer than this suggests Road Trip mode.
+    private static let roadTripSuggestionTime: TimeInterval = 3_600
+    /// A Road Trip route shorter than this suggests regular (bus) mode.
+    private static let roadTripMinimumDistance: CLLocationDistance = 50_000
+    /// Preferred chains for Road Trip stops, as Wikidata IDs. Verify each ID on wikidata.org before relying
+    /// on it, and add or remove chains here.
+    private static let preferredChainWikidataIDs: [String] = [
+        "Q175106",   // Tim Hortons
+        "Q38076",    // McDonald's
+        "Q37158"     // Starbucks
+    ]
 
     /// Legs already fetched, so adding one waypoint only requests one new leg.
     private var legCache: [LegKey: DrivingLeg] = [:]
@@ -336,7 +366,7 @@ final class RouteViewModel {
     }
 
     /// Suggests a route name from dominant roads, neighbourhood, destination, or route number.
-    func suggestedRouteName(routeNumber: String) async -> RouteNameSuggestion? {
+    func suggestedRouteName() async -> RouteNameSuggestion? {
         guard let geometry = currentRouteGeometry() else { return nil }
         let previousMessage = saveMessage
         defer { saveMessage = previousMessage }
@@ -354,10 +384,12 @@ final class RouteViewModel {
         var neighbourhood: String?
         if road == nil { neighbourhood = await dominantNeighbourhood() }
         guard !Task.isCancelled else { return nil }
+        var originName = waypoints.first?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         var destinationName = waypoints.last?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if originName == "Origin" { originName = nil }
         if destinationName == "Destination" { destinationName = nil }
         return RouteNamer.finalize(road: road, neighbourhood: neighbourhood,
-                                   destinationName: destinationName, routeNumber: routeNumber,
+                                   originName: originName, destinationName: destinationName,
                                    highwayFraction: highwayFraction)
     }
 
@@ -433,18 +465,26 @@ final class RouteViewModel {
     /// OSM name first, otherwise a reverse-geocoded address. Titles are made unique within the route.
     /// The interval is a minimum spacing: stops only go at real features, so a rural road may have long gaps.
     /// If the OSM server cannot be reached at all, stops are placed at the interval and named from addresses.
+    ///
+    /// In `.roadTrip` mode stops are spaced by drive time (`tripHours`) instead; see `generateRoadTripStops`.
+    /// Unless `skipModePrompt` is true, a regular route over an hour, or a road trip under 50 km, stops here with
+    /// `modeSuggestion` set so the screen can ask whether to switch.
     func generateAutomaticRoute(from origin: CLLocationCoordinate2D,
                                 to destination: CLLocationCoordinate2D,
                                 destinationTitle: String?,
                                 stopInterval: CLLocationDistance,
                                 expressMode: Bool,
-                                useDefaultSpacingAfterOSMFailure: Bool = false) async -> CLLocationDistance? {
+                                useDefaultSpacingAfterOSMFailure: Bool = false,
+                                stopMode: AutomaticStopMode = .regular,
+                                tripHours: Double = 2,
+                                skipModePrompt: Bool = false) async -> CLLocationDistance? {
         guard stopInterval > 0 else {
             errorMessage = "Choose a stop interval greater than zero."
             return nil
         }
 
         errorMessage = nil
+        modeSuggestion = nil
         saveMessage = "Finding a driving route and generating stops…"
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: origin))
@@ -469,6 +509,27 @@ final class RouteViewModel {
                 legEndVertexIndices: []
             )
             guard geometry.totalLength > 0 else { throw RouteError.noRouteFound }
+
+            if !skipModePrompt {
+                if stopMode == .regular, route.expectedTravelTime > Self.roadTripSuggestionTime {
+                    modeSuggestion = ModeSuggestion(suggested: .roadTrip, distance: route.distance,
+                                                    travelTime: route.expectedTravelTime)
+                } else if stopMode == .roadTrip, route.distance < Self.roadTripMinimumDistance {
+                    modeSuggestion = ModeSuggestion(suggested: .regular, distance: route.distance,
+                                                    travelTime: route.expectedTravelTime)
+                }
+                if modeSuggestion != nil {
+                    saveMessage = nil
+                    return nil
+                }
+            }
+
+            if stopMode == .roadTrip {
+                return await generateRoadTripStops(route: route, geometry: geometry, origin: origin,
+                                                   destination: destination, destinationTitle: destinationTitle,
+                                                   hours: tripHours, expressMode: expressMode,
+                                                   useDefaultSpacingAfterOSMFailure: useDefaultSpacingAfterOSMFailure)
+            }
 
             saveMessage = "Loading nearby OSM stops and highway features…"
             shouldOfferOSMRetry = false
@@ -509,14 +570,7 @@ final class RouteViewModel {
                                                       destination: destination,
                                                       destinationTitle: destinationTitle) else { return nil }
 
-            waypoints = generated
-            cacheGeneration += 1
-            legCache.removeAll()
-            routingRevision += 1
-            savedRoute = nil
-            isRefreshingSavedRoute = false
-            hasSetDefaultStart = true
-            avoidHighwaysForCurrentRoute = !expressMode
+            applyGeneratedWaypoints(generated, expressMode: expressMode)
 
             var message = "Generated \(max(generated.count - 2, 0)) stops"
             if placement.wasAdjusted {
@@ -534,6 +588,82 @@ final class RouteViewModel {
             errorMessage = "Could not generate route: \(error.localizedDescription)"
             saveMessage = nil
             return nil
+        }
+    }
+
+    private func applyGeneratedWaypoints(_ generated: [MapWaypoint], expressMode: Bool) {
+        waypoints = generated
+        cacheGeneration += 1
+        legCache.removeAll()
+        routingRevision += 1
+        savedRoute = nil
+        isRefreshingSavedRoute = false
+        hasSetDefaultStart = true
+        avoidHighwaysForCurrentRoute = !expressMode
+    }
+
+    func dismissModeSuggestion() {
+        modeSuggestion = nil
+    }
+
+    private static func tripTooLongMessage(hours: Double) -> String {
+        let hoursText = "\(Int(hours.rounded())) h"
+        if hours < 2 { return "Route too long for the \(hoursText) setting. Try 2 h." }
+        if hours < 4 { return "Route too long for the \(hoursText) setting. Try 4 h." }
+        return "Route too long for Road Trip mode."
+    }
+
+    /// Road Trip stops: spaced by drive time, at places, then chains and rest stops, then attractions.
+    /// Same flow as the regular path: fetch candidates (retry or continue with timed address stops if the
+    /// OSM server fails), place, name, then replace the waypoints.
+    private func generateRoadTripStops(route: MKRoute, geometry: RouteGeometry,
+                                       origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D,
+                                       destinationTitle: String?, hours: Double, expressMode: Bool,
+                                       useDefaultSpacingAfterOSMFailure: Bool) async -> CLLocationDistance? {
+        if StopPlacementService.isTripCertainlyTooLong(expectedTravelTime: route.expectedTravelTime, hours: hours) {
+            errorMessage = Self.tripTooLongMessage(hours: hours)
+            saveMessage = nil
+            return nil
+        }
+
+        saveMessage = "Loading towns, rest stops and attractions…"
+        shouldOfferOSMRetry = false
+        var features: [StopFeature] = []
+        var notes: [String] = []
+        do {
+            let osm = try await osmFeatureProvider.tripFeatures(for: geometry,
+                                                                chainWikidataIDs: Self.preferredChainWikidataIDs)
+            features = osm.features
+            if !osm.degradedRanges.isEmpty {
+                notes.append("Online place data was unavailable for part of this route, so that stretch uses addresses.")
+            }
+        } catch {
+            if Task.isCancelled { return nil }
+            shouldOfferOSMRetry = true
+            guard useDefaultSpacingAfterOSMFailure else {
+                errorMessage = "OSM place data could not be fetched. Choose whether to retry or continue with evenly timed stops."
+                saveMessage = nil
+                return nil
+            }
+            notes.append("Online place data was unavailable, so stops are placed at the time interval and named from addresses.")
+        }
+        guard !Task.isCancelled else { return nil }
+
+        switch StopPlacementService.generateTrip(geometry: geometry, expectedTravelTime: route.expectedTravelTime,
+                                                 hours: hours, features: features) {
+        case .failure:
+            errorMessage = Self.tripTooLongMessage(hours: hours)
+            saveMessage = nil
+            return nil
+        case .success(let placement):
+            guard let generated = await makeWaypoints(from: placement.stops, origin: origin,
+                                                      destination: destination,
+                                                      destinationTitle: destinationTitle) else { return nil }
+            applyGeneratedWaypoints(generated, expressMode: expressMode)
+            var message = "Generated \(max(generated.count - 2, 0)) road trip stops, at least \(Int(hours.rounded())) h apart."
+            if !notes.isEmpty { message += " " + notes.joined(separator: " ") }
+            saveMessage = message + " Calculating estimates…"
+            return placement.effectiveInterval
         }
     }
 
