@@ -72,6 +72,15 @@ public struct RouteMatcher: Sendable {
 
     /// Returns nil only if the route is degenerate. A fix far from the route still returns a (low confidence) match.
     public mutating func update(_ fix: LocationFix) -> RouteMatch? {
+        update(fix, rejoiningAt: nil)
+    }
+
+    /// A confirmed rejoin starts a fresh filter on the selected pass of the route.
+    mutating func update(_ fix: LocationFix, rejoiningAt projection: RouteGeometry.Projection?) -> RouteMatch? {
+        if projection != nil {
+            filter = nil
+            reverseCount = 0
+        }
         guard geometry.vertices.count >= 2 else { return nil }
         let accuracy = max(fix.horizontalAccuracy, 5)
         let course: Double? = (fix.speed ?? 0) >= configuration.minSpeedForHeading ? fix.course : nil
@@ -99,7 +108,7 @@ public struct RouteMatcher: Sendable {
 
         // 2. Candidates.
         let radius = max(configuration.maxCandidateDistance, 3 * accuracy)
-        var candidates = geometry.candidates(near: fix.coordinate, maxDistance: radius, window: window)
+        var candidates = projection.map { [$0] } ?? geometry.candidates(near: fix.coordinate, maxDistance: radius, window: window)
         var reacquired = false
         if candidates.isEmpty, window != nil {
             candidates = geometry.candidates(near: fix.coordinate, maxDistance: radius, window: nil)
@@ -148,16 +157,16 @@ public struct RouteMatcher: Sendable {
         guard let state = filter else { return nil }
 
         let chainage = min(max(state.position, 0), geometry.totalLength)
-        progress = max(progress, chainage)
-        let behind = progress - chainage > configuration.backwardTolerance
-        reverseCount = (behind || state.speed < -1.5) ? reverseCount + 1 : 0
-
         // 5. Confidence.
         let headingDelta = course.map { directedAngleDifference($0, best.segmentBearing) }
         var confidence = RouteMatch.Confidence.high
         if best.distance > max(15, 1.5 * accuracy) { confidence = .medium }
         if reacquired || fix.horizontalAccuracy > 35 || (headingDelta ?? 0) > 45 { confidence = lowerConfidence(confidence, .medium) }
         if farFromRoute || best.distance > max(30, 3 * accuracy) || (headingDelta ?? 0) > 90 { confidence = .low }
+
+        if confidence != .low { progress = max(progress, chainage) }
+        let behind = progress - chainage > configuration.backwardTolerance
+        reverseCount = (behind || state.speed < -1.5) ? reverseCount + 1 : 0
 
         return RouteMatch(
             chainage: chainage,

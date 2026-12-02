@@ -12,6 +12,58 @@ final class MatchingTests: XCTestCase {
         try RouteGeometry(legs: [Fixture.path([(0, 0), (0, 1000), (0, 2000)])])
     }
 
+    func testDetourPreviewsWithoutAdvancingUntilConfirmedRejoin() throws {
+        for rejoin in [180.0, 570.0] {
+            var service = RouteMatchingService(geometry: try northRoute())
+            XCTAssertTrue(service.ingest(makeFix(north: 100, t: 0)).isReliable)
+            XCTAssertFalse(service.ingest(makeFix(north: 120, east: 75, t: 3)).isOffRoute)
+            XCTAssertFalse(service.ingest(makeFix(north: 150, east: 75, t: 6)).isOffRoute)
+            let departed = service.ingest(makeFix(north: 170, east: 75, t: 8))
+            XCTAssertTrue(departed.isOffRoute)
+            let preview = service.ingest(makeFix(north: 550, east: 80, t: 20))
+            XCTAssertEqual(try XCTUnwrap(preview.provisionalChainage), 550, accuracy: 2)
+            XCTAssertFalse(preview.isReliable)
+            _ = service.tick(now: Date(timeIntervalSinceReferenceDate: 38))
+            for k in 0..<3 {
+                let observation = service.ingest(makeFix(north: rejoin + Double(k) * 10, t: 40 + Double(k)))
+                XCTAssertEqual(observation.isOffRoute, k < 2)
+                XCTAssertEqual(observation.isReliable, k == 2)
+                if k == 2 {
+                    XCTAssertNil(observation.provisionalChainage)
+                    XCTAssertEqual(try XCTUnwrap(observation.match).progress, rejoin + 20, accuracy: 2)
+                }
+            }
+        }
+    }
+
+    func testOverlappingPassesNeedDirectionalEvidenceForPreview() throws {
+        let route = try RouteGeometry(legs: [Fixture.path([(0, 0), (0, 1000), (0, 0)])])
+        var service = RouteMatchingService(geometry: route)
+        _ = service.ingest(makeFix(north: 100, t: 0))
+        for t in [3.0, 6.0, 9.0] {
+            let fix = makeFix(north: 150, east: 75, t: t, course: nil)
+            let observation = service.ingest(fix)
+            if t == 9 {
+                XCTAssertTrue(observation.isOffRoute)
+                XCTAssertNil(observation.provisionalChainage)
+            }
+        }
+        let southbound = service.ingest(makeFix(north: 150, east: 75, t: 10, course: 180))
+        XCTAssertEqual(try XCTUnwrap(southbound.provisionalChainage), 1850, accuracy: 4)
+    }
+
+    func testPoorFixAndSignalGapCannotConfirmDeparture() throws {
+        var service = RouteMatchingService(geometry: try northRoute())
+        _ = service.ingest(makeFix(north: 100, t: 0))
+        for t in [3.0, 6.0] {
+            XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: t)).isOffRoute)
+        }
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 7, accuracy: 60)).isOffRoute)
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 8)).isOffRoute)
+        _ = service.tick(now: Date(timeIntervalSinceReferenceDate: 25))
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 26)).isOffRoute)
+    }
+
     func testCleanTrackMatchesTruth() throws {
         let geometry = try northRoute()
         var service = RouteMatchingService(geometry: geometry)

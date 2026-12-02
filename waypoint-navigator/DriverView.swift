@@ -33,7 +33,14 @@ struct DriverView: View {
 
     /// A match is suitable for navigation figures only while its underlying observation remains reliable.
     private var reliableProgress: Double? { session.progress }
-    private var progressForNextStop: Double? { reliableProgress ?? session.lastReliableProgress }
+    private var offRoute: Bool { session.isDriving && session.latest?.isOffRoute == true }
+    private var provisionalProgress: Double? {
+        guard offRoute, session.signal == .good else { return nil }
+        return session.latest?.provisionalChainage
+    }
+    private var progressForNextStop: Double? {
+        provisionalProgress ?? reliableProgress ?? session.lastReliableProgress
+    }
     private var metricProgress: Double? { reliableProgress ?? session.lastReliableProgress }
     private var metricObservation: RouteMatchingService.Observation? {
         reliableProgress == nil ? session.lastReliableObservation : session.latest
@@ -45,15 +52,16 @@ struct DriverView: View {
     }
 
     private var displayedMatch: RouteMatch? {
-        guard session.state == .driving, session.signal != .lost else { return nil }
+        guard !offRoute, session.state == .driving, session.signal != .lost else { return nil }
         return session.latest?.match
     }
 
     private var gpsPositionIsCurrent: Bool {
-        session.state == .driving && session.signal == .good
+        session.state == .driving && session.signal == .good && session.latest?.verdict == .good
     }
 
     private var nextTarget: (name: String, chainage: Double, baselineArrival: Date)? {
+        if offRoute && progressForNextStop == nil { return nil }
         let progress = progressForNextStop ?? 0
         let destination = snapshot.waypoints.last
         let plannedStops = snapshot.stops
@@ -78,7 +86,7 @@ struct DriverView: View {
     }
 
     private var nextTargetDistance: Double? {
-        guard nextTarget != nil else { return nil }
+        guard !offRoute, nextTarget != nil else { return nil }
         guard let progress = progressForNextStop, let target = nextTarget else { return nil }
         return max(target.chainage - progress, 0)
     }
@@ -139,9 +147,9 @@ struct DriverView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Driver’s View")
                     .font(.title2.weight(.bold))
-                Text("On Route")
+                Text(offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route"))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(offRoute ? Color.orange : Color.secondary)
                 HStack(spacing: 8) {
                     Text(routeNumber)
                         .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
@@ -169,9 +177,15 @@ struct DriverView: View {
         .padding(.vertical, 10)
     }
 
+    private var nextStopHeading: String {
+        guard offRoute else { return "NEXT STOP" }
+        if provisionalProgress != nil { return "NEXT IF REJOINING HERE" }
+        return session.lastReliableProgress == nil ? "NEXT STOP" : "LAST CONFIRMED NEXT STOP"
+    }
+
     private var nextStopPanel: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("NEXT STOP")
+            Text(nextStopHeading)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
             Text(nextTarget?.name ?? noMatchTargetText)
@@ -183,7 +197,7 @@ struct DriverView: View {
                 Text("\(formattedDistance(nextTargetDistance)) | \(formattedMinutes(nextTargetTimeRemaining))")
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
-            } else {
+            } else if !offRoute {
                 Text("— | —")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -200,9 +214,11 @@ struct DriverView: View {
                 .stroke(.blue, lineWidth: 6)
 
             ForEach(Array(snapshot.waypoints.enumerated()), id: \.element.id) { index, waypoint in
-                Marker(waypoint.name.resolved(preferring: ["en"]) ?? "Stop \(index + 1)",
+                let skipped = session.skippedStopIDs.contains(waypoint.id)
+                let name = waypoint.name.resolved(preferring: ["en"]) ?? "Stop \(index + 1)"
+                Marker(skipped ? "\(name) · Skipped" : name,
                        coordinate: waypoint.coordinate.clCoordinate)
-                    .tint(index == 0 ? .green : (index == snapshot.waypoints.count - 1 ? .red : .orange))
+                    .tint(skipped ? .gray : (index == 0 ? .green : (index == snapshot.waypoints.count - 1 ? .red : .orange)))
             }
 
             if let fix = session.rawFix {
@@ -380,6 +396,8 @@ struct DriverView: View {
         case .finished: "This drive has ended."
         case .driving where session.signal != .good:
             "GPS signal is weak. Next stop uses the last confirmed position; live progress is paused."
+        case .driving where offRoute:
+            "Off route. Stop progression is paused until a rejoin is confirmed."
         case .driving where reliableProgress == nil:
             "Waiting for a reliable match to the planned route."
         case .driving:
@@ -397,6 +415,7 @@ struct DriverView: View {
     }
 
     private var noMatchTargetText: String {
+        if provisionalProgress != nil { return "No stop ahead of projected position" }
         if let progress = progressForNextStop,
            snapshot.geometry.totalLength - progress <= 1 {
             return reliableProgress == nil ? "Destination (last confirmed)" : "Destination reached"
@@ -520,6 +539,20 @@ struct DriverView: View {
     }
 
     private func updateCameraForLatestFix() {
+        if offRoute {
+            stationaryCameraTask?.cancel()
+            stationarySince = nil
+            if let fix = session.rawFix, session.signal == .good,
+               Date().timeIntervalSince(lastCameraUpdate) >= 3 {
+                var points = [fix.coordinate.clCoordinate]
+                if let provisionalProgress {
+                    points.append(snapshot.geometry.coordinate(atChainage: provisionalProgress).clCoordinate)
+                }
+                cameraPosition = Self.routeCamera(for: points)
+                lastCameraUpdate = Date()
+            }
+            return
+        }
         guard let observation = session.latest,
               observation.isReliable,
               let match = observation.match else { return }

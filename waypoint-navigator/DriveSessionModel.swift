@@ -55,6 +55,8 @@ final class DriveSessionModel {
     private(set) var acceptedCount = 0
     private(set) var rejectedCount = 0
 
+    private(set) var skippedStopIDs: Set<UUID> = []
+
     private var processor: DriveLocationProcessor?
     private var driveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
@@ -134,6 +136,7 @@ final class DriveSessionModel {
         latest = nil
         lastReliableObservation = nil
         lastReliableProgress = nil
+        skippedStopIDs.removeAll()
         rawFix = nil
         signal = .acquiring
         acceptedCount = 0
@@ -236,6 +239,7 @@ final class DriveSessionModel {
     private func receive(_ observation: RouteMatchingService.Observation, generation: UUID) {
         guard sessionGeneration == generation else { return }
         rawFix = observation.fix
+        let wasOffRoute = latest?.isOffRoute == true
         latest = observation
         signal = observation.signal
         if observation.isReliable,
@@ -243,6 +247,12 @@ final class DriveSessionModel {
            matchedProgress.isFinite,
            let routeLength = snapshot?.geometry.totalLength,
            routeLength.isFinite, routeLength > 0 {
+            if wasOffRoute, let previous = lastReliableProgress, let snapshot {
+                for stop in snapshot.stops where stop.index > 0 && stop.index < snapshot.waypoints.count - 1
+                    && stop.chainage > previous + 1 && stop.chainage < matchedProgress - 1 {
+                    skippedStopIDs.insert(stop.waypointID)
+                }
+            }
             lastReliableObservation = observation
             lastReliableProgress = min(max(matchedProgress, 0), routeLength)
         }
