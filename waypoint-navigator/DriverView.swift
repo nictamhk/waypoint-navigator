@@ -14,6 +14,9 @@ struct DriverView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var session: DriveSessionModel
+    @State private var screenAwakeID = UUID()
+    @State private var showsPassengers = false
+    @AppStorage("driverName") private var driverName = "(Name)"
     @State private var cameraPosition: MapCameraPosition
     @State private var stationaryCameraTask: Task<Void, Never>?
     @State private var stationarySince: Date?
@@ -63,26 +66,11 @@ struct DriverView: View {
     private var nextTarget: (name: String, chainage: Double, baselineArrival: Date)? {
         if offRoute && progressForNextStop == nil { return nil }
         let progress = progressForNextStop ?? 0
-        let destination = snapshot.waypoints.last
-        let plannedStops = snapshot.stops
-            .filter { $0.chainage.isFinite && $0.chainage > progress + 1 }
-            .sorted { $0.chainage < $1.chainage }
-
-        if let stop = plannedStops.first,
-           stop.chainage <= snapshot.geometry.totalLength,
-           snapshot.waypoints.indices.contains(stop.index) {
-            let waypoint = snapshot.waypoints[stop.index]
-            let name = waypoint.name.resolved(preferring: ["en"]) ?? "Stop"
-            return (name, stop.chainage, stop.baselineArrival)
-        }
-
-        // Some valid snapshots may omit the destination from stops; keep it as the final target.
-        if let destination, snapshot.geometry.totalLength > progress + 1 {
-            let arrival = snapshot.stops.last?.baselineArrival ?? snapshot.plannedDeparture
-            return (destination.name.resolved(preferring: ["en"]) ?? "Destination",
-                    snapshot.geometry.totalLength, arrival)
-        }
-        return nil
+        guard let stop = session.nextStop(after: progress) else { return nil }
+        let waypoint = snapshot.waypoints[stop.index]
+        let fallback = waypoint.source == .destination ? "Destination" : "Stop"
+        let name = waypoint.name.resolved(preferring: ["en"]) ?? fallback
+        return (name, stop.chainage, stop.baselineArrival)
     }
 
     private var nextTargetDistance: Double? {
@@ -121,22 +109,46 @@ struct DriverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            nextStopPanel
-            routeMap
-                .frame(maxHeight: .infinity)
-                .frame(minHeight: 96)
-                .layoutPriority(-1)
-            navigationMetricsPanel
+            if showsPassengers {
+                PassengerPanel(snapshot: snapshot, session: session, progress: metricProgress,
+                               deviation: offRoute ? nil : scheduleDeviation,
+                               referenceTime: metricObservation?.fix.timestamp)
+            } else {
+                nextStopPanel
+                routeMap
+                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: 96)
+                    .layoutPriority(-1)
+                navigationMetricsPanel
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemGroupedBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            gpsStatusFooter
-                .background(Color(uiColor: .systemGroupedBackground))
+            VStack(spacing: 0) {
+                if !showsPassengers { gpsStatusFooter }
+                Button {
+                    showsPassengers.toggle()
+                } label: {
+                    Text("Driver \(driverName) is serving you.")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 42)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(alignment: .trailing) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.caption).padding(.trailing, 16)
+                        }
+                        .background(routeColor.opacity(0.10))
+                }
+                .accessibilityLabel(showsPassengers ? "Switch to Driver’s View" : "Switch to Passenger’s View")
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onChange(of: session.rawFix?.timestamp) { _, _ in updateCameraForLatestFix() }
+        .onAppear { ScreenAwake.acquire(screenAwakeID) }
         .onDisappear {
+            ScreenAwake.release(screenAwakeID)
             stationaryCameraTask?.cancel()
             session.stopDrive()
         }
@@ -145,11 +157,11 @@ struct DriverView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Driver’s View")
+                Text(showsPassengers ? "Passenger’s View" : "Driver’s View")
                     .font(.title2.weight(.bold))
-                Text(offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route"))
+                Text(showsPassengers ? "On Route" : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(offRoute ? Color.orange : Color.secondary)
+                    .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 HStack(spacing: 8) {
                     Text(routeNumber)
                         .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
@@ -164,14 +176,16 @@ struct DriverView: View {
                 }
             }
             Spacer()
-            Button {
-                session.stopDrive()
-                dismiss()
-            } label: {
-                Label("End Drive", systemImage: "stop.fill")
+            if !showsPassengers {
+                Button {
+                    session.stopDrive()
+                    dismiss()
+                } label: {
+                    Label("End Drive", systemImage: "stop.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
@@ -342,7 +356,7 @@ struct DriverView: View {
                 .font(.caption2.weight(.semibold))
                 .buttonStyle(.bordered)
             } else if session.state == .locationUnavailable || session.state == .finished {
-                Button("Retry") { session.startDrive(snapshot: snapshot, liveGPS: true) }
+                Button("Retry") { try? session.startDrive(snapshot: snapshot, liveGPS: true) }
                     .font(.caption2.weight(.semibold))
                     .buttonStyle(.bordered)
             }

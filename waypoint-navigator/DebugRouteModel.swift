@@ -91,7 +91,9 @@ final class DebugRouteModel {
             let corridor = try await manager.buildSnapshot(waypoints: [start, end], plannedDeparture: departure)
 
             status = "Loading OSM stop and highway features..."
-            let osm = try await osmProvider.features(for: corridor.geometry)
+            let osm = try await ScreenAwake.during {
+                try await osmProvider.features(for: corridor.geometry)
+            }
             let placement = StopPlacementService.generate(
                 geometry: corridor.geometry,
                 interval: automaticStopInterval,
@@ -157,9 +159,13 @@ final class DebugRouteModel {
 
     func startDrive() {
         guard let snapshot else { return }
-        driveSession.startDrive(snapshot: snapshot, liveGPS: useLiveGPS,
-                                replaySpeed: replaySpeed, addJitter: addJitter,
-                                addDropout: addDropout)
+        do {
+            try driveSession.startDrive(snapshot: snapshot, liveGPS: useLiveGPS,
+                                        replaySpeed: replaySpeed, addJitter: addJitter,
+                                        addDropout: addDropout)
+        } catch {
+            status = error.localizedDescription
+        }
     }
 
     func stopDrive() {

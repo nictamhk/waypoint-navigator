@@ -6,25 +6,25 @@ import NavigationCore
 private actor DriveLocationProcessor {
     private var service: RouteMatchingService
     private var lastFix: LocationFix?
-    private var lastFixWall = Date()
+    private var lastFixWall: Date?
 
     init(geometry: RouteGeometry) {
         service = RouteMatchingService(geometry: geometry)
     }
 
-    func ingest(_ fix: LocationFix, liveGPS: Bool) -> RouteMatchingService.Observation {
-        let observation = service.ingest(fix, now: liveGPS ? Date() : nil)
+    func ingest(_ fix: LocationFix, liveGPS: Bool, now: Date) -> RouteMatchingService.Observation {
+        let observation = service.ingest(fix, now: liveGPS ? now : nil)
         lastFix = fix
-        lastFixWall = Date()
+        lastFixWall = now
         return observation
     }
 
-    func tick(liveGPS: Bool, replaySpeed: Double) -> SignalState {
-        guard let lastFix else { return service.signalState }
-        let now = liveGPS
-            ? Date()
-            : lastFix.timestamp.addingTimeInterval(Date().timeIntervalSince(lastFixWall) * replaySpeed)
-        return service.tick(now: now)
+    func tick(liveGPS: Bool, replaySpeed: Double, now: Date) -> SignalState {
+        guard let lastFix, let lastFixWall else { return service.signalState }
+        let signalTime = liveGPS
+            ? now
+            : lastFix.timestamp.addingTimeInterval(now.timeIntervalSince(lastFixWall) * replaySpeed)
+        return service.tick(now: signalTime)
     }
 }
 
@@ -63,12 +63,20 @@ final class DriveSessionModel {
     private var authorizationTask: Task<Void, Never>?
     private let sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)?
     private let acquisitionTimeout: TimeInterval
+    private let now: @Sendable () -> Date
+    private let waitForWatchdog: @Sendable () async throws -> Void
     private var acquisitionStartedAt: Date?
     private var sessionGeneration = UUID()
 
     init(acquisitionTimeout: TimeInterval = 20,
+         now: @escaping @Sendable () -> Date = { Date() },
+         waitForWatchdog: @escaping @Sendable () async throws -> Void = {
+             try await Task.sleep(for: .milliseconds(250))
+         },
          sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)? = nil) {
         self.acquisitionTimeout = acquisitionTimeout
+        self.now = now
+        self.waitForWatchdog = waitForWatchdog
         self.sourceFactory = sourceFactory
     }
 
@@ -95,11 +103,13 @@ final class DriveSessionModel {
     }
 
     var nextStop: StopPlan? {
-        guard let snapshot, let progress else { return nil }
-        return snapshot.stops
-            .filter { $0.chainage.isFinite && $0.chainage > progress + 1 }
-            .sorted { $0.chainage < $1.chainage }
-            .first
+        guard let progress else { return nil }
+        return nextStop(after: progress)
+    }
+
+    /// The driver can also ask for the next stop from its last confirmed position.
+    func nextStop(after progress: Double) -> StopPlan? {
+        snapshot?.stops.first { $0.chainage > progress + 1 }
     }
 
     var remainingDistance: Double? {
@@ -121,7 +131,8 @@ final class DriveSessionModel {
 
     func startDrive(snapshot: RouteSnapshot, liveGPS: Bool = true,
                     replaySpeed: Double = 10, addJitter: Bool = false,
-                    addDropout: Bool = false) {
+                    addDropout: Bool = false) throws {
+        try snapshot.validateForDrive()
         if Self.activeSession === self, isDriving { return }
         if let activeSession = Self.activeSession, activeSession !== self {
             activeSession.stopDrive()
@@ -161,11 +172,12 @@ final class DriveSessionModel {
         }
 
         state = liveGPS ? .acquiringGPS : .driving
-        acquisitionStartedAt = liveGPS ? Date() : nil
-        driveTask = Task { [weak self] in
+        acquisitionStartedAt = liveGPS ? now() : nil
+        driveTask = Task { [weak self, now] in
+            guard !Task.isCancelled else { return }
             for await fix in source.fixStream() {
                 guard let self, !Task.isCancelled else { break }
-                let observation = await processor.ingest(fix, liveGPS: liveGPS)
+                let observation = await processor.ingest(fix, liveGPS: liveGPS, now: now())
                 guard !Task.isCancelled, self.sessionGeneration == generation else { return }
                 self.receive(observation, generation: generation)
             }
@@ -176,6 +188,7 @@ final class DriveSessionModel {
 
         if let authorizationSource = source as? any LocationAuthorizationProviding {
             authorizationTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 for await authorization in authorizationSource.authorizationStream() {
                     guard let self, !Task.isCancelled,
                           self.sessionGeneration == generation else { return }
@@ -190,22 +203,23 @@ final class DriveSessionModel {
         }
 
         // This watchdog covers initial GPS acquisition and signal gaps during a live drive.
-        watchdogTask = Task { [weak self] in
+        watchdogTask = Task { [weak self, now, waitForWatchdog] in
             while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .milliseconds(250))
+                    try await waitForWatchdog()
                 } catch {
                     return
                 }
-                guard let self, self.sessionGeneration == generation,
+                guard !Task.isCancelled, let self, self.sessionGeneration == generation,
                       let processor = self.processor else { return }
+                let currentTime = now()
                 if liveGPS, self.state == .acquiringGPS,
                    let started = self.acquisitionStartedAt,
-                   Date().timeIntervalSince(started) >= self.acquisitionTimeout {
+                   currentTime.timeIntervalSince(started) >= self.acquisitionTimeout {
                     self.finishDrive(as: .locationUnavailable, generation: generation)
                     return
                 }
-                let signal = await processor.tick(liveGPS: liveGPS, replaySpeed: replaySpeed)
+                let signal = await processor.tick(liveGPS: liveGPS, replaySpeed: replaySpeed, now: currentTime)
                 guard !Task.isCancelled, self.sessionGeneration == generation else { return }
                 self.receive(signal: signal)
             }
@@ -292,11 +306,11 @@ final class DriveSessionModel {
         if state == .signalLost { lines.append("GPS signal lost; waiting for a fix") }
         lines.append("signal \(signal.rawValue) • fix \(describe(observation.verdict)) • accepted \(acceptedCount), rejected \(rejectedCount)")
         if let match = observation.match {
-            if observation.isReliable {
+            if let progress {
                 lines.append(String(format: "chainage %.0f m • confirmed progress %.0f m • speed %.1f m/s",
-                                    match.chainage, progress ?? 0, match.alongSpeed))
+                                    match.chainage, progress, match.alongSpeed))
             } else {
-                lines.append(String(format: "route progress unavailable • match at %.0f m is not reliable",
+                lines.append(String(format: "route progress unavailable • last match at %.0f m",
                                     match.chainage))
             }
             let heading = match.headingDelta.map { String(format: "%.0f°", $0) } ?? "n/a"

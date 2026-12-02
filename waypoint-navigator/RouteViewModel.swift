@@ -3,40 +3,16 @@ import Observation
 import NavigationCore
 import CoreLocation
 
-enum RouteSnapshotConversionError: LocalizedError {
-    case incompleteRoute
-    case missingGeometry(leg: Int)
-    case invalidGeometry(leg: Int)
-    case disconnectedLegs(afterLeg: Int, gap: Double)
-    case invalidLegMetadata(leg: Int)
-    case invalidMergedGeometry
-    case invalidEndpoints
-    case invalidLegBoundaries
-    case invalidWaypointReference(index: Int)
-    case invalidStopPlan(index: Int)
+enum DrivePreparationError: LocalizedError, Equatable {
+    case routeChanged
+    case refreshFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .incompleteRoute:
-            return "The route is incomplete. Wait for every driving leg to finish calculating."
-        case .missingGeometry(let leg):
-            return "Driving leg \(leg + 1) has no route geometry. Recalculate the route."
-        case .invalidGeometry(let leg):
-            return "Driving leg \(leg + 1) has invalid or zero-length route geometry."
-        case .disconnectedLegs(let leg, let gap):
-            return "Driving legs \(leg + 1) and \(leg + 2) are disconnected by about \(Int(gap.rounded())) m. Recalculate the route."
-        case .invalidLegMetadata(let leg):
-            return "Driving leg \(leg + 1) has invalid distance or travel time."
-        case .invalidMergedGeometry:
-            return "The calculated route geometry cannot be used for navigation."
-        case .invalidEndpoints:
-            return "The route needs a valid origin and destination before driving can start."
-        case .invalidLegBoundaries:
-            return "The route has invalid leg boundaries. Recalculate the route before starting a drive."
-        case .invalidWaypointReference(let index):
-            return "Route leg \(index + 1) does not connect the expected waypoints. Recalculate the route."
-        case .invalidStopPlan(let index):
-            return "The arrival plan for waypoint \(index + 1) is invalid. Recalculate the route."
+        case .routeChanged:
+            return "The route changed or became incomplete while its leg times were refreshing. Rebuild the route before starting a drive."
+        case .refreshFailed(let message):
+            return "Could not refresh every leg’s travel time and ETA, so the drive was not started. \(message)"
         }
     }
 }
@@ -89,12 +65,17 @@ final class RouteViewModel {
 
     /// Legs already fetched, so adding one waypoint only requests one new leg.
     private var legCache: [LegKey: DrivingLeg] = [:]
+    private let legFetcher: ((MapWaypoint, MapWaypoint) async throws -> DrivingLeg)?
     private var hasSetDefaultStart = false
     private var avoidHighwaysForCurrentRoute = false
     private let osmFeatureProvider = OSMFeatureProvider()
     private let addressResolver = AddressResolver()
     private var routingRevision = 0
     private var cacheGeneration = 0
+
+    init(legFetcher: ((MapWaypoint, MapWaypoint) async throws -> DrivingLeg)? = nil) {
+        self.legFetcher = legFetcher
+    }
 
     // MARK: - Derived values
 
@@ -133,6 +114,23 @@ final class RouteViewModel {
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
     var totalTravelTime: TimeInterval { legs.reduce(0) { $0 + $1.travelTime } }
 
+    /// Refreshes the planner's leg times and starts a session on the resulting route.
+    func prepareDrive(in session: DriveSessionModel, liveGPS: Bool = true,
+                      plannedDeparture: Date? = nil) async throws -> RouteSnapshot {
+        guard hasCompleteRoute else { throw RouteSnapshotConversionError.incompleteRoute }
+        let startingWaypointIDs = waypointIDs
+        await refreshRoute()
+        try Task.checkCancellation()
+        guard waypointIDs == startingWaypointIDs, hasCompleteRoute else {
+            throw DrivePreparationError.routeChanged
+        }
+        if let routeRefreshError { throw DrivePreparationError.refreshFailed(routeRefreshError) }
+
+        let snapshot = try navigationSnapshot(plannedDeparture: plannedDeparture ?? .now)
+        try session.startDrive(snapshot: snapshot, liveGPS: liveGPS)
+        return snapshot
+    }
+
     /// Converts the current calculated planner route without requesting directions again.
     /// Throws when the route is incomplete or its calculated polylines cannot form one route.
     func navigationSnapshot(plannedDeparture requestedDeparture: Date? = nil) throws -> RouteSnapshot {
@@ -158,7 +156,7 @@ final class RouteViewModel {
                 throw RouteSnapshotConversionError.missingGeometry(leg: index)
             }
             let points = coordinates.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
-            guard points.allSatisfy(Self.isValidCoordinate) else {
+            guard points.allSatisfy(\.isValidForNavigation) else {
                 throw RouteSnapshotConversionError.invalidGeometry(leg: index)
             }
             let legLength = zip(points, points.dropFirst()).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
@@ -193,10 +191,6 @@ final class RouteViewModel {
         let geometry = RouteGeometry(vertices: vertices, legEndVertexIndices: legEndVertexIndices)
         guard geometry.totalLength.isFinite, geometry.totalLength > 0,
               legEndVertexIndices.count == orderedLegs.count else {
-            throw RouteSnapshotConversionError.invalidMergedGeometry
-        }
-
-        guard waypoints.allSatisfy({ Self.isValidCoordinate(GeoCoordinate($0.coordinate)) }) else {
             throw RouteSnapshotConversionError.invalidMergedGeometry
         }
 
@@ -267,77 +261,8 @@ final class RouteViewModel {
 
         let snapshot = RouteSnapshot(plannedDeparture: departure, waypoints: navigationWaypoints,
                                      legs: routeLegs, geometry: geometry, stops: stops, warnings: warnings)
-        try Self.validateNavigationSnapshot(snapshot)
+        try snapshot.validateForDrive()
         return snapshot
-    }
-
-    private static func validateNavigationSnapshot(_ snapshot: RouteSnapshot) throws {
-        let waypoints = snapshot.waypoints
-        let legs = snapshot.legs
-        let geometry = snapshot.geometry
-        guard waypoints.count >= 2,
-              waypoints.first?.source == .origin,
-              waypoints.last?.source == .destination,
-              Set(waypoints.map(\.id)).count == waypoints.count else {
-            throw RouteSnapshotConversionError.invalidEndpoints
-        }
-        guard legs.count == waypoints.count - 1,
-              legs.allSatisfy({ $0.distance.isFinite && $0.distance > 0
-                  && $0.expectedTravelTime.isFinite && $0.expectedTravelTime >= 0 }),
-              geometry.vertices.count >= 2,
-              geometry.cumulativeDistance.count == geometry.vertices.count,
-              geometry.totalLength.isFinite, geometry.totalLength > 0,
-              geometry.vertices.allSatisfy(isValidCoordinate),
-              geometry.cumulativeDistance.allSatisfy(\.isFinite) else {
-            throw RouteSnapshotConversionError.invalidMergedGeometry
-        }
-
-        let boundaries = geometry.legEndVertexIndices
-        guard boundaries.count == legs.count,
-              boundaries.last == geometry.vertices.indices.last,
-              boundaries.allSatisfy({ geometry.vertices.indices.contains($0) && $0 > 0 }),
-              zip(boundaries, boundaries.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else {
-            throw RouteSnapshotConversionError.invalidLegBoundaries
-        }
-        for index in legs.indices {
-            guard legs[index].fromWaypointID == waypoints[index].id,
-                  legs[index].toWaypointID == waypoints[index + 1].id else {
-                throw RouteSnapshotConversionError.invalidWaypointReference(index: index)
-            }
-            let startIndex = index == 0 ? 0 : boundaries[index - 1]
-            guard boundaries[index] > startIndex else {
-                throw RouteSnapshotConversionError.invalidLegBoundaries
-            }
-        }
-
-        guard snapshot.stops.count == waypoints.count,
-              snapshot.plannedDeparture.timeIntervalSince1970.isFinite else {
-            throw RouteSnapshotConversionError.invalidStopPlan(index: 0)
-        }
-        for index in waypoints.indices {
-            let stop = snapshot.stops[index]
-            let expectedChainage = index == 0 ? 0 : geometry.cumulativeDistance[boundaries[index - 1]]
-            guard stop.index == index,
-                  stop.waypointID == waypoints[index].id,
-                  stop.chainage.isFinite,
-                  abs(stop.chainage - expectedChainage) <= 0.01,
-                  stop.baselineOffset.isFinite,
-                  stop.baselineArrival.timeIntervalSince1970.isFinite else {
-                throw RouteSnapshotConversionError.invalidStopPlan(index: index)
-            }
-        }
-
-        for pair in zip(geometry.vertices, geometry.vertices.dropFirst()) {
-            let segmentLength = pair.0.distance(to: pair.1)
-            guard segmentLength.isFinite, segmentLength > 0 else {
-                throw RouteSnapshotConversionError.invalidMergedGeometry
-            }
-        }
-    }
-
-    private static func isValidCoordinate(_ coordinate: GeoCoordinate) -> Bool {
-        coordinate.latitude.isFinite && coordinate.longitude.isFinite
-            && (-90...90).contains(coordinate.latitude) && (-180...180).contains(coordinate.longitude)
     }
 
     /// Estimated drive time for the leg ending at the waypoint at `index`.
@@ -423,12 +348,32 @@ final class RouteViewModel {
         hasSetDefaultStart = true
         let start = MapWaypoint(coordinate: coordinate, title: "Current Location")
         waypoints.insert(start, at: 0)
-        Task { await resolveWaypointName(id: start.id, fallback: "Stop 1") }
+        Task { await resolveWaypointName(id: start.id, fallback: "Current Location") }
         errorMessage = nil
         saveMessage = nil
         savedRoute = nil
         isRefreshingSavedRoute = false
     }
+
+    /// Stops may already be queued when the first GPS fix is still pending.
+    func changeStart(to coordinate: CLLocationCoordinate2D, title: String?, currentLocation: Bool = false) {
+        if hasSetDefaultStart, let previous = waypoints.first {
+            removeWaypoint(previous)
+        }
+        hasSetDefaultStart = false
+        if currentLocation {
+            setDefaultStart(at: coordinate)
+            return
+        }
+        let start = MapWaypoint(coordinate: coordinate, title: title ?? "Selected start")
+        hasSetDefaultStart = true
+        waypoints.insert(start, at: 0)
+        if title == nil {
+            Task { await resolveWaypointName(id: start.id, fallback: "Selected start") }
+        }
+    }
+
+    var draftStart: MapWaypoint? { hasSetDefaultStart ? waypoints.first : nil }
 
     @discardableResult
     func addWaypoint(at coordinate: CLLocationCoordinate2D, title: String? = nil) -> UUID {
@@ -454,7 +399,10 @@ final class RouteViewModel {
     /// OSM features keep their priority; reverse geocoding uses street-first naming.
     func suggestedStopName(at coordinate: CLLocationCoordinate2D,
                            reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst) async -> String? {
-        if let name = try? await osmFeatureProvider.stopName(near: GeoCoordinate(coordinate)) { return name }
+        let name = try? await ScreenAwake.during {
+            try await osmFeatureProvider.stopName(near: GeoCoordinate(coordinate))
+        }
+        if let name { return name }
         return await reverseGeocodedAddress(at: coordinate, order: reverseGeocodingOrder)
     }
 
@@ -467,7 +415,9 @@ final class RouteViewModel {
         var highwayFraction = 0.0
         do {
             saveMessage = "Looking up road names…"
-            let osm = try await osmFeatureProvider.features(for: geometry)
+            let osm = try await ScreenAwake.during {
+                try await osmFeatureProvider.features(for: geometry)
+            }
             highwayFraction = StopPlacementService.highwayFraction(geometry: geometry, highwayWays: osm.highwayWays)
             road = RouteNamer.roadName(from: RouteNamer.roadCoverage(geometry: geometry, roads: osm.roads))
         } catch {
@@ -632,7 +582,9 @@ final class RouteViewModel {
             var notes: [String] = []
             var onlineDataFailed = false
             do {
-                let osm = try await osmFeatureProvider.features(for: geometry)
+                let osm = try await ScreenAwake.during {
+                    try await osmFeatureProvider.features(for: geometry)
+                }
                 features = osm.features
                 highwayWays = osm.highwayWays
                 if !osm.degradedRanges.isEmpty {
@@ -729,8 +681,9 @@ final class RouteViewModel {
         var features: [StopFeature] = []
         var notes: [String] = []
         do {
-            let osm = try await osmFeatureProvider.tripFeatures(for: geometry,
-                                                                chainWikidataIDs: Self.preferredChainWikidataIDs)
+            let osm = try await ScreenAwake.during {
+                try await osmFeatureProvider.tripFeatures(for: geometry, chainWikidataIDs: Self.preferredChainWikidataIDs)
+            }
             features = osm.features
             if !osm.degradedRanges.isEmpty {
                 notes.append("Online place data was unavailable for part of this route, so that stretch uses addresses.")
@@ -1040,6 +993,7 @@ final class RouteViewModel {
     }
 
     private func fetchLeg(from start: MapWaypoint, to end: MapWaypoint) async throws -> DrivingLeg {
+        if let legFetcher { return try await legFetcher(start, end) }
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: start.coordinate))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end.coordinate))
