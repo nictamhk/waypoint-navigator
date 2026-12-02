@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 import Observation
 import NavigationCore
 
@@ -56,6 +57,96 @@ final class DriveSessionModel {
     private(set) var rejectedCount = 0
 
     private(set) var skippedStopIDs: Set<UUID> = []
+    private var announcementEngine = AnnouncementEngine()
+    var announcementContent = AnnouncementContent()
+    private(set) var announcementsMuted = false
+    private let scheduler = AnnouncementScheduler(playback: AudioPlaybackController())
+    private var quebecLookupTask: Task<Bool, Never>?
+    private var isInQuebec: Bool?
+    private var announcementRequestGeneration = 0
+
+    func setAnnouncementsMuted(_ muted: Bool) {
+        announcementsMuted = muted
+        if muted { scheduler.clearPending() }
+    }
+
+    func repeatNextStop() {
+        guard let nextStop else { return }
+        requestAnnouncement([.manual], stop: nextStop)
+    }
+
+    func playPreset(_ index: Int) {
+        guard announcementContent.presets.indices.contains(index) else { return }
+        requestAnnouncement([.preset(index)], stop: nil)
+    }
+
+    private func validAnnouncement(_ event: Announcement) -> Bool {
+        guard event.sessionID == sessionGeneration, isDriving, !announcementsMuted else { return false }
+        if event.kinds == [.detour] {
+            return latest?.isOffRoute == true && latest?.verdict == .good && signal == .good
+        }
+        if case .preset = event.kinds.first { return true }
+        guard let stop = nextStop, stop == event.stop, latest?.verdict == .good else { return false }
+        if event.kinds.contains(.reminder) || event.kinds.contains(.terminus) {
+            return remainingTime(to: stop).map { $0 <= 60 } == true
+        }
+        return true
+    }
+
+    private func remainingTime(to stop: StopPlan) -> TimeInterval? {
+        guard let progress else { return nil }
+        return snapshot?.remainingTime(to: stop.baselineArrival, at: progress)
+    }
+
+    private func requestAnnouncement(_ kinds: [AnnouncementKind], stop: StopPlan?) {
+        guard !kinds.isEmpty, !announcementsMuted, let snapshot else { return }
+        var sequence = kinds
+        if kinds == [.terminus], let pending = scheduler.pending, pending.stop == stop,
+           pending.kinds.contains(.nextStop) {
+            sequence = pending.kinds + kinds
+        }
+        let sessionID = sessionGeneration
+        announcementRequestGeneration += 1
+        let requestGeneration = announcementRequestGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let quebec = await self.resolveQuebecPreference()
+            guard self.sessionGeneration == sessionID,
+                  self.announcementRequestGeneration == requestGeneration,
+                  self.isDriving, !self.announcementsMuted else { return }
+            self.announcementContent.voices = quebec ? ["fr-CA", "en-CA"] : ["en-CA", "fr-CA"]
+            self.scheduler.submit(Announcement(sessionID: sessionID, kinds: sequence, stop: stop,
+                                               created: self.now(),
+                                               parts: self.announcementContent.parts(for: sequence, snapshot: snapshot, stop: stop)))
+        }
+    }
+
+    private func resolveQuebecPreference() async -> Bool {
+        if let isInQuebec { return isInQuebec }
+        if quebecLookupTask == nil {
+            guard let coordinate = rawFix?.coordinate else {
+                isInQuebec = false
+                return false
+            }
+            quebecLookupTask = Task {
+                do {
+                    let placemarks = try await CLGeocoder().reverseGeocodeLocation(
+                        CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+                    guard let placemark = placemarks.first,
+                          placemark.isoCountryCode == "CA" else { return false }
+                    let province = placemark.administrativeArea?.folding(
+                        options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                    return province == "QC" || province == "Quebec"
+                } catch {
+                    return false
+                }
+            }
+        }
+        let result = await quebecLookupTask?.value ?? false
+        isInQuebec = result
+        quebecLookupTask = nil
+        return result
+    }
 
     private var processor: DriveLocationProcessor?
     private var driveTask: Task<Void, Never>?
@@ -140,6 +231,7 @@ final class DriveSessionModel {
         cancelSessionTasks()
         let generation = UUID()
         sessionGeneration = generation
+        scheduler.valid = { [weak self] in self?.validAnnouncement($0) == true }
         Self.activeSession = self
         self.snapshot = snapshot
         let processor = DriveLocationProcessor(geometry: snapshot.geometry)
@@ -148,6 +240,8 @@ final class DriveSessionModel {
         lastReliableObservation = nil
         lastReliableProgress = nil
         skippedStopIDs.removeAll()
+        announcementEngine = AnnouncementEngine()
+        scheduler.stop()
         rawFix = nil
         signal = .acquiring
         acceptedCount = 0
@@ -244,8 +338,14 @@ final class DriveSessionModel {
     private func finishDrive(as state: State, generation: UUID? = nil) {
         if let generation, sessionGeneration != generation { return }
         sessionGeneration = UUID()
+        announcementRequestGeneration += 1
+        quebecLookupTask?.cancel()
+        quebecLookupTask = nil
+        isInQuebec = nil
         cancelSessionTasks()
         self.state = state
+        scheduler.stop()
+        announcementEngine = AnnouncementEngine()
         processor = nil
         if Self.activeSession === self { Self.activeSession = nil }
     }
@@ -277,10 +377,22 @@ final class DriveSessionModel {
             state = .driving
             acquisitionStartedAt = nil
         }
+        scheduler.revalidate()
+        guard let snapshot else { return }
+        let stop = nextStop
+        let remaining = stop.flatMap { remainingTime(to: $0) }
+        let fix = observation.fix
+        let speed = fix.speedAccuracy.map { (0...2).contains($0) } == true ? fix.speed : nil
+        let calls = announcementEngine.evaluate(time: fix.timestamp, offRoute: observation.isOffRoute,
+                                                goodFix: observation.verdict == .good && signal == .good,
+                                                progress: progress, speed: speed, stop: stop,
+                                                snapshot: snapshot, remaining: remaining)
+        requestAnnouncement(calls, stop: stop)
     }
 
     private func receive(signal: SignalState) {
         self.signal = signal
+        if signal != .good { announcementEngine.suspend(); scheduler.clearPending() }
         if signal == .lost, state == .driving { state = .signalLost }
         else if signal != .lost, state == .signalLost { state = .driving }
     }
@@ -331,5 +443,32 @@ final class DriveSessionModel {
         case .degraded: return "degraded"
         case .rejected(let reason): return "rejected (\(reason.rawValue))"
         }
+    }
+}
+
+extension RouteSnapshot {
+    func remainingTime(to arrival: Date, at progress: Double) -> TimeInterval? {
+        guard let passage = plannedArrival(at: progress) else { return nil }
+        let remaining = arrival.timeIntervalSince(passage)
+        return remaining.isFinite ? max(0, remaining) : nil
+    }
+
+    func plannedArrival(at chainage: Double) -> Date? {
+        let stops = self.stops
+        guard let first = stops.first, let last = stops.last else { return nil }
+        if chainage <= first.chainage { return first.baselineArrival }
+        if chainage >= last.chainage { return last.baselineArrival }
+        guard let upperIndex = stops.firstIndex(where: { $0.chainage >= chainage }), upperIndex > 0 else {
+            return nil
+        }
+        let lower = stops[upperIndex - 1]
+        let upper = stops[upperIndex]
+        let span = upper.chainage - lower.chainage
+        guard span.isFinite, span > 0 else { return nil }
+        let fraction = min(max((chainage - lower.chainage) / span, 0), 1)
+        let lowerTime = lower.baselineArrival.timeIntervalSince1970
+        let upperTime = upper.baselineArrival.timeIntervalSince1970
+        guard lowerTime.isFinite, upperTime.isFinite, upperTime >= lowerTime else { return nil }
+        return Date(timeIntervalSince1970: lowerTime + (upperTime - lowerTime) * fraction)
     }
 }

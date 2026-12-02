@@ -1,0 +1,9 @@
+"welcome" = "Bienvenue à bord du circuit %2$@ de la compagnie de transport %1$@, en provenance de %3$@ à destination de %4$@. Nous vous souhaitons une bonne route.";
+"terminus" = "Nous sommes arrivés à %1$@. Veuillez descendre du véhicule. Merci d’avoir voyagé avec %2$@ aujourd’hui, sur le circuit %3$@.";
+"next" = "Prochain arrêt : %@.";
+"detour" = "Ce véhicule fait un détour.";
+"stop" = "Arrêt";
+"and" = "et";
+"preset.0" = "Veuillez vous éloigner des portes.";
+"preset.1" = "Veuillez vous tenir pendant le trajet.";
+"preset.2" = "Veuillez penser à vos effets personnels.";

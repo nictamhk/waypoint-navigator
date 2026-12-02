@@ -1,9 +1,7 @@
 import CoreLocation
+import Foundation
 import NavigationCore
 import SwiftUI
-#if ENABLE_APPLE_WEATHER
-import WeatherKit
-#endif
 
 struct PassengerPanel: View {
     let snapshot: RouteSnapshot
@@ -11,12 +9,9 @@ struct PassengerPanel: View {
     let progress: Double?
     let deviation: TimeInterval?
     let referenceTime: Date?
+    let isFrench: Bool
 
-    #if ENABLE_APPLE_WEATHER
-    @State private var weather: CurrentWeather?
-    @State private var attribution: WeatherAttribution?
-    @State private var fetching = true
-    #endif
+    @State private var weather: PassengerWeather?
 
     var body: some View {
         let upcoming = snapshot.stops.filter {
@@ -27,16 +22,21 @@ struct PassengerPanel: View {
         GeometryReader { viewport in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    TimelineView(.periodic(from: .now, by: 60)) { clock in
-                        #if ENABLE_APPLE_WEATHER
-                        ViewThatFits(in: .horizontal) {
-                            HStack { weatherLabel; Spacer(); dateLabel(clock.date) }
-                            VStack(alignment: .leading) { weatherLabel; dateLabel(clock.date) }
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        HStack(alignment: .firstTextBaseline) {
+                            dateLabel(clock.date)
+                            Spacer(minLength: 8)
+                            if let weather {
+                                HStack(spacing: 4) {
+                                    Image(systemName: weather.symbol)
+                                    Text(weather.temperature)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .accessibilityElement(children: .combine)
+                            }
                         }
-                        .font(.subheadline)
-                        #else
-                        dateLabel(clock.date).font(.subheadline)
-                        #endif
                     }
                     if visible.isEmpty {
                         Text("Terminus reached").font(.title.bold())
@@ -57,9 +57,7 @@ struct PassengerPanel: View {
                 .padding(.horizontal)
             }
         }
-        #if ENABLE_APPLE_WEATHER
         .task { await refreshWeather() }
-        #endif
     }
 
     /// A long connector fills spare height only when the timeline elides stops.
@@ -84,48 +82,55 @@ struct PassengerPanel: View {
     }
 
     private func dateLabel(_ date: Date) -> some View {
-        Text(date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
-    }
-
-    #if ENABLE_APPLE_WEATHER
-    @ViewBuilder private var weatherLabel: some View {
-        if let weather {
-            HStack(spacing: 4) {
-                Image(systemName: weather.symbolName).symbolRenderingMode(.multicolor)
-                Text(weather.temperature.formatted(.measurement(width: .narrow, usage: .weather)))
-                Text(weather.condition.description)
-                if let attribution {
-                    Link(destination: attribution.legalPageURL) { Image(systemName: "info.circle") }
-                        .accessibilityLabel("Weather data sources")
-                }
-            }
-        } else {
-            Text(fetching ? "Loading weather…" : "Weather unavailable").foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+            Image(systemName: "clock")
+            Text(date.formatted(date: .omitted, time: .shortened))
+                .font(.headline.weight(.bold))
+                .monospacedDigit()
         }
     }
 
     @MainActor private func refreshWeather() async {
         while !Task.isCancelled {
-            guard let coordinate = session.rawFix?.coordinate ?? snapshot.waypoints.first?.coordinate else { return }
-            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            do {
-                let service = WeatherService.shared
-                let current = try await service.weather(for: location, including: .current)
-                let credit = try await service.attribution
-                try Task.checkCancellation()
-                weather = current
-                attribution = credit
-            } catch {
-                guard !Task.isCancelled else { return }
-                weather = nil
+            if let coordinate = session.rawFix?.coordinate ?? snapshot.waypoints.first?.coordinate,
+               var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast") {
+                components.queryItems = [
+                    URLQueryItem(name: "latitude", value: String(coordinate.latitude)),
+                    URLQueryItem(name: "longitude", value: String(coordinate.longitude)),
+                    URLQueryItem(name: "current", value: "temperature_2m,weather_code"),
+                    URLQueryItem(name: "temperature_unit", value: "celsius"),
+                    URLQueryItem(name: "timezone", value: "auto")
+                ]
+                if let url = components.url {
+                    do {
+                        let (data, _) = try await URLSession.shared.data(from: url)
+                        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+                        weather = PassengerWeather(
+                            temperature: "\(Int(response.current.temperature.rounded()))°C",
+                            symbol: Self.symbol(for: response.current.weatherCode)
+                        )
+                    } catch {
+                        weather = nil
+                    }
+                }
             }
-            fetching = false
-            do { try await Task.sleep(for: .seconds(weather == nil ? 60 : 600)) }
+            do { try await Task.sleep(for: .seconds(600)) }
             catch { return }
         }
     }
 
-    #endif
+    private static func symbol(for code: Int) -> String {
+        switch code {
+        case 0: "sun.max.fill"
+        case 1, 2: "cloud.sun.fill"
+        case 3: "cloud.fill"
+        case 45, 48: "cloud.fog.fill"
+        case 51...67, 80...82: "cloud.drizzle.fill"
+        case 71...77, 85, 86: "cloud.snow.fill"
+        case 95...99: "cloud.bolt.rain.fill"
+        default: "cloud.fill"
+        }
+    }
 
     private func stopRow(_ stop: StopPlan, next: Bool) -> some View {
         let terminus = stop.index == snapshot.waypoints.count - 1
@@ -136,7 +141,8 @@ struct PassengerPanel: View {
         let tint: Color = changed ? (adjustment > 0 ? .red : .blue) : .primary
         return VStack(alignment: .leading, spacing: 4) {
             if next {
-                Text("NEXT STOP").font(.caption.bold()).foregroundStyle(.tint)
+                Text(isFrench ? "PROCHAIN ARRÊT" : "NEXT STOP")
+                    .font(.subheadline.bold()).foregroundStyle(.tint)
                     .padding(.leading, 28)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -179,4 +185,23 @@ struct PassengerPanel: View {
     private func minutes(_ arrival: Date, from reference: Date) -> String {
         "\(Int(max(0, arrival.timeIntervalSince(reference) / 60).rounded())) min"
     }
+}
+
+private struct PassengerWeather {
+    let temperature: String
+    let symbol: String
+}
+
+private struct OpenMeteoResponse: Decodable {
+    struct Current: Decodable {
+        let temperature: Double
+        let weatherCode: Int
+
+        enum CodingKeys: String, CodingKey {
+            case temperature = "temperature_2m"
+            case weatherCode = "weather_code"
+        }
+    }
+
+    let current: Current
 }

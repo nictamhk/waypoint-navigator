@@ -106,6 +106,27 @@ struct DriveSessionTests {
         #expect(session.nextStop?.waypointID == planner.waypointIDs[1])
     }
 
+    @Test func startingInCalculatedMinuteKeepsLegsAndStopETAs() async throws {
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            return Self.leg(from: start, to: end)
+        }
+        planner.addWaypoint(at: Self.point(0).clCoordinate)
+        planner.addWaypoint(at: Self.point(100).clCoordinate)
+        await planner.updateRoute()
+        let start = try #require(planner.estimatedArrival(at: 0))
+        let end = try #require(planner.estimatedArrival(at: 1))
+        let minute = try #require(Calendar.current.dateInterval(of: .minute, for: start))
+        let session = DriveSessionModel { _, _ in TestLocationSource() }
+        defer { session.stopDrive() }
+        let snapshot = try await planner.prepareDrive(in: session, liveGPS: false,
+                                                      plannedDeparture: minute.end.addingTimeInterval(-0.001))
+        #expect(requests == 1)
+        #expect(snapshot.plannedDeparture == start)
+        #expect(snapshot.stops.last?.baselineArrival == end)
+    }
+
     @Test func incompletePlannerRouteDoesNotOpenLocationSource() async throws {
         let planner = RouteViewModel()
         planner.addWaypoint(at: Self.point(0).clCoordinate)
@@ -154,7 +175,7 @@ struct DriveSessionTests {
         let session = Self.unexpectedSession()
 
         await #expect(throws: DrivePreparationError.self) {
-            try await planner.prepareDrive(in: session, liveGPS: false)
+            try await planner.prepareDrive(in: session, liveGPS: false, plannedDeparture: Self.epoch)
         }
         #expect(planner.hasCompleteRoute)
         #expect(planner.routeRefreshError != nil)
@@ -175,7 +196,7 @@ struct DriveSessionTests {
         let session = Self.unexpectedSession()
 
         await #expect(throws: DrivePreparationError.routeChanged) {
-            try await planner.prepareDrive(in: session, liveGPS: false)
+            try await planner.prepareDrive(in: session, liveGPS: false, plannedDeparture: Self.epoch)
         }
         #expect(session.state == .idle)
         #expect(session.snapshot == nil)
@@ -566,4 +587,58 @@ private final class WatchdogProbe: Sendable {
             throw CancellationError()
         }
     }
+}
+
+extension DriveSessionTests {
+    @Test func announcementDeparturePassageAndTerminus() async throws {
+        let route = try await Self.makeSnapshot()
+        var engine = AnnouncementEngine()
+        func calls(_ second: Double, _ progress: Double, _ index: Int, _ eta: Double,
+                   reliable: Bool = true) -> [AnnouncementKind] {
+            engine.evaluate(time: Self.epoch.addingTimeInterval(second), offRoute: false, goodFix: reliable,
+                            progress: progress, speed: 12, stop: route.stops[index], snapshot: route, remaining: eta)
+        }
+        #expect(calls(0, 10, 1, 55).isEmpty)
+        #expect(calls(2, 30, 1, 54, reliable: false).isEmpty)
+        #expect(calls(3, 32, 1, 51).isEmpty)
+        #expect(calls(6, 60, 1, 48) == [.welcome, .nextStop])
+        #expect(calls(7, 140, 2, 40).isEmpty)
+        #expect(calls(8, 151, 2, 30) == [.nextStop])
+        #expect(calls(9, 210, 3, 55) == [.nextStop, .terminus])
+        #expect(calls(10, 220, 3, 45).isEmpty)
+    }
+
+    @Test func pendingAnnouncementIsRevalidatedWhenSpeechFinishes() {
+        let playback = TestAnnouncementPlayback()
+        let scheduler = AnnouncementScheduler(playback: playback)
+        let session = UUID()
+        func event() -> Announcement {
+            Announcement(sessionID: session, kinds: [.manual], stop: nil, created: .now, parts: [])
+        }
+        var valid = true
+        scheduler.valid = { _ in valid }
+        let first = event(), second = event(), third = event()
+        scheduler.submit(first)
+        scheduler.submit(second)
+        scheduler.submit(third)
+        #expect(scheduler.active?.id == first.id)
+        #expect(scheduler.pending?.id == third.id)
+        #expect(scheduler.lastOutcome?.id == second.id)
+        valid = false
+        playback.finish?(true)
+        #expect(scheduler.active == nil && scheduler.pending == nil)
+        #expect(playback.starts == 1)
+        #expect(scheduler.lastOutcome?.status == .discarded)
+    }
+}
+
+@MainActor private final class TestAnnouncementPlayback: AnnouncementPlayback {
+    var starts = 0
+    var finish: ((Bool) -> Void)?
+    func play(_ parts: [SpeechPart], completion: @escaping (Bool) -> Void) throws {
+        starts += 1
+        finish = completion
+    }
+    func stop() {}
+    func releaseAudio() {}
 }

@@ -72,6 +72,12 @@ final class RouteViewModel {
     private let addressResolver = AddressResolver()
     private var routingRevision = 0
     private var cacheGeneration = 0
+    private var calculatedSchedule: (routeID: String, start: Date)?
+
+    private var calculatedStartETA: Date? {
+        guard let calculatedSchedule, calculatedSchedule.routeID == routeTaskID else { return nil }
+        return calculatedSchedule.start
+    }
 
     init(legFetcher: ((MapWaypoint, MapWaypoint) async throws -> DrivingLeg)? = nil) {
         self.legFetcher = legFetcher
@@ -114,19 +120,27 @@ final class RouteViewModel {
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
     var totalTravelTime: TimeInterval { legs.reduce(0) { $0 + $1.travelTime } }
 
-    /// Refreshes the planner's leg times and starts a session on the resulting route.
+    /// Reuses the calculated timetable when the drive starts in its departure minute.
     func prepareDrive(in session: DriveSessionModel, liveGPS: Bool = true,
                       plannedDeparture: Date? = nil) async throws -> RouteSnapshot {
         guard hasCompleteRoute else { throw RouteSnapshotConversionError.incompleteRoute }
         let startingWaypointIDs = waypointIDs
-        await refreshRoute()
+        guard !isRefreshingRoute else { throw DrivePreparationError.refreshFailed("A refresh is already in progress.") }
+        let departure: Date
+        if let start = calculatedStartETA, routeRefreshError == nil,
+           Calendar.current.isDate(start, equalTo: plannedDeparture ?? .now, toGranularity: .minute) {
+            departure = start
+        } else {
+            await refreshRoute()
+            departure = plannedDeparture ?? calculatedStartETA ?? .now
+        }
         try Task.checkCancellation()
         guard waypointIDs == startingWaypointIDs, hasCompleteRoute else {
             throw DrivePreparationError.routeChanged
         }
         if let routeRefreshError { throw DrivePreparationError.refreshFailed(routeRefreshError) }
 
-        let snapshot = try navigationSnapshot(plannedDeparture: plannedDeparture ?? .now)
+        let snapshot = try navigationSnapshot(plannedDeparture: departure)
         try session.startDrive(snapshot: snapshot, liveGPS: liveGPS)
         return snapshot
     }
@@ -273,9 +287,9 @@ final class RouteViewModel {
         return legCache[key]?.travelTime
     }
 
-    /// Tentative arrival based on the currently calculated legs and a departure time of `now`.
+    /// Tentative arrival based on the currently calculated legs and the start ETA recorded when the route was calculated.
     /// Returns nil until every leg from the start through this waypoint is available.
-    func estimatedArrival(at index: Int, departingAt departure: Date = .now) -> Date? {
+    func estimatedArrival(at index: Int, departingAt departure: Date? = nil) -> Date? {
         guard waypoints.indices.contains(index) else { return nil }
         var elapsed: TimeInterval = 0
         if index > 0 {
@@ -284,7 +298,7 @@ final class RouteViewModel {
                 elapsed += legTime
             }
         }
-        return departure.addingTimeInterval(elapsed)
+        return (departure ?? calculatedStartETA ?? .now).addingTimeInterval(elapsed)
     }
 
     func markerKind(for waypoint: MapWaypoint) -> MarkerKind {
@@ -823,7 +837,7 @@ final class RouteViewModel {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedNumber.isEmpty, !trimmedName.isEmpty, hasCompleteRoute else { return }
 
-        let departure = Date()
+        let departure = calculatedStartETA ?? Date()
         var elapsed: TimeInterval = 0
         var savedWaypoints: [SavedWaypoint] = []
         for (index, waypoint) in waypoints.enumerated() {
@@ -869,7 +883,7 @@ final class RouteViewModel {
             routeNumber: trimmedNumber,
             name: trimmedName,
             color: color,
-            savedAt: departure,
+            savedAt: Date(),
             waypoints: savedWaypoints,
             polyline: routeCoordinates
         )
@@ -921,7 +935,9 @@ final class RouteViewModel {
     }
 
     func updateRoute(refreshAllLegs: Bool = false) async {
+        let calculatingRouteID = routeTaskID
         if refreshAllLegs {
+            calculatedSchedule = nil
             cacheGeneration += 1
             isRefreshingRoute = true
             routeRefreshError = nil
@@ -979,6 +995,10 @@ final class RouteViewModel {
             if Task.isCancelled { return }
         }
 
+        if !pairsToFetch.isEmpty, !Task.isCancelled, generation == cacheGeneration,
+           calculatingRouteID == routeTaskID, hasCompleteRoute {
+            calculatedSchedule = (calculatingRouteID, Date())
+        }
         if refreshAllLegs { errorMessage = nil }
         if isRefreshingSavedRoute && hasCompleteRoute {
             isRefreshingSavedRoute = false

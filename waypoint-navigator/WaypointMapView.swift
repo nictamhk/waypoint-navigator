@@ -1362,13 +1362,15 @@ struct WaypointMapView: View {
             defer { isPreparingDrive = false }
             do {
                 let session = DriveSessionModel()
-                let snapshot = try await routeViewModel.prepareDrive(in: session)
                 ensureRouteSummaryColorForCurrentRoute()
                 let savedRoute = routeViewModel.savedRoute
                 let routeNumber = savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
                 let routeName = savedRoute?.name
                     ?? (routeSummaryName == "Generating route name…" ? suggestedRouteName() : routeSummaryName ?? suggestedRouteName())
                 let routeColor = savedRoute?.color.swiftUIColor ?? routeSummaryColor
+                session.announcementContent.number = routeNumber
+                session.announcementContent.routeName = routeName
+                let snapshot = try await routeViewModel.prepareDrive(in: session)
                 fullScreenPresentation = PlannerFullScreenPresentation(
                     content: .driver(snapshot, session, routeNumber: routeNumber,
                                      routeName: routeName, routeColor: routeColor)

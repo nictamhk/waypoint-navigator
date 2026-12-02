@@ -1,0 +1,9 @@
+"welcome" = "Welcome aboard %1$@ Route %2$@, from %3$@ towards %4$@. We wish you a pleasant journey.";
+"terminus" = "We have now arrived at %1$@. All passengers, please alight here. Thank you for travelling on %2$@ Route %3$@ today.";
+"next" = "Next stop: %@.";
+"detour" = "This vehicle is on detour.";
+"stop" = "Stop";
+"and" = "and";
+"preset.0" = "Please stand clear of the doors.";
+"preset.1" = "Please hold on while the vehicle is moving.";
+"preset.2" = "Please remember your belongings.";

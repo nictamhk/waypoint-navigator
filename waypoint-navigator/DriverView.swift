@@ -16,7 +16,8 @@ struct DriverView: View {
     @State private var session: DriveSessionModel
     @State private var screenAwakeID = UUID()
     @State private var showsPassengers = false
-    @AppStorage("driverName") private var driverName = "(Name)"
+    @State private var passengerFrench = false
+    @AppStorage("driverName") private var driverName = "Roadgaau"
     @State private var cameraPosition: MapCameraPosition
     @State private var stationaryCameraTask: Task<Void, Never>?
     @State private var stationarySince: Date?
@@ -80,11 +81,8 @@ struct DriverView: View {
     }
 
     private var nextTargetTimeRemaining: TimeInterval? {
-        guard let progress = metricProgress,
-              let target = nextTarget,
-              let plannedPassage = plannedArrival(at: progress) else { return nil }
-        let remaining = target.baselineArrival.timeIntervalSince(plannedPassage)
-        return remaining.isFinite ? max(remaining, 0) : nil
+        guard let progress = metricProgress, let target = nextTarget else { return nil }
+        return snapshot.remainingTime(to: target.baselineArrival, at: progress)
     }
 
     private var nextTargetDistanceDescription: String {
@@ -112,7 +110,8 @@ struct DriverView: View {
             if showsPassengers {
                 PassengerPanel(snapshot: snapshot, session: session, progress: metricProgress,
                                deviation: offRoute ? nil : scheduleDeviation,
-                               referenceTime: metricObservation?.fix.timestamp)
+                               referenceTime: metricObservation?.fix.timestamp,
+                               isFrench: passengerFrench)
             } else {
                 nextStopPanel
                 routeMap
@@ -130,7 +129,9 @@ struct DriverView: View {
                 Button {
                     showsPassengers.toggle()
                 } label: {
-                    Text("Driver \(driverName) is serving you.")
+                    Text(showsPassengers && passengerFrench
+                         ? "Votre conducteur est \(driverName)."
+                         : "Driver \(driverName) is serving you.")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 42)
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -146,6 +147,15 @@ struct DriverView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onChange(of: session.rawFix?.timestamp) { _, _ in updateCameraForLatestFix() }
+        .task(id: showsPassengers) {
+            passengerFrench = false
+            guard showsPassengers else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) }
+                catch { return }
+                passengerFrench.toggle()
+            }
+        }
         .onAppear { ScreenAwake.acquire(screenAwakeID) }
         .onDisappear {
             ScreenAwake.release(screenAwakeID)
@@ -157,9 +167,13 @@ struct DriverView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(showsPassengers ? "Passenger’s View" : "Driver’s View")
+                Text(showsPassengers
+                     ? (passengerFrench ? "Bienvenue à bord" : "Welcome aboard")
+                     : "Driver’s View")
                     .font(.title2.weight(.bold))
-                Text(showsPassengers ? "On Route" : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
+                Text(showsPassengers
+                     ? (passengerFrench ? "Circuit" : "On Route")
+                     : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 HStack(spacing: 8) {
@@ -170,7 +184,7 @@ struct DriverView: View {
                         .padding(.horizontal, 4)
                         .background(routeColor, in: RoundedRectangle(cornerRadius: 5))
                     Text(routeName)
-                        .font(.title3.weight(.bold))
+                        .font(showsPassengers ? .title2.weight(.bold) : .title3.weight(.bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
@@ -199,9 +213,23 @@ struct DriverView: View {
 
     private var nextStopPanel: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(nextStopHeading)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text(nextStopHeading).font(.caption.bold())
+                Button { session.setAnnouncementsMuted(!session.announcementsMuted) } label: {
+                    Image(systemName: session.announcementsMuted ? "speaker.slash" : "speaker.wave.2")
+                }
+                .accessibilityLabel(session.announcementsMuted ? "Unmute announcements" : "Mute announcements")
+                Spacer()
+                Button { session.repeatNextStop() } label: { Image(systemName: "repeat") }
+                    .disabled(session.nextStop == nil || session.announcementsMuted)
+                    .accessibilityLabel("Repeat next stop")
+                ForEach(session.announcementContent.presets.indices, id: \.self) { i in
+                    Button { session.playPreset(i) } label: { Text("\(i + 1)").padding(4) }
+                        .accessibilityLabel(session.announcementContent.presets[i])
+                        .disabled(session.announcementsMuted)
+                }
+            }
+            .buttonStyle(.bordered)
             Text(nextTarget?.name ?? noMatchTargetText)
                 .font(.system(size: 30, weight: .bold))
                 .lineLimit(2)
@@ -459,32 +487,7 @@ struct DriverView: View {
         guard let progress = metricProgress,
               let observation = metricObservation,
               observation.isReliable else { return nil }
-        let stops = snapshot.stops.sorted { $0.chainage < $1.chainage }
-        guard let first = stops.first, let last = stops.last,
-              first.chainage.isFinite, last.chainage.isFinite,
-              first.baselineArrival.timeIntervalSince1970.isFinite,
-              last.baselineArrival.timeIntervalSince1970.isFinite else { return nil }
-
-        let plannedArrival: Date
-        if progress <= first.chainage {
-            plannedArrival = first.baselineArrival
-        } else if progress >= last.chainage {
-            plannedArrival = last.baselineArrival
-        } else {
-            guard let upperIndex = stops.firstIndex(where: { $0.chainage >= progress }),
-                  upperIndex > 0 else { return nil }
-            let lower = stops[upperIndex - 1]
-            let upper = stops[upperIndex]
-            let chainageSpan = upper.chainage - lower.chainage
-            let lowerTime = lower.baselineArrival.timeIntervalSince1970
-            let upperTime = upper.baselineArrival.timeIntervalSince1970
-            guard chainageSpan.isFinite, chainageSpan > 0,
-                  lowerTime.isFinite, upperTime.isFinite,
-                  upperTime >= lowerTime else { return nil }
-            let fraction = min(max((progress - lower.chainage) / chainageSpan, 0), 1)
-            plannedArrival = Date(timeIntervalSince1970: lowerTime + (upperTime - lowerTime) * fraction)
-        }
-
+        guard let plannedArrival = snapshot.plannedArrival(at: progress) else { return nil }
         return observation.fix.timestamp.timeIntervalSince(plannedArrival)
     }
 
@@ -531,25 +534,6 @@ struct DriverView: View {
     private func formattedMinutes(_ interval: TimeInterval?) -> String {
         guard let interval, interval.isFinite else { return "—" }
         return "\(Int((interval / 60).rounded())) min"
-    }
-
-    private func plannedArrival(at chainage: Double) -> Date? {
-        let stops = snapshot.stops.sorted { $0.chainage < $1.chainage }
-        guard let first = stops.first, let last = stops.last else { return nil }
-        if chainage <= first.chainage { return first.baselineArrival }
-        if chainage >= last.chainage { return last.baselineArrival }
-        guard let upperIndex = stops.firstIndex(where: { $0.chainage >= chainage }), upperIndex > 0 else {
-            return nil
-        }
-        let lower = stops[upperIndex - 1]
-        let upper = stops[upperIndex]
-        let span = upper.chainage - lower.chainage
-        guard span.isFinite, span > 0 else { return nil }
-        let fraction = min(max((chainage - lower.chainage) / span, 0), 1)
-        let lowerTime = lower.baselineArrival.timeIntervalSince1970
-        let upperTime = upper.baselineArrival.timeIntervalSince1970
-        guard lowerTime.isFinite, upperTime.isFinite, upperTime >= lowerTime else { return nil }
-        return Date(timeIntervalSince1970: lowerTime + (upperTime - lowerTime) * fraction)
     }
 
     private func updateCameraForLatestFix() {

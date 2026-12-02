@@ -1,0 +1,163 @@
+import Foundation
+import NavigationCore
+
+enum AnnouncementKind: Equatable {
+    case welcome, nextStop, reminder, terminus, detour, recovery, manual, preset(Int)
+}
+
+/// Decisions consume the session's confirmed next stop and timetable. Times are fix timestamps.
+struct AnnouncementEngine {
+    private var movingSince: Date?
+    private var previousFix: Date?
+    private var welcomed = false
+    private var detouring = false
+    private var detourSince: Date?
+    private var detourCalled = false
+    private var lastRecovery: (index: Int, time: Date)?
+    private var observedOrigin = false
+    private var calledStop: Int?
+    private var reminderStop: Int?
+    private var terminalCalled = false
+    private var lastETA: Double?
+    private var target: Int?
+    private var eligible = false
+
+    mutating func suspend() {
+        movingSince = nil
+        previousFix = nil
+        detourSince = nil
+    }
+
+    mutating func evaluate(time: Date, offRoute: Bool, goodFix: Bool, progress: Double?,
+                           speed: Double?, stop: StopPlan?, snapshot: RouteSnapshot,
+                           remaining: Double?) -> [AnnouncementKind] {
+        if offRoute { detouring = true }
+        guard goodFix else { suspend(); return [] }
+        if let previousFix, !(0...5).contains(time.timeIntervalSince(previousFix)) { suspend() }
+        previousFix = time
+        if offRoute {
+            movingSince = nil
+            detourSince = detourSince ?? time
+            if (welcomed || calledStop != nil), !detourCalled, let detourSince, time.timeIntervalSince(detourSince) > 60 {
+                detourCalled = true
+                return [.detour]
+            }
+            return []
+        }
+        guard let progress, let stop, stop.index > 0 else { suspend(); return [] }
+        var calls: [AnnouncementKind] = []
+        if detouring {
+            detouring = false
+            detourSince = nil
+            detourCalled = false
+            calledStop = stop.index
+            if lastRecovery?.index != stop.index || time.timeIntervalSince(lastRecovery?.time ?? .distantPast) > 60 {
+                calls.append(.recovery)
+                lastRecovery = (stop.index, time)
+            }
+        }
+        if progress <= 30 { observedOrigin = true }
+        if !welcomed && observedOrigin {
+            if let speed, speed > 5.0 / 3.6 {
+                movingSince = movingSince ?? time
+                if progress >= 30, let movingSince, time.timeIntervalSince(movingSince) >= 3 {
+                    welcomed = true
+                    calls = [.welcome, .nextStop]
+                    calledStop = stop.index
+                }
+            } else { movingSince = nil }
+        }
+        if target != stop.index {
+            target = stop.index
+            lastETA = nil
+            eligible = false
+        }
+        if lastETA == nil, let remaining {
+            eligible = remaining > 600 && snapshot.legs[stop.index - 1].expectedTravelTime > 600
+        }
+        if calledStop != stop.index, (welcomed || !observedOrigin || stop.index > 1),
+           progress - snapshot.stops[stop.index - 1].chainage >= 50 {
+            calls.append(.nextStop)
+            calledStop = stop.index
+        }
+        if let remaining, remaining <= 60, stop.index == snapshot.waypoints.count - 1,
+           !terminalCalled, welcomed || !observedOrigin || stop.index > 1 {
+            if calledStop != stop.index { calls.append(.nextStop); calledStop = stop.index }
+            calls.append(.terminus)
+            terminalCalled = true
+        } else if stop.index < snapshot.waypoints.count - 1, eligible, let remaining,
+                  remaining <= 60, (lastETA ?? snapshot.legs[stop.index - 1].expectedTravelTime) > 60,
+                  reminderStop != stop.index {
+            reminderStop = stop.index
+            if calls.isEmpty { calls.append(.reminder) }
+        }
+        if let remaining { lastETA = remaining }
+        return calls
+    }
+}
+
+struct SpeechPart {
+    let text: String
+    let voice: String
+    var pauseBefore = 0.0
+    var pauseAfter = 0.0
+}
+
+struct Announcement {
+    enum Status { case pending, playing, completed, discarded }
+    let id = UUID()
+    let sessionID: UUID
+    let kinds: [AnnouncementKind]
+    let stop: StopPlan?
+    let created: Date
+    let parts: [SpeechPart]
+    var status: Status = .pending
+}
+
+struct AnnouncementContent {
+    var company = "NicTrans"
+    var voices = ["en-CA", "fr-CA"]
+    var number = ""
+    var routeName = ""
+    let presets = ["Stand clear", "Hold on", "Personal belongings"]
+
+    func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?) -> [SpeechPart] {
+        let route = [number, routeName.contains("→") ? "" : routeName].filter { !$0.isEmpty }.joined(separator: " ")
+        return voices.flatMap { voice -> [SpeechPart] in
+            let language = String(voice.prefix(2))
+            guard let resource = Bundle.main.path(forResource: language, ofType: "lproj"),
+                  let bundle = Bundle(path: resource) else { return [] }
+            func phrase(_ key: String, _ args: String...) -> String {
+                String(format: bundle.localizedString(forKey: key, value: nil, table: "Announcements"), arguments: args)
+            }
+            func name(_ index: Int) -> String {
+                let waypoint = snapshot.waypoints[index]
+                let names = waypoint.name
+                let preferredLanguages = language == "fr" ? ["fr", "en"] : [language, "fr", "en"]
+                let text = waypoint.spokenName.resolved(preferring: preferredLanguages)
+                    ?? names.resolved(preferring: preferredLanguages)
+                    ?? names.values.sorted { $0.key < $1.key }.first?.value
+                    ?? (language == "fr" ? "Stop" : phrase("stop"))
+                return text.replacingOccurrences(of: "/", with: "\u{001F}")
+            }
+            return kinds.flatMap { kind -> [SpeechPart] in
+                let text: String
+                switch kind {
+                case .welcome: text = phrase("welcome", company, route, name(0), name(snapshot.waypoints.count - 1))
+                case .terminus: text = phrase("terminus", name(snapshot.waypoints.count - 1), company, route)
+                case .detour: text = phrase("detour")
+                case .preset(let i): text = phrase("preset.\(i)")
+                default:
+                    guard let stop else { return [] }
+                    text = phrase("next", name(stop.index))
+                }
+                var parts: [SpeechPart] = []
+                for (i, piece) in text.components(separatedBy: "\u{001F}").enumerated() {
+                    if i > 0 { parts.append(SpeechPart(text: phrase("and"), voice: voice, pauseBefore: 0.3, pauseAfter: 0.3)) }
+                    if !piece.isEmpty { parts.append(SpeechPart(text: piece, voice: voice)) }
+                }
+                return parts
+            }
+        }
+    }
+}
