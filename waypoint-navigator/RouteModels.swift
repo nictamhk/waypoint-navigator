@@ -51,6 +51,46 @@ struct SavedCoordinate: Codable {
     }
 }
 
+/// Preserve MapKit's original projected vertices without coordinate conversion or simplification.
+struct SavedMapPoint: Codable, Equatable {
+    let x: Double
+    let y: Double
+
+    init(_ point: MKMapPoint) {
+        x = point.x
+        y = point.y
+    }
+
+    var mapPoint: MKMapPoint { MKMapPoint(x: x, y: y) }
+}
+
+struct SavedDrivingLeg: Codable, Equatable {
+    let fromWaypointID: UUID
+    let toWaypointID: UUID
+    let points: [SavedMapPoint]
+    let distance: CLLocationDistance
+    let travelTime: TimeInterval
+
+    init(_ leg: DrivingLeg) {
+        fromWaypointID = leg.key.from
+        toWaypointID = leg.key.to
+        points = (0..<leg.polyline.pointCount).map { SavedMapPoint(leg.polyline.points()[$0]) }
+        distance = leg.distance
+        travelTime = leg.travelTime
+    }
+
+    func restore() -> DrivingLeg? {
+        guard points.count >= 2, distance.isFinite, distance >= 0,
+              travelTime.isFinite, travelTime >= 0,
+              points.allSatisfy({ $0.x.isFinite && $0.y.isFinite &&
+                  CLLocationCoordinate2DIsValid($0.mapPoint.coordinate) }) else { return nil }
+        let vertices = points.map(\.mapPoint)
+        return DrivingLeg(key: LegKey(from: fromWaypointID, to: toWaypointID),
+                          polyline: MKPolyline(points: vertices, count: vertices.count),
+                          distance: distance, travelTime: travelTime)
+    }
+}
+
 struct SavedRouteColor: Codable, Equatable {
     let red: Double
     let green: Double
@@ -68,12 +108,14 @@ struct SavedRoute: Codable, Identifiable {
     let savedAt: Date
     let waypoints: [SavedWaypoint]
     let polyline: [SavedCoordinate]
+    /// Exact ordered geometry and timing metadata for each leg. Empty in legacy routes.
+    let drivingLegs: [SavedDrivingLeg]
     /// Manual stops are projected onto directed through routes when recalculating.
     let manualRoadSnapping: Bool
 
     init(id: UUID = UUID(), routeNumber: String, name: String, color: SavedRouteColor,
          savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate],
-         manualRoadSnapping: Bool = false) {
+         manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = []) {
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
@@ -82,10 +124,11 @@ struct SavedRoute: Codable, Identifiable {
         self.waypoints = waypoints
         self.polyline = polyline
         self.manualRoadSnapping = manualRoadSnapping
+        self.drivingLegs = drivingLegs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping
+        case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping, drivingLegs
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +141,7 @@ struct SavedRoute: Codable, Identifiable {
         waypoints = try values.decode([SavedWaypoint].self, forKey: .waypoints)
         polyline = try values.decodeIfPresent([SavedCoordinate].self, forKey: .polyline) ?? []
         manualRoadSnapping = try values.decodeIfPresent(Bool.self, forKey: .manualRoadSnapping) ?? false
+        drivingLegs = try values.decodeIfPresent([SavedDrivingLeg].self, forKey: .drivingLegs) ?? []
     }
 }
 
