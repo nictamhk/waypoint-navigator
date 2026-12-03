@@ -351,9 +351,10 @@ struct WaypointMapView: View {
             isResolvingAutomaticDestinationName = title == nil
             if title == nil {
                 Task {
-                    let name = await routeViewModel.suggestedStopName(at: coordinate) ?? "Destination"
+                    let label = await routeViewModel.suggestedStopNames(at: coordinate)
                     guard automaticDestination?.id == end.id else { return }
-                    automaticDestination = MapWaypoint(id: end.id, coordinate: coordinate, title: name)
+                    automaticDestination = MapWaypoint(id: end.id, coordinate: coordinate,
+                                                       title: label?.title ?? "Destination", names: label?.names ?? [:])
                     isResolvingAutomaticDestinationName = false
                 }
             }
@@ -930,6 +931,7 @@ struct WaypointMapView: View {
                 from: origin,
                 to: destination.coordinate,
                 destinationTitle: destination.title,
+                destinationNames: destination.names,
                 stopInterval: requestedInterval,
                 expressMode: expressMode,
                 useDefaultSpacingAfterOSMFailure: useDefaultSpacingAfterOSMFailure,
