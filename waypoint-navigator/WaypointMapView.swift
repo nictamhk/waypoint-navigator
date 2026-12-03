@@ -1285,10 +1285,10 @@ struct WaypointMapView: View {
 
                     if routeCreationMode == .loadPreset, let savedRoute = routeViewModel.savedRoute {
                         Button {
-                            routeViewModel.loadSavedRoute(savedRoute, reversed: true)
+                            routeViewModel.loadSavedRoute(savedRoute, reversed: !routeViewModel.isLoadedReverse)
                             focusMap(onWaypoints: routeViewModel.waypoints)
                         } label: {
-                            Label("Reverse", systemImage: "arrow.left.arrow.right")
+                            Label(routeViewModel.isLoadedReverse ? "Forward" : "Reverse", systemImage: "arrow.left.arrow.right")
                         }
                         .buttonStyle(.bordered)
                     }
@@ -1588,7 +1588,10 @@ struct WaypointMapView: View {
                 }
 
                 Section {
-                    Text("The saved route includes its ordered stops, route line, leg times, and estimated arrivals.")
+                    Text("Both directions will be calculated and saved independently. If reverse routing fails, the forward route is still saved.")
+                    if routeViewModel.isSavingRoute {
+                        ProgressView(routeViewModel.saveMessage ?? "Saving route…")
+                    }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -1598,11 +1601,12 @@ struct WaypointMapView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { isShowingSaveForm = false }
+                        .disabled(routeViewModel.isSavingRoute)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveRouteWithOverwriteCheck() }
                     .disabled(
-                        routeNumberDigits.isEmpty ||
+                        routeViewModel.isSavingRoute || routeNumberDigits.isEmpty ||
                         routeNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 }
@@ -1613,6 +1617,7 @@ struct WaypointMapView: View {
             }
         }
         .presentationDetents([.medium])
+        .interactiveDismissDisabled(routeViewModel.isSavingRoute)
         .onAppear {
             configureRouteNumberFields(
                 from: routeViewModel.savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
@@ -1668,9 +1673,14 @@ struct WaypointMapView: View {
     }
 
     private func persistRoute() {
-        routeViewModel.saveRoute(routeNumber: pendingRouteOverwriteNumber.isEmpty ? compileRouteNumber() : pendingRouteOverwriteNumber,
-                                 name: routeNameInput, color: savedRouteColor(from: selectedRouteColor))
-        isShowingSaveForm = false
+        let number = pendingRouteOverwriteNumber.isEmpty ? compileRouteNumber() : pendingRouteOverwriteNumber
+        let name = routeNameInput
+        let color = savedRouteColor(from: selectedRouteColor)
+        Task {
+            await routeViewModel.saveRoute(routeNumber: number, name: name, color: color)
+            isShowingSaveForm = false
+            refreshSavedRoutes()
+        }
     }
 
     private func configureRouteNumberFields(from fullNumber: String) {
