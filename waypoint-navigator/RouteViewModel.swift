@@ -75,6 +75,8 @@ final class RouteViewModel {
     private var manualRoadSnappingEnabled = false
     private var manualCalculatedRouteID: String?
     private var manualCalculatedWaypointIDs: [UUID] = []
+    // A saved alignment is immutable until the waypoint order changes.
+    private var fixedGeometryRouteID: String?
     private static let manualSnapDistance: CLLocationDistance = 40
     private static let minimumSnapSpacing: CLLocationDistance = 2
 
@@ -671,6 +673,7 @@ final class RouteViewModel {
     }
 
     private func applyGeneratedWaypoints(_ generated: [MapWaypoint], expressMode: Bool) {
+        fixedGeometryRouteID = nil
         manualRoadSnappingEnabled = false
         manualPins.removeAll()
         manualCalculatedRouteID = nil
@@ -848,11 +851,46 @@ final class RouteViewModel {
         routingRevision += 1
         cacheGeneration += 1
         legCache.removeAll()
+        fixedGeometryRouteID = nil
+        calculatedSchedule = nil
         savedRoute = route
         errorMessage = nil
         saveMessage = reversed ? "Loaded route \(route.routeNumber) in reverse. Recalculating driving legs and ETAs…" : "Loaded route \(route.routeNumber). Refreshing ETAs…"
         isRefreshingSavedRoute = true
         hasSetDefaultStart = true
+
+        // Only the original direction is fixed. Reverse mode must respect one-way roads.
+        if !reversed, restoreSavedGeometry(route) {
+            isRefreshingSavedRoute = false
+            saveMessage = "Loaded route \(route.routeNumber). Saved alignment restored; using stored travel times."
+        } else if !reversed {
+            saveMessage = "Legacy or incomplete route geometry: recalculating driving legs. Save again to preserve the new alignment."
+        }
+    }
+
+    private func restoreSavedGeometry(_ route: SavedRoute) -> Bool {
+        guard waypoints.count >= 2, route.drivingLegs.count == waypoints.count - 1 else { return false }
+        var restored: [LegKey: DrivingLeg] = [:]
+        for (index, saved) in route.drivingLegs.enumerated() {
+            guard let leg = saved.restore(),
+                  leg.key == LegKey(from: waypoints[index].id, to: waypoints[index + 1].id) else { return false }
+            restored[leg.key] = leg
+        }
+        legCache = restored
+        if manualRoadSnappingEnabled {
+            manualCalculatedRouteID = routeTaskID
+            manualCalculatedWaypointIDs = waypointIDs
+        }
+        // Validate the entire connected route before accepting stored geometry.
+        do { _ = try navigationSnapshot(plannedDeparture: .now) }
+        catch {
+            legCache.removeAll()
+            manualCalculatedRouteID = nil
+            manualCalculatedWaypointIDs.removeAll()
+            return false
+        }
+        fixedGeometryRouteID = routeTaskID
+        return true
     }
 
     func saveRoute(routeNumber: String, name: String, color: SavedRouteColor) {
@@ -860,6 +898,11 @@ final class RouteViewModel {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedNumber.isEmpty, !trimmedName.isEmpty, hasCompleteRoute else { return }
 
+        do { _ = try navigationSnapshot(plannedDeparture: .now) }
+        catch {
+            saveMessage = "Could not save route: invalid route geometry. \(error.localizedDescription)"
+            return
+        }
         let departure = calculatedStartETA ?? Date()
         var elapsed: TimeInterval = 0
         var savedWaypoints: [SavedWaypoint] = []
@@ -909,10 +952,12 @@ final class RouteViewModel {
             savedAt: Date(),
             waypoints: savedWaypoints,
             polyline: routeCoordinates,
-            manualRoadSnapping: manualRoadSnappingEnabled
+            manualRoadSnapping: manualRoadSnappingEnabled,
+            drivingLegs: legs.map { SavedDrivingLeg($0) }
         )
         do {
             try SavedRouteStore.append(route)
+            fixedGeometryRouteID = routeTaskID
             savedRoute = route
             saveMessage = "Saved route \(trimmedNumber), “\(trimmedName)” on this iPhone."
         } catch {
@@ -938,6 +983,7 @@ final class RouteViewModel {
         routingRevision += 1
         cacheGeneration += 1
         avoidHighwaysForCurrentRoute = false
+        fixedGeometryRouteID = nil
         manualRoadSnappingEnabled = false
         manualPins.removeAll()
         manualCalculatedRouteID = nil
@@ -965,6 +1011,10 @@ final class RouteViewModel {
 
     func updateRoute(refreshAllLegs: Bool = false) async {
         let calculatingRouteID = routeTaskID
+        if fixedGeometryRouteID == calculatingRouteID, hasCompleteRoute {
+            if refreshAllLegs { await refreshFixedGeometryTimes() }
+            return
+        }
         if refreshAllLegs {
             calculatedSchedule = nil
             cacheGeneration += 1
@@ -1060,6 +1110,53 @@ final class RouteViewModel {
             isRefreshingSavedRoute = false
             saveMessage = "Loaded route \(savedRoute?.routeNumber ?? ""). ETAs refreshed."
         }
+    }
+
+    /// MapKit cannot guarantee an ETA along an arbitrary supplied polyline.
+    /// Accept a fresh estimate only when the returned geometry is exactly identical.
+    /// Otherwise retain the saved geometry AND its existing estimate.
+    private func refreshFixedGeometryTimes() async {
+        let revision = routeTaskID
+        cacheGeneration += 1
+        let generation = cacheGeneration
+        isRefreshingRoute = true
+        routeRefreshError = nil
+        errorMessage = nil
+        defer { if generation == cacheGeneration { isRefreshingRoute = false } }
+
+        let points = waypoints
+        let original = legs
+        var updated = original
+        var retained = 0
+        for index in original.indices {
+            do {
+                try Task.checkCancellation()
+                let candidate = try await fetchLeg(from: points[index], to: points[index + 1])
+                guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return }
+                let saved = SavedDrivingLeg(original[index])
+                let fetched = SavedDrivingLeg(candidate)
+                if saved.points == fetched.points, candidate.travelTime.isFinite, candidate.travelTime >= 0 {
+                    updated[index] = DrivingLeg(key: original[index].key, polyline: original[index].polyline,
+                                                distance: original[index].distance, travelTime: candidate.travelTime)
+                } else {
+                    retained += 1
+                }
+            } catch {
+                guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return }
+                // Keep the route usable offline and avoid further requests if MapKit throttles.
+                retained += 1
+                if isLoadingThrottled(error) {
+                    retained += original.count - index - 1
+                    break
+                }
+            }
+        }
+        guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return }
+        legCache = Dictionary(uniqueKeysWithValues: updated.map { ($0.key, $0) })
+        calculatedSchedule = (revision, Date())
+        saveMessage = retained == 0
+            ? "Travel times refreshed; saved alignment unchanged."
+            : "Saved alignment unchanged. Using previous travel times for \(retained) of \(original.count) legs; matching live estimates unavailable."
     }
 
     private struct ManualRouteResult {
