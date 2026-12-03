@@ -269,7 +269,7 @@ public enum StopPlacementService {
                     chainage: chosen.candidate.chainage, coordinate: chosen.candidate.snapped,
                     name: chosen.name, detail: nil, featureID: feature.id,
                     isMandatory: false, isHighwayExit: false,
-                    names: feature.kind == .roadsideStop ? ["default": chosen.name] : feature.names,
+                    names: tripNames(for: chosen.candidate, places: places)?.names ?? feature.names,
                     kind: feature.kind))
                 usedNames.insert(chosen.name.lowercased())
                 windowStart = chosen.candidate.chainage + window
@@ -306,15 +306,22 @@ public enum StopPlacementService {
 
     /// Chains and rest stops are named "Brand, Nearest Place" so repeated brands stay distinguishable.
     private static func tripName(for candidate: Candidate, places: [Candidate]) -> String? {
-        guard let base = usableName(candidate.feature) else { return nil }
+        tripNames(for: candidate, places: places)?.title
+    }
+
+    private static func tripNames(for candidate: Candidate, places: [Candidate]) -> MultilingualStopName? {
+        guard let base = MultilingualStopName(names: candidate.feature.names,
+                                               defaultTitle: usableName(candidate.feature)) else { return nil }
         guard candidate.feature.kind == .roadsideStop else { return base }
-        var nearest: (name: String, distance: Double)?
+        var nearest: (name: MultilingualStopName, distance: Double)?
         for place in places {
             let distance = abs(place.chainage - candidate.chainage)
-            guard distance <= tripPlaceQualifierRange, let name = usableName(place.feature) else { continue }
+            guard distance <= tripPlaceQualifierRange,
+                  let name = MultilingualStopName(names: place.feature.names,
+                                                  defaultTitle: usableName(place.feature)) else { continue }
             if nearest == nil || distance < nearest!.distance { nearest = (name, distance) }
         }
-        if let nearest { return "\(base), \(nearest.name)" }
+        if let nearest { return MultilingualStopName.combining([base, nearest.name], separator: ", ") }
         return base
     }
 
