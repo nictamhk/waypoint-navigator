@@ -66,6 +66,105 @@ struct AddressResolverTests {
 @MainActor
 @Suite(.serialized)
 struct DriveSessionTests {
+    @Test func savedGeometryRoundTripsAndLoadsWithoutDirections() async throws {
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            return Self.leg(from: start, to: end)
+        }
+        let route = Self.fixedGeometryFixture()
+        let decoded = try JSONDecoder().decode(SavedRoute.self, from: JSONEncoder().encode(route))
+        #expect(decoded.drivingLegs == route.drivingLegs)
+        planner.loadSavedRoute(decoded)
+        await planner.updateRoute()
+        #expect(requests == 0)
+        #expect(planner.hasCompleteRoute)
+        #expect(planner.legs.map { SavedDrivingLeg($0) } == route.drivingLegs)
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.count == 3)
+        #expect(snapshot.geometry.legCount == 2)
+        #expect(snapshot.stops.map(\.baselineOffset) == [0, 60, 120])
+    }
+
+    @Test func fixedGeometryRefreshRejectsAlternativeRoadAndAcceptsMatchingTimes() async throws {
+        let route = Self.fixedGeometryFixture()
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            if start.id == route.waypoints[0].id {
+                // A faster but different road: must not replace the saved leg or its ETA.
+                return Self.leg(from: start, to: end, travelTime: 10)
+            }
+            let original = try #require(route.drivingLegs[1].restore())
+            return DrivingLeg(key: original.key, polyline: original.polyline,
+                              distance: original.distance, travelTime: 90)
+        }
+        planner.loadSavedRoute(route)
+        let before = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        await planner.refreshRoute()
+        let after = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(requests == 2)
+        #expect(before.geometry == after.geometry)
+        #expect(planner.legs.map(\.travelTime) == [60, 90])
+        #expect(after.stops.map(\.baselineOffset) == [0, 60, 150])
+        #expect(planner.saveMessage?.contains("previous travel times") == true)
+        #expect(planner.routeRefreshError == nil)
+    }
+
+    @Test func fixedGeometryRemainsUsableWhenDirectionsFail() async throws {
+        let route = Self.fixedGeometryFixture()
+        let planner = RouteViewModel { _, _ in throw URLError(.notConnectedToInternet) }
+        planner.loadSavedRoute(route)
+        await planner.refreshRoute()
+        #expect(planner.hasCompleteRoute)
+        #expect(planner.legs.map { SavedDrivingLeg($0) } == route.drivingLegs)
+        #expect(planner.routeRefreshError == nil)
+    }
+
+    @Test func legacyAndReverseRoutesRequestDirections() async throws {
+        let route = Self.fixedGeometryFixture()
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            return Self.leg(from: start, to: end)
+        }
+        planner.loadSavedRoute(route, reversed: true)
+        await planner.updateRoute()
+        #expect(requests > 0)
+        #expect(planner.waypointIDs == Array(route.waypoints.map(\.id).reversed()))
+        #expect(planner.hasCompleteRoute)
+
+        let legacy = SavedRoute(routeNumber: "L", name: "Legacy", color: .blue,
+                                waypoints: route.waypoints, polyline: route.polyline)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
+        json.removeValue(forKey: "drivingLegs")
+        let decoded = try JSONDecoder().decode(SavedRoute.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded.drivingLegs.isEmpty)
+        requests = 0
+        planner.loadSavedRoute(decoded)
+        await planner.updateRoute()
+        #expect(requests == 2)
+        #expect(planner.hasCompleteRoute)
+    }
+
+    private static func fixedGeometryFixture() -> SavedRoute {
+        let a = MapWaypoint(coordinate: point(0).clCoordinate, title: "A")
+        let b = MapWaypoint(coordinate: point(100).clCoordinate, title: "B")
+        let c = MapWaypoint(coordinate: point(200).clCoordinate, title: "C")
+        let legs = [
+            leg(from: a, to: b, coordinates: [point(0), point(50).offset(eastMeters: 30, northMeters: 0), point(100)]),
+            leg(from: b, to: c)
+        ]
+        let waypoints = [a, b, c].enumerated().map { index, waypoint in
+            SavedWaypoint(id: waypoint.id, coordinate: waypoint.coordinate, title: waypoint.title,
+                          travelTimeFromPrevious: index == 0 ? nil : 60,
+                          estimatedArrival: epoch.addingTimeInterval(Double(index) * 60))
+        }
+        return SavedRoute(routeNumber: "T", name: "Fixed geometry", color: .blue,
+                          waypoints: waypoints, polyline: [a, b, c].map { SavedCoordinate($0.coordinate) },
+                          manualRoadSnapping: true, drivingLegs: legs.map { SavedDrivingLeg($0) })
+    }
+
     @Test func manualAppendCorrectsPreviousStopAndPreservesEarlierLegs() async throws {
         var requests: [LegKey] = []
         let planner = RouteViewModel { start, end in
