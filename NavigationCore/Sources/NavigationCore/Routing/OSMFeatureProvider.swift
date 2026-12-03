@@ -365,6 +365,21 @@ public struct OSMFeatureProvider: Sendable {
         // Build a junction index before processing links (Overpass ordering is not guaranteed).
         // Match shared OSM vertices rather than guessing whether the closest ramp is an exit.
         var mainlineBearings: [VertexKey: [Double]] = [:]
+        var exitCandidates: [VertexKey: (feature: StopFeature, numberOnly: Bool, ramp: Bool)] = [:]
+        func registerExit(at vertex: GeoCoordinate, coordinate: GeoCoordinate, id: String,
+                          label: HighwayExitNaming.Label, ramp: Bool) {
+            let key = VertexKey(vertex)
+            if let existing = exitCandidates[key] {
+                // Descriptive signposts outrank bare exit numbers. Prefer a verified ramp on ties.
+                if existing.numberOnly != label.isExitNumberOnly {
+                    if !existing.numberOnly { return }
+                } else if existing.ramp != ramp {
+                    if existing.ramp { return }
+                } else if existing.feature.id <= id { return }
+            }
+            exitCandidates[key] = (StopFeature(id: id, coordinate: coordinate, kind: .highwayExit,
+                name: label.title, names: label.names), label.isExitNumberOnly, ramp)
+        }
         if routeAware {
             for item in elements {
                 guard let tags = item["tags"] as? [String: String],
@@ -424,9 +439,8 @@ public struct OSMFeatureProvider: Sendable {
                 guard let projection = departureProjection(departure),
                       let label = HighwayExitNaming.label(tags: tags, direction: backwards ? "backward" : "forward")
                 else { continue }
-                features.append(StopFeature(
-                    id: "way/\(id)", coordinate: projection.snapped, kind: .highwayExit,
-                    name: label.title, names: label.names))
+                registerExit(at: departure, coordinate: projection.snapped, id: "way/\(id)",
+                             label: label, ramp: true)
                 continue
             }
 
@@ -462,8 +476,7 @@ public struct OSMFeatureProvider: Sendable {
                     // Where mainline geometry is available, reject opposite-direction junctions.
                     if routeAware, mainlineBearings[VertexKey(coordinate)] != nil,
                        departureProjection(coordinate) == nil { continue }
-                    features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .highwayExit,
-                                                name: label.title, names: label.names))
+                    registerExit(at: coordinate, coordinate: coordinate, id: featureID, label: label, ramp: false)
                 }
             } else if tags["highway"] == "traffic_signals" {
                 signals.insert(VertexKey(coordinate))
@@ -487,6 +500,7 @@ public struct OSMFeatureProvider: Sendable {
             }
         }
 
+        features += exitCandidates.values.map { $0.feature }
         let intersections = intersections(roads: roads, signals: signals, chunk: chunk, geometry: geometry, routeAware: routeAware)
         features += intersections.features
         let namedRoads = intersections.routeRoads.compactMap { road -> NamedRoad? in
