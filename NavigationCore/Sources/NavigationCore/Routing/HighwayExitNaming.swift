@@ -32,9 +32,9 @@ enum HighwayExitNaming {
                 if let direction {
                     keys += ["\(base):\(direction):\(language)", "\(base):\(language):\(direction)"]
                 }
-                keys.append("\(base):\(language)")
             }
             if let direction { keys.append("\(base):\(direction)") }
+            if let language { keys.append("\(base):\(language)") }
             keys.append(base)
             return keys.lazy.compactMap { clean(tags[$0]) }.first
         }
@@ -49,7 +49,13 @@ enum HighwayExitNaming {
         let common = destination(nil)
         let english = destination("en")
         let french = destination("fr")
-        if let title = common ?? english ?? french {
+        // Localized tags may provide more complete signposts than the untagged data.
+        let titleCandidate = [common, english, french].compactMap { $0 }.enumerated().max {
+            let lhs = $0.element.components(separatedBy: " · ").count
+            let rhs = $1.element.components(separatedBy: " · ").count
+            return lhs == rhs ? $0.offset > $1.offset : lhs < rhs
+        }?.element
+        if let title = titleCandidate {
             return Label(title: title, names: ["default": title, "en": english ?? title, "fr": french ?? title])
         }
         if let title = value("name", language: nil) ?? value("name", language: "en") ?? value("name", language: "fr") {
