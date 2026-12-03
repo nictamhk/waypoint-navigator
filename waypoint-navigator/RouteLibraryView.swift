@@ -218,6 +218,18 @@ struct SavedRouteCard: View {
             }
             .font(.subheadline.weight(.medium))
 
+            if let reverse = route.reverseDirection {
+                Text(reverse.reviewStopIDs.isEmpty
+                     ? "Both directions saved"
+                     : "Both directions saved · \(reverse.reviewStopIDs.count) reverse stops need review")
+                    .font(.caption)
+                    .foregroundStyle(reverse.reviewStopIDs.isEmpty ? Color.secondary : Color.orange)
+            } else {
+                Text(route.reverseFailure == nil ? "Reverse direction not saved" : "Reverse direction unavailable")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             DisclosureGroup("Waypoints (\(route.waypoints.count))", isExpanded: $isWaypointListExpanded) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, waypoint in
@@ -242,7 +254,7 @@ struct SavedRouteCard: View {
                 Spacer()
                 Button("Load route", action: onLoad)
                     .buttonStyle(.borderedProminent)
-                Button("Load in reverse", action: onReverse)
+                Button(route.reverseDirection == nil ? "Calculate reverse" : "Load reverse", action: onReverse)
                     .buttonStyle(.bordered)
             }
         }
