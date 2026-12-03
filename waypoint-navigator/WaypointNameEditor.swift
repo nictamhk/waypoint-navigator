@@ -27,7 +27,7 @@ struct WaypointNameEditor: View {
                 } header: {
                     Text("Default name")
                 } footer: {
-                    Text("Used on the route builder and when a localized name is unavailable.")
+                    Text("Shown on the route builder. Also used as a fallback when no suitable localized name is available.")
                 }
 
                 Section {
@@ -36,7 +36,7 @@ struct WaypointNameEditor: View {
                             Text(languageLabel(language))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            TextField("Use default name", text: Binding(
+                            TextField("Use fallback name", text: Binding(
                                 get: { names[language] ?? "" },
                                 set: { names[language] = $0 }
                             ))
@@ -47,7 +47,7 @@ struct WaypointNameEditor: View {
                 } header: {
                     Text("Localized names")
                 } footer: {
-                    Text("English and French names are used in the Passenger View and announcements. Leave a language blank to remove its override.")
+                    Text("English and French names are used in the Passenger View and announcements. Leave a language blank to remove its override; the other available name will be used as a fallback.")
                 }
             }
             .navigationTitle("Edit stop names")
