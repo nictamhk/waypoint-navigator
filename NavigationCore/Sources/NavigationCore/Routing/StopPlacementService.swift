@@ -412,7 +412,7 @@ public enum StopPlacementService {
                     output.append(PlacedStop(
                         chainage: exit.chainage, coordinate: exit.snapped, name: label.name, detail: label.detail,
                         featureID: exit.feature.id, isMandatory: false, isHighwayExit: true,
-                        names: exit.feature.names, kind: .highwayExit))
+                        names: label.names, kind: .highwayExit))
                     usedNames.insert(label.name.lowercased())
                     cursor = exit.chainage
                     windowStart = cursor + interval
@@ -503,13 +503,11 @@ public enum StopPlacementService {
         clean(feature.name)
     }
 
-    /// Signposted destination details take priority; the exit number is used only when those are absent.
-    private static func exitLabels(_ feature: StopFeature) -> (name: String, detail: String?)? {
-        let destinations = clean(feature.detail)
-        if let destinations { return (destinations, nil) }
-        if let ref = clean(feature.ref) { return ("Exit \(ref)", nil) }
-        guard let name = clean(feature.name) else { return nil }
-        return (name, nil)
+    /// Descriptive names take precedence over an exit number, with localized fallbacks.
+    private static func exitLabels(_ feature: StopFeature) -> (name: String, detail: String?, names: [String: String])? {
+        guard let label = HighwayExitNaming.label(name: feature.name, detail: feature.detail,
+                                                  ref: feature.ref, names: feature.names) else { return nil }
+        return (label.title, nil, label.names)
     }
 
     private static func clean(_ text: String?) -> String? {
