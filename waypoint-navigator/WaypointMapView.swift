@@ -70,8 +70,7 @@ struct WaypointMapView: View {
     @State private var isMapExpanded = false
     @FocusState private var isAddressSearchFocused: Bool
     @FocusState private var isRouteNumberFocused: Bool
-    @FocusState private var focusedWaypointNameID: UUID?
-    @State private var editingWaypointID: UUID?
+    @State private var editingWaypoint: MapWaypoint?
     @State private var routeSummaryNumber: String?
     @State private var routeSummaryName: String?
     @State private var drivePreparationError: String?
@@ -115,7 +114,7 @@ struct WaypointMapView: View {
 
                     routeModePicker
 
-                    if focusedWaypointNameID == nil && (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil) {
+                    if (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil) {
                         if compactAutomaticSetup {
                             mapPreview(waypoints: waypoints, legs: legs)
                                 .frame(minHeight: isMapExpanded ? 320 : 260)
@@ -147,6 +146,12 @@ struct WaypointMapView: View {
         }
         .onChange(of: locationManager.hasFix) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
         .sheet(isPresented: $isShowingSaveForm) { saveRouteForm }
+        .sheet(item: $editingWaypoint) { waypoint in
+            WaypointNameEditor(waypoint: waypoint) { title, overrides in
+                routeViewModel.updateWaypointNames(id: waypoint.id, title: title, overrides: overrides)
+                editingWaypoint = nil
+            }
+        }
         .fullScreenCover(item: $fullScreenPresentation, onDismiss: { refreshSavedRoutes() }) { presentation in
             switch presentation.content {
             case .driver(let snapshot, let session, let routeNumber, let routeName, let routeColor):
@@ -220,8 +225,7 @@ struct WaypointMapView: View {
             selectedPresetID = nil
             presetSearchText = ""
             isEditingWaypoints = false
-            editingWaypointID = nil
-            focusedWaypointNameID = nil
+            editingWaypoint = nil
             isAddressSearchFocused = false
             if let coordinate = locationManager.userCoordinate {
                 cameraPosition = .region(neighborhoodRegion(center: coordinate))
@@ -524,7 +528,7 @@ struct WaypointMapView: View {
 
     private func routeModePanel(waypoints: [MapWaypoint], isCompact: Bool) -> some View {
         VStack(spacing: routeViewModel.hasCompleteRoute ? 0 : (routeCreationMode == .loadPreset ? 8 : 2)) {
-            if routeCreationMode == .automatic && hasGeneratedAutomaticRoute && focusedWaypointNameID == nil {
+            if routeCreationMode == .automatic && hasGeneratedAutomaticRoute {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         areAutomaticControlsExpanded.toggle()
@@ -543,11 +547,11 @@ struct WaypointMapView: View {
                 .padding(.horizontal, 4)
             }
 
-            if focusedWaypointNameID == nil && (routeCreationMode != .automatic || !hasGeneratedAutomaticRoute || areAutomaticControlsExpanded) {
+            if (routeCreationMode != .automatic || !hasGeneratedAutomaticRoute || areAutomaticControlsExpanded) {
                 routeModeControls
                     .zIndex(addressResults.isEmpty ? 0 : 20)
             }
-            if focusedWaypointNameID == nil && !isCompact && routeCreationMode != .automatic
+            if !isCompact && routeCreationMode != .automatic
                 && !routeViewModel.hasCompleteRoute {
                 statusPanel(waypoints: waypoints)
             }
@@ -1188,35 +1192,29 @@ struct WaypointMapView: View {
                 reorderRow
                     .padding(.horizontal, 12)
 
-                ScrollViewReader { scrollProxy in
-                    List {
-                        ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, waypoint in
-                            waypointRow(waypoint, index: index, count: waypoints.count)
-                                .id(waypoint.id)
-                                .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
-                                .listRowBackground(Color.clear)
-                        }
-                        .onMove { source, destination in
-                            routeViewModel.moveWaypoints(from: source, to: destination)
-                        }
-                        .onDelete(perform: routeViewModel.removeWaypoints(at:))
-                        if routeViewModel.hasCompleteRoute {
-                            routeRefreshRow
-                                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
+                List {
+                    ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, waypoint in
+                        waypointRow(waypoint, index: index, count: waypoints.count)
+                            .id(waypoint.id)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
+                            .listRowBackground(Color.clear)
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .contentMargins(.top, 0, for: .scrollContent)
-                    .environment(\.editMode, .constant(isEditingWaypoints ? .active : .inactive))
-                    .frame(maxHeight: .infinity)
-                    .onChange(of: focusedWaypointNameID) { _, id in
-                        guard let id else { return }
-                        withAnimation { scrollProxy.scrollTo(id, anchor: .top) }
+                    .onMove { source, destination in
+                        routeViewModel.moveWaypoints(from: source, to: destination)
+                    }
+                    .onDelete(perform: routeViewModel.removeWaypoints(at:))
+                    if routeViewModel.hasCompleteRoute {
+                        routeRefreshRow
+                            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .contentMargins(.top, 0, for: .scrollContent)
+                .environment(\.editMode, .constant(isEditingWaypoints ? .active : .inactive))
+                .frame(maxHeight: .infinity)
 
                 if routeViewModel.hasCompleteRoute {
                     if let validationError = routeViewModel.navigationSnapshotValidationError {
@@ -1300,8 +1298,7 @@ struct WaypointMapView: View {
                         placeField = nil
                         routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
                         hasGeneratedAutomaticRoute = false
-                        editingWaypointID = nil
-                        focusedWaypointNameID = nil
+                        editingWaypoint = nil
                         isEditingWaypoints = false
                     }
                     .buttonStyle(.bordered)
@@ -1460,22 +1457,19 @@ struct WaypointMapView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(waypointTitle(at: index, count: count))
                     .font(.subheadline.weight(.medium))
-                if editingWaypointID == waypoint.id {
-                    TextField("Stop name", text: Binding(
-                        get: { waypoint.title ?? waypointTitle(at: index, count: count) },
-                        set: { routeViewModel.renameWaypoint(id: waypoint.id, title: $0) }
-                    ))
+                Text(waypoint.title ?? waypointTitle(at: index, count: count))
                     .font(.caption)
-                    .textFieldStyle(.plain)
-                    .focused($focusedWaypointNameID, equals: waypoint.id)
-                    .submitLabel(.done)
-                    .onSubmit {
-                        editingWaypointID = nil
-                        focusedWaypointNameID = nil
-                    }
-                } else {
-                    Text(waypoint.title ?? waypointTitle(at: index, count: count))
-                        .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let english = waypoint.names["en"], english != waypoint.title {
+                    Text("EN · " + english)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let french = waypoint.names["fr"], french != waypoint.title {
+                    Text("FR · " + french)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -1484,20 +1478,12 @@ struct WaypointMapView: View {
             Spacer(minLength: 8)
 
             Button {
-                if editingWaypointID == waypoint.id {
-                    editingWaypointID = nil
-                    focusedWaypointNameID = nil
-                } else {
-                    isMapExpanded = false
-                    editingWaypointID = waypoint.id
-                    focusedWaypointNameID = waypoint.id
-                }
+                editingWaypoint = waypoint
             } label: {
-                Image(systemName: editingWaypointID == waypoint.id ? "checkmark.circle.fill" : "pencil.circle")
-                    .font(.title3)
+                Image(systemName: "pencil.circle").font(.title3)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(editingWaypointID == waypoint.id ? "Finish editing stop name" : "Edit stop name")
+            .accessibilityLabel("Edit stop names")
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text(index == 0 ? "Start" : routeViewModel.estimatedLegTime(at: index).map { "Leg · \(formattedDuration($0))" } ?? "Leg · pending")
