@@ -519,15 +519,29 @@ final class RouteViewModel {
         await addressResolver.address(at: coordinate, order: order)
     }
 
+    /// Change the display title without discarding any existing localized overrides.
     func renameWaypoint(id: UUID, title: String) {
+        updateWaypointNames(id: id, title: title, overrides: [:])
+    }
+
+    /// Empty override values remove only that language. The default title remains
+    /// available as a fallback; untouched languages, identity and geometry are preserved.
+    func updateWaypointNames(id: UUID, title: String, overrides: [String: String]) {
         guard let index = waypoints.firstIndex(where: { $0.id == id }) else { return }
+        let waypoint = waypoints[index]
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = waypoints[index].title ?? "Stop \(index)"
-        waypoints[index] = MapWaypoint(
-            id: waypoints[index].id,
-            coordinate: waypoints[index].coordinate,
-            title: trimmed.isEmpty ? fallback : trimmed
-        )
+        let fallback = waypoint.title ?? "Stop \(index)"
+        let displayTitle = trimmed.isEmpty ? fallback : trimmed
+        var names = waypoint.names
+        for (language, value) in overrides {
+            let key = language.lowercased()
+            guard key != "default", !key.isEmpty else { continue }
+            let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            names[key] = cleaned.isEmpty ? nil : cleaned
+        }
+        names["default"] = displayTitle
+        waypoints[index] = MapWaypoint(id: waypoint.id, coordinate: waypoint.coordinate,
+                                        title: displayTitle, names: names)
     }
 
     func moveWaypoints(from source: IndexSet, to destination: Int) {
