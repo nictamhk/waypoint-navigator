@@ -74,6 +74,7 @@ final class RouteViewModel {
     private var manualPins: [UUID: CLLocationCoordinate2D] = [:]
     private var manualRoadSnappingEnabled = false
     private var manualCalculatedRouteID: String?
+    private var manualCalculatedWaypointIDs: [UUID] = []
     private static let manualSnapDistance: CLLocationDistance = 40
     private static let minimumSnapSpacing: CLLocationDistance = 2
 
@@ -122,7 +123,7 @@ final class RouteViewModel {
     }
 
     var isCalculating: Bool {
-        errorMessage == nil && waypoints.count >= 2 && legs.count < waypoints.count - 1
+        errorMessage == nil && waypoints.count >= 2 && !hasCompleteRoute
     }
 
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
@@ -157,7 +158,7 @@ final class RouteViewModel {
     /// Throws when the route is incomplete or its calculated polylines cannot form one route.
     func navigationSnapshot(plannedDeparture requestedDeparture: Date? = nil) throws -> RouteSnapshot {
         let orderedLegs = legs
-        guard waypoints.count >= 2, orderedLegs.count == waypoints.count - 1 else {
+        guard hasCompleteRoute, orderedLegs.count == waypoints.count - 1 else {
             throw RouteSnapshotConversionError.incompleteRoute
         }
 
@@ -673,6 +674,7 @@ final class RouteViewModel {
         manualRoadSnappingEnabled = false
         manualPins.removeAll()
         manualCalculatedRouteID = nil
+        manualCalculatedWaypointIDs.removeAll()
         waypoints = generated
         cacheGeneration += 1
         legCache.removeAll()
@@ -842,6 +844,7 @@ final class RouteViewModel {
         manualRoadSnappingEnabled = route.manualRoadSnapping
         manualPins = route.manualRoadSnapping ? Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) }) : [:]
         manualCalculatedRouteID = nil
+        manualCalculatedWaypointIDs.removeAll()
         routingRevision += 1
         cacheGeneration += 1
         legCache.removeAll()
@@ -938,6 +941,7 @@ final class RouteViewModel {
         manualRoadSnappingEnabled = false
         manualPins.removeAll()
         manualCalculatedRouteID = nil
+        manualCalculatedWaypointIDs.removeAll()
         waypoints.removeAll()
         legCache.removeAll()
         errorMessage = nil
@@ -981,7 +985,7 @@ final class RouteViewModel {
         let manualBuild = manualRoadSnappingEnabled &&
             (refreshAllLegs || manualCalculatedRouteID != calculatingRouteID)
         let allPairs = Array(zip(waypoints, waypoints.dropFirst()))
-        // A manual draft is built atomically as a continuous route, including on refresh.
+        // Publish the incremental manual update atomically, retaining its unaffected prefix.
         let pairsToFetch = manualRoadSnappingEnabled
             ? (manualBuild ? Array(allPairs.prefix(1)) : [])
             : allPairs.filter { pair in
@@ -996,7 +1000,7 @@ final class RouteViewModel {
                             MapWaypoint(id: waypoint.id, coordinate: manualPins[waypoint.id] ?? waypoint.coordinate,
                                         title: waypoint.title, names: waypoint.names)
                         }
-                        let result = try await buildManualRoute(inputs)
+                        let result = try await buildIncrementalManualRoute(inputs, reusePrefix: !refreshAllLegs)
                         guard !Task.isCancelled, generation == cacheGeneration,
                               calculatingRouteID == routeTaskID else { return }
                         let originalCoordinates = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, $0.coordinate) })
@@ -1008,6 +1012,8 @@ final class RouteViewModel {
                         }
                         legCache = Dictionary(uniqueKeysWithValues: result.legs.map { ($0.key, $0) })
                         manualCalculatedRouteID = calculatingRouteID
+                        manualCalculatedWaypointIDs = inputs.map(\.id)
+                        manualPins = originalCoordinates
                     } else {
                         let leg = try await fetchLeg(from: pair.0, to: pair.1)
                         guard generation == cacheGeneration else { return }
@@ -1061,25 +1067,75 @@ final class RouteViewModel {
         var snapped: [UUID: CLLocationCoordinate2D]
     }
 
-    /// First try a through route between the anchors. Nearby stops are points on that
-    /// directed polyline, not individual MapKit destinations. Stops outside the corridor
-    /// (or in an incompatible order) become anchors, preserving intentional detours.
-    private func buildManualRoute(_ points: [MapWaypoint]) async throws -> ManualRouteResult {
+    /// Replay only the affected suffix. On append, reuse the complete previous draft
+    /// (including its provisional final leg). On edits, keep the common prefix up to
+    /// the waypoint before the one whose next neighbour changed.
+    private func buildIncrementalManualRoute(_ points: [MapWaypoint], reusePrefix: Bool) async throws -> ManualRouteResult {
         try Task.checkCancellation()
-        guard let first = points.first, let last = points.last, points.count >= 2 else {
-            throw RouteError.noRouteFound
-        }
-        if points.count == 2 {
-            return ManualRouteResult(legs: [try await fetchLeg(from: first, to: last)], snapped: [:])
+        guard points.count >= 2 else { throw RouteError.noRouteFound }
+
+        let common = reusePrefix ? zip(manualCalculatedWaypointIDs, points.map(\.id))
+            .prefix(while: { $0.0 == $0.1 }).count : 0
+        let isAppend = common == manualCalculatedWaypointIDs.count && common < points.count
+        let desiredPrefix = max(1, isAppend ? common : common - 1)
+        let currentByID = Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0) })
+        var effective: [MapWaypoint] = [points[0]]
+        var built: [DrivingLeg] = []
+
+        // Copy only genuinely available, connected cached legs.
+        if desiredPrefix > 1 {
+            for index in 1..<desiredPrefix {
+                let key = LegKey(from: points[index - 1].id, to: points[index].id)
+                guard let leg = legCache[key], let current = currentByID[points[index].id] else { break }
+                built.append(leg)
+                effective.append(current)
+            }
         }
 
+        for index in effective.count..<points.count {
+            try Task.checkCancellation()
+            let next = points[index]
+            if effective.count == 1 {
+                built.append(try await fetchLeg(from: effective[0], to: next))
+                effective.append(next)
+                continue
+            }
+
+            // A is an already established anchor; B is the provisional last stop.
+            // Try A → C once, then split it at B if the tap lies near the through route.
+            let a = effective[effective.count - 2]
+            let b = effective[effective.count - 1]
+            if let corrected = try await correctedManualPair(from: a, via: b, to: next,
+                                                             incoming: built.last!) {
+                built.removeLast()
+                built.append(contentsOf: corrected.legs)
+                effective[effective.count - 1] = MapWaypoint(
+                    id: b.id, coordinate: corrected.snapped[b.id] ?? b.coordinate,
+                    title: b.title, names: b.names
+                )
+            } else {
+                // Keep the existing A → B preview and fetch only the missing B → C leg.
+                built.append(try await fetchLeg(from: b, to: next))
+            }
+            effective.append(next)
+        }
+
+        return ManualRouteResult(legs: built, snapped: Dictionary(
+            uniqueKeysWithValues: effective.map { ($0.id, $0.coordinate) }
+        ))
+    }
+
+    /// A stop on a directed through route is a passage point, not a new destination.
+    /// A distant/ambiguous pin remains a mandatory stop; throttling and cancellation
+    /// are propagated rather than hidden by fallback requests.
+    private func correctedManualPair(from a: MapWaypoint, via b: MapWaypoint, to c: MapWaypoint,
+                                     incoming: DrivingLeg) async throws -> ManualRouteResult? {
         let through: DrivingLeg
         do {
-            through = try await fetchLeg(from: first, to: last)
+            through = try await fetchLeg(from: a, to: c)
         } catch {
             if Task.isCancelled || error is CancellationError || isLoadingThrottled(error) { throw error }
-            // The intermediate stop may make a route possible when the direct request fails.
-            return try await buildManualRouteAroundAnchor(points, at: 1)
+            return nil
         }
         try Task.checkCancellation()
         let geometry = RouteGeometry(
@@ -1088,32 +1144,28 @@ final class RouteViewModel {
         )
         guard geometry.totalLength.isFinite, geometry.totalLength > 0,
               through.distance.isFinite, through.distance >= 0,
-              through.travelTime.isFinite, through.travelTime >= 0 else {
-            return try await buildManualRouteAroundAnchor(points, at: 1)
-        }
+              through.travelTime.isFinite, through.travelTime >= 0 else { return nil }
 
-        var chainages = [0.0]
-        var snapped: [UUID: CLLocationCoordinate2D] = [:]
-        for index in 1..<(points.count - 1) {
-            let point = GeoCoordinate(points[index].coordinate)
-            let candidates = geometry.candidates(near: point, maxDistance: Self.manualSnapDistance)
-                .sorted { $0.distance < $1.distance }
-            guard let best = candidates.first,
-                  best.chainage >= chainages.last! + Self.minimumSnapSpacing,
-                  best.chainage <= geometry.totalLength - Self.minimumSnapSpacing,
-                  !candidates.dropFirst().contains(where: {
-                      abs($0.chainage - best.chainage) > 20 && $0.distance <= best.distance + 5
-                  }) else {
-                // Do not guess between different passes of an overlapping route.
-                return try await buildManualRouteAroundAnchor(points, at: index)
-            }
-            chainages.append(best.chainage)
-            snapped[points[index].id] = geometry.coordinate(atChainage: best.chainage).clCoordinate
-        }
-        chainages.append(geometry.totalLength)
+        // Do not replace the established approach to A with a route that starts
+        // significantly farther away (for example, on a different carriageway).
+        guard let originalStart = Self.coordinates(in: incoming.polyline).first,
+              let newStart = geometry.vertices.first,
+              GeoCoordinate(originalStart).distance(to: newStart) <= 20 else { return nil }
 
+        let tap = GeoCoordinate(b.coordinate)
+        let candidates = geometry.candidates(near: tap, maxDistance: Self.manualSnapDistance)
+            .sorted { $0.distance < $1.distance }
+        guard let best = candidates.first,
+              best.chainage >= Self.minimumSnapSpacing,
+              best.chainage <= geometry.totalLength - Self.minimumSnapSpacing,
+              !candidates.dropFirst().contains(where: {
+                  abs($0.chainage - best.chainage) > 20 && $0.distance <= best.distance + 5
+              }) else { return nil }
+
+        let chainages = [0.0, best.chainage, geometry.totalLength]
+        let points = [a, b, c]
         var legs: [DrivingLeg] = []
-        for index in 0..<(points.count - 1) {
+        for index in 0..<2 {
             let lower = chainages[index]
             let upper = chainages[index + 1]
             var vertices = [geometry.coordinate(atChainage: lower)]
@@ -1131,14 +1183,8 @@ final class RouteViewModel {
                 travelTime: through.travelTime * fraction
             ))
         }
-        return ManualRouteResult(legs: legs, snapped: snapped)
-    }
-
-    private func buildManualRouteAroundAnchor(_ points: [MapWaypoint], at index: Int) async throws -> ManualRouteResult {
-        let before = try await buildManualRoute(Array(points[...index]))
-        let after = try await buildManualRoute(Array(points[index...]))
-        return ManualRouteResult(legs: before.legs + after.legs,
-                                 snapped: before.snapped.merging(after.snapped) { first, _ in first })
+        return ManualRouteResult(legs: legs,
+                                 snapped: [b.id: geometry.coordinate(atChainage: best.chainage).clCoordinate])
     }
 
     private static func coordinates(in polyline: MKPolyline) -> [CLLocationCoordinate2D] {
