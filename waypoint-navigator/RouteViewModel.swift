@@ -853,6 +853,8 @@ final class RouteViewModel {
         legCache.removeAll()
         fixedGeometryRouteID = nil
         calculatedSchedule = nil
+        isRefreshingRoute = false
+        routeRefreshError = nil
         savedRoute = route
         errorMessage = nil
         saveMessage = reversed ? "Loaded route \(route.routeNumber) in reverse. Recalculating driving legs and ETAs…" : "Loaded route \(route.routeNumber). Refreshing ETAs…"
@@ -982,6 +984,8 @@ final class RouteViewModel {
     func resetDraft(defaultStart: CLLocationCoordinate2D?) {
         routingRevision += 1
         cacheGeneration += 1
+        isRefreshingRoute = false
+        routeRefreshError = nil
         avoidHighwaysForCurrentRoute = false
         fixedGeometryRouteID = nil
         manualRoadSnappingEnabled = false
@@ -1108,7 +1112,7 @@ final class RouteViewModel {
         if refreshAllLegs { errorMessage = nil }
         if isRefreshingSavedRoute && hasCompleteRoute {
             isRefreshingSavedRoute = false
-            saveMessage = "Loaded route \(savedRoute?.routeNumber ?? ""). ETAs refreshed."
+            saveMessage = "Route recalculated and ETAs refreshed. Save again to preserve this alignment."
         }
     }
 
