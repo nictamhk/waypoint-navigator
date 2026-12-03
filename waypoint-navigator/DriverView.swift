@@ -477,18 +477,17 @@ struct DriverView: View {
     }
 
     private var plannedETA: String {
-        return (snapshot.stops.last?.baselineArrival ?? snapshot.plannedDeparture)
+        return session.calibratedArrival(snapshot.stops.last?.baselineArrival ?? snapshot.plannedDeparture)
             .formatted(date: .omitted, time: .shortened)
     }
 
-    /// Deviation from the original timetable at the current matched chainage.
+    /// Deviation from the session timetable at the current matched chainage.
     /// Planned passage time is interpolated between the surrounding stop chainages.
     private var scheduleDeviation: TimeInterval? {
         guard let progress = metricProgress,
               let observation = metricObservation,
               observation.isReliable else { return nil }
-        guard let plannedArrival = snapshot.plannedArrival(at: progress) else { return nil }
-        return observation.fix.timestamp.timeIntervalSince(plannedArrival)
+        return session.scheduleDeviation(at: progress, timestamp: observation.fix.timestamp)
     }
 
     private var scheduleDeviationText: String {
