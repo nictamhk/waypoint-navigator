@@ -823,11 +823,18 @@ final class RouteViewModel {
         }
         let titles = StopNaming.makeUnique(items)
         return drafts.enumerated().map { index, draft in
-            // If a title had to be changed to stay unique, drop the per-language names so announcements
-            // use the unique title instead of repeating the same name twice.
             let changed = titles[index] != items[index].title
-            return MapWaypoint(coordinate: draft.coordinate, title: titles[index],
-                               names: changed ? [:] : draft.names)
+            var names = draft.names
+            if changed {
+                if placed[index].isHighwayExit {
+                    // Preserve localized labels when adding a uniqueness suffix.
+                    let suffix = String(titles[index].dropFirst(items[index].title.count))
+                    names = names.mapValues { $0 + suffix }
+                } else {
+                    names = [:]
+                }
+            }
+            return MapWaypoint(coordinate: draft.coordinate, title: titles[index], names: names)
         }
     }
 
