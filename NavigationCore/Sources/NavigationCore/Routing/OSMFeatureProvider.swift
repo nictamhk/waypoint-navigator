@@ -104,6 +104,11 @@ public struct OSMFeatureProvider: Sendable {
 
     /// Returns the highest-priority named OSM stop feature near a manually added waypoint.
     public func stopName(near coordinate: GeoCoordinate, searchRadius: Double = 100) async throws -> String? {
+        try await stopNames(near: coordinate, searchRadius: searchRadius)?.title
+    }
+
+    /// The highest-priority feature, with all its language variants intact.
+    public func stopNames(near coordinate: GeoCoordinate, searchRadius: Double = 100) async throws -> MultilingualStopName? {
         let latitudeOffset = searchRadius / 111_000
         let geometry = RouteGeometry(
             vertices: [
@@ -132,7 +137,7 @@ public struct OSMFeatureProvider: Sendable {
             if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
             return lhs.0.id < rhs.0.id
         }).first else { return nil }
-        return resolvedName(for: selected.0)
+        return MultilingualStopName(names: selected.0.names, defaultTitle: resolvedName(for: selected.0))
     }
 
     // MARK: - Search radii
@@ -485,9 +490,9 @@ public struct OSMFeatureProvider: Sendable {
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .place, name: name,
                                             names: names, weight: Double(min(population(tags), 99_999_999)) * 4
                                                 + Double(score)))
-            } else if trip, isRoadsideStop(tags), let name = roadsideName(tags, names) {
+            } else if trip, isRoadsideStop(tags), let label = roadsideNames(tags, names) {
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .roadsideStop,
-                                            name: name, names: [:], corridorRadius: tripRoadsideRadius(tags)))
+                                            name: label.title, names: label.names, corridorRadius: tripRoadsideRadius(tags)))
             } else if isBusStop(tags), let name = names["default"] {
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .busStop,
                                             name: name, names: names))
@@ -536,10 +541,17 @@ public struct OSMFeatureProvider: Sendable {
     }
 
     /// Brand first ("Tim Hortons"), then the place's own name; unnamed rest areas become "Rest Area".
-    private static func roadsideName(_ tags: [String: String], _ names: [String: String]) -> String? {
-        if let brand = tags["brand"]?.trimmingCharacters(in: .whitespacesAndNewlines), !brand.isEmpty { return brand }
-        if let name = names["default"] { return name }
-        return (tags["highway"] == "rest_area" || tags["highway"] == "services") ? "Rest Area" : nil
+    private static func roadsideNames(_ tags: [String: String], _ names: [String: String]) -> MultilingualStopName? {
+        let brandNames = localizedNames(tags, prefix: "brand")
+        if let brand = MultilingualStopName(names: brandNames) { return brand }
+        if let name = MultilingualStopName(names: names) { return name }
+        if tags["highway"] == "rest_area" {
+            return MultilingualStopName(names: ["en": "Rest Area", "fr": "Aire de repos"])
+        }
+        if tags["highway"] == "services" {
+            return MultilingualStopName(names: ["en": "Service Area", "fr": "Aire de service"])
+        }
+        return nil
     }
 
     private static func isBusStop(_ tags: [String: String]) -> Bool {
@@ -561,15 +573,19 @@ public struct OSMFeatureProvider: Sendable {
     }
 
     /// "default" holds the untagged name; `name:en`, `name:fr`, ... become "en", "fr", ...
-    private static func localizedNames(_ tags: [String: String]) -> [String: String] {
+    static func localizedNames(_ tags: [String: String], prefix: String = "name") -> [String: String] {
         var result: [String: String] = [:]
         for (key, value) in tags {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if key == "name" { result["default"] = trimmed }
-            else if key.hasPrefix("name:") { result[String(key.dropFirst(5))] = trimmed }
+            if key == prefix { result["default"] = value }
+            else if key.hasPrefix(prefix + ":") {
+                let language = String(key.dropFirst(prefix.count + 1))
+                // Exclude metadata such as name:etymology and name:pronunciation.
+                if language.range(of: "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", options: .regularExpression) != nil {
+                    result[language] = value
+                }
+            }
         }
-        return result
+        return MultilingualStopName(names: result)?.names ?? [:]
     }
 
     // MARK: Intersections
@@ -629,7 +645,11 @@ public struct OSMFeatureProvider: Sendable {
                 var seenNames = Set<String>()
                 let top = ranked(here).filter { seenNames.insert($0.names["default"] ?? "").inserted }.prefix(2)
                 guard top.count == 2 else { continue }
-                name = top.compactMap { $0.names["default"] }.joined(separator: " & ")
+                guard let label = MultilingualStopName.combining(
+                    top.compactMap { MultilingualStopName(names: $0.names) }, separator: " & "
+                ) else { continue }
+                name = label.title
+                names = label.names
                 isMajor = signals.contains(key) || here.contains { majorCrossClasses.contains($0.highway) }
             }
             names["default"] = name
