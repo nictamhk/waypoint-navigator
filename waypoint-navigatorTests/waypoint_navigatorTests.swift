@@ -66,6 +66,82 @@ struct AddressResolverTests {
 @MainActor
 @Suite(.serialized)
 struct DriveSessionTests {
+    @Test func manualAppendCorrectsPreviousStopAndPreservesEarlierLegs() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let a = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "A", snapToRoad: true)
+        let b = planner.addWaypoint(at: Self.point(100).offset(eastMeters: 20, northMeters: 0).clCoordinate,
+                                    title: "B", snapToRoad: true)
+        await planner.updateRoute()
+        #expect(requests == [LegKey(from: a, to: b)])
+        #expect(planner.hasCompleteRoute)
+
+        let c = planner.addWaypoint(at: Self.point(200).clCoordinate, title: "C", snapToRoad: true)
+        await planner.updateRoute()
+        #expect(requests == [LegKey(from: a, to: b), LegKey(from: a, to: c)])
+        #expect(planner.hasCompleteRoute)
+        #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: Self.point(100)) < 1)
+        #expect(planner.waypoints[1].title == "B")
+        let firstLeg = try #require(planner.legs.first)
+        #expect(abs(planner.totalTravelTime - 60) < 0.01)
+
+        let d = planner.addWaypoint(at: Self.point(300).clCoordinate, title: "D", snapToRoad: true)
+        await planner.updateRoute()
+        #expect(requests.last == LegKey(from: b, to: d))
+        #expect(requests.count == 3)
+        #expect(planner.legs.first?.polyline === firstLeg.polyline)
+        #expect(planner.waypointIDs == [a, b, c, d])
+        #expect(planner.hasCompleteRoute)
+        let snapshot = try planner.navigationSnapshot()
+        #expect(snapshot.stops.count == 4)
+        #expect(abs(snapshot.geometry.totalLength - 300) < 2)
+    }
+
+    @Test func manualDistantStopRetainsDetourAndReusesIncomingLeg() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let a = planner.addWaypoint(at: Self.point(0).clCoordinate, snapToRoad: true)
+        let tap = Self.point(100).offset(eastMeters: 90, northMeters: 0)
+        let b = planner.addWaypoint(at: tap.clCoordinate, snapToRoad: true)
+        await planner.updateRoute()
+        let incoming = try #require(planner.legs.first)
+        let c = planner.addWaypoint(at: Self.point(200).clCoordinate, snapToRoad: true)
+        await planner.updateRoute()
+        #expect(requests == [LegKey(from: a, to: b), LegKey(from: a, to: c), LegKey(from: b, to: c)])
+        #expect(planner.legs.first?.polyline === incoming.polyline)
+        #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: tap) < 0.01)
+        #expect(planner.hasCompleteRoute)
+    }
+
+    @Test func manualInsertionBeforeDestinationReusesUnaffectedPrefix() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let a = planner.addWaypoint(at: Self.point(0).clCoordinate, snapToRoad: true)
+        let b = planner.addWaypoint(at: Self.point(100).clCoordinate, snapToRoad: true)
+        let c = planner.addWaypoint(at: Self.point(200).clCoordinate, snapToRoad: true)
+        let d = planner.addWaypoint(at: Self.point(400).clCoordinate, snapToRoad: true)
+        await planner.updateRoute()
+        let first = try #require(planner.legs.first)
+        let e = planner.addWaypoint(at: Self.point(300).offset(eastMeters: 15, northMeters: 0).clCoordinate,
+                                    snapToRoad: true)
+        planner.moveWaypoints(from: IndexSet(integer: 4), to: 3)
+        await planner.updateRoute()
+        #expect(planner.waypointIDs == [a, b, c, e, d])
+        #expect(planner.legs.first?.polyline === first.polyline)
+        #expect(GeoCoordinate(planner.waypoints[3].coordinate).distance(to: Self.point(300)) < 1)
+        #expect(planner.hasCompleteRoute)
+        #expect(try planner.navigationSnapshot().stops.count == 5)
+    }
+
     @Test func startsThroughMainPlannerWithRefreshedSnapshot() async throws {
         var requests = 0
         let planner = RouteViewModel { start, end in
