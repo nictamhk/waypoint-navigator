@@ -369,8 +369,9 @@ struct WaypointMapView: View {
                 let last = routeViewModel.waypoints.count - 1
                 routeViewModel.moveWaypoints(from: IndexSet(integer: last), to: last - 1)
             }
-            if title == nil {
-                Task { await routeViewModel.resolveWaypointName(id: id, fallback: fallback) }
+            Task {
+                await routeViewModel.resolveWaypointName(id: id, fallback: title ?? fallback,
+                                                        preservingTitle: title != nil)
             }
         }
         placeField = nil
