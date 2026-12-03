@@ -66,6 +66,46 @@ struct AddressResolverTests {
 @MainActor
 @Suite(.serialized)
 struct DriveSessionTests {
+    @Test(arguments: [false, true])
+    func reverseDirectionBuildsAndRestoresWithSharedStopIDs(manual: Bool) async throws {
+        let route = Self.fixedGeometryFixture()
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            return Self.leg(from: start, to: end, coordinates: [
+                GeoCoordinate(start.coordinate),
+                Self.point(100).offset(eastMeters: 15, northMeters: 0),
+                GeoCoordinate(end.coordinate)
+            ])
+        }
+        let forward = route.waypoints.map {
+            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
+                        title: $0.title, names: $0.names)
+        }
+        let forwardLegs = try route.drivingLegs.map { try #require($0.restore()) }
+        let reverse = try await planner.buildReverseDirection(from: forward, forwardLegs: forwardLegs)
+        #expect(requests == 1)
+        #expect(reverse.reviewStopIDs.isEmpty)
+        #expect(reverse.waypoints.map(\.id) == Array(route.waypoints.map(\.id).reversed()))
+        #expect(reverse.drivingLegs.count == 2)
+        let moved = GeoCoordinate(latitude: reverse.waypoints[1].latitude, longitude: reverse.waypoints[1].longitude)
+        #expect(moved.distance(to: Self.point(100)) > 5)
+        #expect(moved.distance(to: Self.point(100)) < 30)
+        let combined = SavedRoute(routeNumber: route.routeNumber, name: route.name, color: route.color,
+                                  waypoints: route.waypoints, polyline: route.polyline,
+                                  manualRoadSnapping: manual, drivingLegs: route.drivingLegs,
+                                  reverseDirection: reverse)
+        let decoded = try JSONDecoder().decode(SavedRoute.self, from: JSONEncoder().encode(combined))
+        planner.loadSavedRoute(decoded, reversed: true)
+        await planner.updateRoute()
+        #expect(requests == 1)
+        #expect(planner.hasCompleteRoute)
+        #expect(planner.legs.map { SavedDrivingLeg($0) } == reverse.drivingLegs)
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.count == 3)
+        #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
+    }
+
     @Test func savedGeometryRoundTripsAndLoadsWithoutDirections() async throws {
         var requests = 0
         let planner = RouteViewModel { start, end in
