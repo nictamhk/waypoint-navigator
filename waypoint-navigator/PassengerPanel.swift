@@ -148,7 +148,8 @@ struct PassengerPanel: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "circle.inset.filled").frame(width: 20).foregroundStyle(.tint)
-                Text(snapshot.waypoints[stop.index].name.resolved(preferring: ["en"]) ?? "Stop").font(font)
+                Text(snapshot.waypoints[stop.index].name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"])
+                     ?? (isFrench ? "Arrêt" : "Stop")).font(font)
                 Spacer(minLength: 0)
                 if let referenceTime, deviation != nil {
                     VStack(alignment: .trailing, spacing: 1) {
