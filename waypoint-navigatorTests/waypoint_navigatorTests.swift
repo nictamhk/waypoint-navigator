@@ -235,6 +235,48 @@ struct DriveSessionTests {
         #expect(source.activity.fixCancellations == 0)
     }
 
+    @Test func midRouteStartRecalibratesScheduleOnlyOnce() async throws {
+        let snapshot = try await Self.makeSnapshot()
+        let source = TestLocationSource()
+        let session = Self.makeReplaySession(using: source)
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+
+        let start = Self.epoch.addingTimeInterval(300)
+        try await deliver(Self.fix(at: 150, on: snapshot.geometry, timestamp: start),
+                          from: source, to: session)
+        let progress = try #require(session.progress)
+        let planned = try #require(snapshot.plannedArrival(at: progress))
+        let offset = start.timeIntervalSince(planned)
+        #expect(abs(session.scheduleOffset - offset) < 0.01)
+        #expect(session.scheduleDeviation(at: progress, timestamp: start) == 0)
+        #expect(session.nextStop == snapshot.stops[2])
+
+        let destination = try #require(snapshot.stops.last)
+        #expect(session.calibratedArrival(destination.baselineArrival) ==
+                destination.baselineArrival.addingTimeInterval(offset))
+
+        let later = start.addingTimeInterval(10)
+        try await deliver(Self.fix(at: 160, on: snapshot.geometry, timestamp: later),
+                          from: source, to: session)
+        let nextProgress = try #require(session.progress)
+        let nextPlanned = try #require(snapshot.plannedArrival(at: nextProgress))
+        #expect(session.scheduleOffset == offset)
+        #expect(session.scheduleDeviation(at: nextProgress, timestamp: later) ==
+                later.timeIntervalSince(nextPlanned.addingTimeInterval(offset)))
+    }
+
+    @Test func originStartPreservesOriginalTimetable() async throws {
+        let snapshot = try await Self.makeSnapshot()
+        let source = TestLocationSource()
+        let session = Self.makeReplaySession(using: source)
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+        try await deliver(Self.fix(at: 0, on: snapshot.geometry), from: source, to: session)
+        #expect(session.scheduleOffset == 0)
+        #expect(session.calibratedArrival(snapshot.plannedDeparture) == snapshot.plannedDeparture)
+    }
+
     @Test func followsStopsAndCalculatesRemainingDistances() async throws {
         let snapshot = try await Self.makeSnapshot()
         let source = TestLocationSource()
