@@ -77,6 +77,8 @@ final class RouteViewModel {
     private var manualCalculatedWaypointIDs: [UUID] = []
     // A saved alignment is immutable until the waypoint order changes.
     private var fixedGeometryRouteID: String?
+    private(set) var isLoadedReverse = false
+    private(set) var isSavingRoute = false
     private static let manualSnapDistance: CLLocationDistance = 40
     private static let minimumSnapSpacing: CLLocationDistance = 2
 
@@ -219,13 +221,12 @@ final class RouteViewModel {
             throw RouteSnapshotConversionError.invalidMergedGeometry
         }
 
-        let savedWaypointByID = Dictionary((savedRoute?.waypoints ?? []).map { ($0.id, $0) },
+        let activeSavedWaypoints = isLoadedReverse ? savedRoute?.reverseDirection?.waypoints : savedRoute?.waypoints
+        let savedWaypointByID = Dictionary((activeSavedWaypoints ?? []).map { ($0.id, $0) },
                                            uniquingKeysWith: { first, _ in first })
         // A reversed preset has valid original waypoint IDs but its original schedule no longer
         // applies. Only carry its stored ETAs forward when the current order matches the saved one.
-        let isOriginalPresetOrder = savedRoute.map { route in
-            route.waypoints.map(\.id) == waypoints.map(\.id)
-        } ?? false
+        let isOriginalPresetOrder = activeSavedWaypoints?.map(\.id) == waypoints.map(\.id)
         let departure = requestedDeparture
             ?? (isOriginalPresetOrder ? waypoints.first.flatMap { savedWaypointByID[$0.id]?.estimatedArrival } : nil)
             ?? .now
@@ -674,6 +675,7 @@ final class RouteViewModel {
 
     private func applyGeneratedWaypoints(_ generated: [MapWaypoint], expressMode: Bool) {
         fixedGeometryRouteID = nil
+        isLoadedReverse = false
         manualRoadSnappingEnabled = false
         manualPins.removeAll()
         manualCalculatedRouteID = nil
@@ -834,8 +836,10 @@ final class RouteViewModel {
     }
 
     func loadSavedRoute(_ route: SavedRoute, reversed: Bool = false) {
-        avoidHighwaysForCurrentRoute = false
-        let savedWaypoints = reversed ? Array(route.waypoints.reversed()) : route.waypoints
+        avoidHighwaysForCurrentRoute = route.avoidHighways
+        isLoadedReverse = reversed
+        let direction = reversed ? route.reverseDirection : route.forwardDirection
+        let savedWaypoints = direction?.waypoints ?? Array(route.waypoints.reversed())
         waypoints = savedWaypoints.map {
             MapWaypoint(
                 id: $0.id,
@@ -844,8 +848,8 @@ final class RouteViewModel {
                 names: $0.names
             )
         }
-        manualRoadSnappingEnabled = route.manualRoadSnapping
-        manualPins = route.manualRoadSnapping ? Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) }) : [:]
+        manualRoadSnappingEnabled = route.manualRoadSnapping || (reversed && direction == nil)
+        manualPins = manualRoadSnappingEnabled ? Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) }) : [:]
         manualCalculatedRouteID = nil
         manualCalculatedWaypointIDs.removeAll()
         routingRevision += 1
@@ -861,16 +865,18 @@ final class RouteViewModel {
         isRefreshingSavedRoute = true
         hasSetDefaultStart = true
 
-        // Only the original direction is fixed. Reverse mode must respect one-way roads.
-        if !reversed, restoreSavedGeometry(route) {
+        if let direction, restoreSavedGeometry(direction) {
             isRefreshingSavedRoute = false
-            saveMessage = "Loaded route \(route.routeNumber). Saved alignment restored; using stored travel times."
-        } else if !reversed {
-            saveMessage = "Legacy or incomplete route geometry: recalculating driving legs. Save again to preserve the new alignment."
+            saveMessage = "Loaded route \(route.routeNumber) \(reversed ? "(reverse)" : "(forward)"). Saved alignment restored."
+            if !direction.reviewStopIDs.isEmpty {
+                saveMessage = (saveMessage ?? "") + " \(direction.reviewStopIDs.count) reverse stops need review."
+            }
+        } else {
+            saveMessage = "Direction not saved or incomplete: recalculating. Save again to preserve the alignment."
         }
     }
 
-    private func restoreSavedGeometry(_ route: SavedRoute) -> Bool {
+    private func restoreSavedGeometry(_ route: SavedRouteDirection) -> Bool {
         guard waypoints.count >= 2, route.drivingLegs.count == waypoints.count - 1 else { return false }
         var restored: [LegKey: DrivingLeg] = [:]
         for (index, saved) in route.drivingLegs.enumerated() {
@@ -895,7 +901,8 @@ final class RouteViewModel {
         return true
     }
 
-    func saveRoute(routeNumber: String, name: String, color: SavedRouteColor) {
+    func saveRoute(routeNumber: String, name: String, color: SavedRouteColor) async {
+        guard !isSavingRoute, !isRefreshingRoute else { return }
         let trimmedNumber = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedNumber.isEmpty, !trimmedName.isEmpty, hasCompleteRoute else { return }
@@ -905,6 +912,14 @@ final class RouteViewModel {
             saveMessage = "Could not save route: invalid route geometry. \(error.localizedDescription)"
             return
         }
+        isSavingRoute = true
+        defer { isSavingRoute = false }
+        let revision = routeTaskID
+        let generation = cacheGeneration
+        let sourceWaypoints = waypoints
+        let sourceLegs = legs
+        let previousRoute = savedRoute
+        let wasReverse = isLoadedReverse && previousRoute != nil
         let departure = calculatedStartETA ?? Date()
         var elapsed: TimeInterval = 0
         var savedWaypoints: [SavedWaypoint] = []
@@ -947,21 +962,57 @@ final class RouteViewModel {
             return
         }
 
+        let current = SavedRouteDirection(waypoints: savedWaypoints, polyline: routeCoordinates,
+                                          drivingLegs: sourceLegs.map { SavedDrivingLeg($0) },
+                                          reviewStopIDs: wasReverse ? (previousRoute?.reverseDirection?.reviewStopIDs ?? []) : [])
+        var forward = current
+        var reverse: SavedRouteDirection?
+        var reverseFailure: String?
+        if wasReverse, let previousRoute, !previousRoute.drivingLegs.isEmpty,
+           sourceWaypoints.map(\.id) == Array(previousRoute.waypoints.map(\.id).reversed()) {
+            // Saving an existing reverse direction must not replace the canonical forward alignment.
+            forward = previousRoute.forwardDirection
+            reverse = current
+        } else {
+            saveMessage = "Calculating reverse alignment and matching stops…"
+            do {
+                reverse = try await buildReverseDirection(from: sourceWaypoints, forwardLegs: sourceLegs)
+            } catch {
+                if Task.isCancelled { return }
+                reverseFailure = error.localizedDescription
+            }
+        }
+        guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else {
+            saveMessage = "Route changed during saving. Save again."
+            return
+        }
         let route = SavedRoute(
+            id: previousRoute?.id ?? UUID(),
             routeNumber: trimmedNumber,
             name: trimmedName,
             color: color,
             savedAt: Date(),
-            waypoints: savedWaypoints,
-            polyline: routeCoordinates,
+            waypoints: forward.waypoints,
+            polyline: forward.polyline,
             manualRoadSnapping: manualRoadSnappingEnabled,
-            drivingLegs: legs.map { SavedDrivingLeg($0) }
+            drivingLegs: forward.drivingLegs,
+            reverseDirection: reverse,
+            reverseFailure: reverseFailure,
+            avoidHighways: avoidHighwaysForCurrentRoute
         )
         do {
             try SavedRouteStore.append(route)
             fixedGeometryRouteID = routeTaskID
             savedRoute = route
-            saveMessage = "Saved route \(trimmedNumber), “\(trimmedName)” on this iPhone."
+            isLoadedReverse = wasReverse && reverse != nil && forward.waypoints.first?.id != waypoints.first?.id
+            if let reverse {
+                let count = reverse.reviewStopIDs.count
+                saveMessage = count == 0
+                    ? "Saved both directions of route \(trimmedNumber)."
+                    : "Saved both directions of route \(trimmedNumber). \(count) reverse stops need review."
+            } else {
+                saveMessage = "Forward route \(trimmedNumber) saved. Reverse unavailable: \(reverseFailure ?? "Unknown error"). Save again to retry."
+            }
         } catch {
             saveMessage = "Could not save route: \(error.localizedDescription)"
         }
@@ -1161,6 +1212,109 @@ final class RouteViewModel {
         saveMessage = retained == 0
             ? "Travel times refreshed; saved alignment unchanged."
             : "Saved alignment unchanged. Using previous travel times for \(retained) of \(original.count) legs; matching live estimates unavailable."
+    }
+
+    /// Independently route the opposite direction, using the forward stops as logical
+    /// reference points, not mandatory destinations unless no reliable projection exists.
+    func buildReverseDirection(from forward: [MapWaypoint], forwardLegs: [DrivingLeg]) async throws -> SavedRouteDirection {
+        guard forward.count >= 2, forwardLegs.count == forward.count - 1 else {
+            throw ReverseRoutePlanner.PlanningError.invalidCorridor
+        }
+        let reversed = Array(forward.reversed())
+        let forwardGeometry = forwardLegs.map { leg in
+            RouteGeometry(vertices: Self.coordinates(in: leg.polyline).map { GeoCoordinate($0) },
+                          legEndVertexIndices: [])
+        }
+        func oppositeBearings(at index: Int) -> [Double] {
+            let original = forward.count - 1 - index
+            var bearings: [Double] = []
+            if original > 0 {
+                let g = forwardGeometry[original - 1]
+                if g.totalLength > 0 { bearings.append(g.bearing(atChainage: max(0, g.totalLength - 1)) + 180) }
+            }
+            if original < forwardGeometry.count {
+                let g = forwardGeometry[original]
+                if g.totalLength > 0 { bearings.append(g.bearing(atChainage: min(1, g.totalLength)) + 180) }
+            }
+            return bearings
+        }
+        let plan = try await ReverseRoutePlanner.plan(count: reversed.count) { start, end in
+            let through = try await self.fetchLeg(from: reversed[start], to: reversed[end])
+            let geometry = RouteGeometry(
+                vertices: Self.coordinates(in: through.polyline).map { GeoCoordinate($0) }, legEndVertexIndices: [])
+            guard geometry.vertices.count >= 2, geometry.vertices.allSatisfy(\.isValidForNavigation),
+                  geometry.totalLength.isFinite, geometry.totalLength > 0,
+                  through.distance.isFinite, through.distance > 0,
+                  through.travelTime.isFinite, through.travelTime >= 0 else {
+                throw ReverseRoutePlanner.PlanningError.invalidCorridor
+            }
+            let candidates = ((start + 1)..<end).map { index in
+                let bearings = oppositeBearings(at: index)
+                return geometry.candidates(near: GeoCoordinate(reversed[index].coordinate), maxDistance: 60).map { point in
+                    let headingError = bearings.map { bearing in
+                        abs((point.segmentBearing - bearing + 720).truncatingRemainder(dividingBy: 360) - 180)
+                    }.map { 180 - $0 }.min() ?? 180
+                    return ReverseRoutePlanner.Candidate(chainage: point.chainage, distance: point.distance,
+                                                         headingError: headingError)
+                }
+            }
+            return ReverseRoutePlanner.Corridor(length: geometry.totalLength, candidates: candidates,
+                                                payload: through)
+        }
+
+        var coordinates = reversed.map(\.coordinate)
+        var built: [DrivingLeg] = []
+        for section in plan.sections {
+            let through = section.payload
+            let geometry = RouteGeometry(
+                vertices: Self.coordinates(in: through.polyline).map { GeoCoordinate($0) }, legEndVertexIndices: [])
+            for index in section.start..<section.end {
+                let local = index - section.start
+                let lower = section.chainages[local]
+                let upper = section.chainages[local + 1]
+                // Only projected interior stops move. Mandatory anchors remain at the reference location.
+                if index > section.start { coordinates[index] = geometry.coordinate(atChainage: lower).clCoordinate }
+                let key = LegKey(from: reversed[index].id, to: reversed[index + 1].id)
+                if section.end - section.start == 1 {
+                    built.append(DrivingLeg(key: key, polyline: through.polyline,
+                                            distance: through.distance, travelTime: through.travelTime))
+                } else {
+                    var vertices = [geometry.coordinate(atChainage: lower)]
+                    for (vertex, chainage) in zip(geometry.vertices, geometry.cumulativeDistance)
+                        where chainage > lower && chainage < upper { vertices.append(vertex) }
+                    vertices.append(geometry.coordinate(atChainage: upper))
+                    let points = vertices.map(\.clCoordinate)
+                    let fraction = (upper - lower) / geometry.totalLength
+                    built.append(DrivingLeg(key: key, polyline: MKPolyline(coordinates: points, count: points.count),
+                                            distance: through.distance * fraction, travelTime: through.travelTime * fraction))
+                }
+            }
+        }
+        let departure = Date()
+        var elapsed = 0.0
+        let savedStops = reversed.enumerated().map { index, stop in
+            let time = index == 0 ? nil : built[index - 1].travelTime
+            elapsed += time ?? 0
+            return SavedWaypoint(id: stop.id, coordinate: coordinates[index], title: stop.title,
+                                 travelTimeFromPrevious: time, estimatedArrival: departure.addingTimeInterval(elapsed),
+                                 names: stop.names)
+        }
+        let savedLegs = built.map { SavedDrivingLeg($0) }
+        let result = SavedRouteDirection(waypoints: savedStops,
+            polyline: built.flatMap { Self.coordinates(in: $0.polyline).map { SavedCoordinate($0) } },
+            drivingLegs: savedLegs,
+            reviewStopIDs: plan.reviewIndices.sorted().map { reversed[$0].id })
+
+        // Reuse the same validation as loading a persisted forward direction.
+        let validator = RouteViewModel()
+        validator.waypoints = savedStops.map {
+            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
+                        title: $0.title, names: $0.names)
+        }
+        guard validator.restoreSavedGeometry(result) else {
+            throw ReverseRoutePlanner.PlanningError.invalidCorridor
+        }
+        return result
     }
 
     private struct ManualRouteResult {
