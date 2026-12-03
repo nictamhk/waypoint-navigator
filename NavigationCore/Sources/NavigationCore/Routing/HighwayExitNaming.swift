@@ -6,6 +6,7 @@ enum HighwayExitNaming {
     struct Label {
         let title: String
         let names: [String: String]
+        var isExitNumberOnly = false
     }
 
     private static func clean(_ value: String?) -> String? {
@@ -37,22 +38,26 @@ enum HighwayExitNaming {
             keys.append(base)
             return keys.lazy.compactMap { clean(tags[$0]) }.first
         }
-        func descriptive(_ language: String?) -> String? {
+        func destination(_ language: String?) -> String? {
             let primary = joined(["destination:street", "destination:ref", "destination"].map {
                 value($0, language: language)
             })
             if let primary { return primary }
             if let lanes = joined([value("destination:lanes", language: language)]) { return lanes }
-            return joined([value("exit_to", language: language)]) ?? value("name", language: language)
+            return joined([value("exit_to", language: language)])
         }
-        let common = descriptive(nil)
-        let english = descriptive("en")
-        let french = descriptive("fr")
+        let common = destination(nil)
+        let english = destination("en")
+        let french = destination("fr")
         if let title = common ?? english ?? french {
             return Label(title: title, names: ["default": title, "en": english ?? title, "fr": french ?? title])
         }
+        if let title = value("name", language: nil) ?? value("name", language: "en") ?? value("name", language: "fr") {
+            return Label(title: title, names: ["default": title,
+                "en": value("name", language: "en") ?? title, "fr": value("name", language: "fr") ?? title])
+        }
         guard let ref = clean(tags["junction:ref"]) ?? clean(tags["ref"]) else { return nil }
-        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"])
+        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"], isExitNumberOnly: true)
     }
 
     /// Used for synthetic/legacy StopFeatures as well as parsed OSM features.
@@ -67,6 +72,6 @@ enum HighwayExitNaming {
             ])
         }
         guard let ref = clean(ref) else { return nil }
-        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"])
+        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"], isExitNumberOnly: true)
     }
 }
