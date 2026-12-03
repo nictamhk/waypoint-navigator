@@ -147,7 +147,7 @@ public struct OSMFeatureProvider: Sendable {
 
     // MARK: - Chunking and simplification
 
-    private struct RouteChunk {
+    struct RouteChunk {
         let coordinates: [GeoCoordinate]   // simplified
         let tolerance: Double              // metres; added to every search radius
         let startChainage: Double
@@ -351,7 +351,7 @@ public struct OSMFeatureProvider: Sendable {
         }
     }
 
-    private static func parse(_ data: Data, chunk: RouteChunk, geometry: RouteGeometry, routeAware: Bool,
+    static func parse(_ data: Data, chunk: RouteChunk, geometry: RouteGeometry, routeAware: Bool,
                               trip: Bool = false)
         throws -> (features: [StopFeature], ways: [HighwayWay], roads: [NamedRoad]) {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
