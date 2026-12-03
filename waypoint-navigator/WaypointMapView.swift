@@ -362,7 +362,8 @@ struct WaypointMapView: View {
             if placeField == .end, let previousEnd { routeViewModel.removeWaypoint(previousEnd) }
             let insertBeforeEnd = placeField != .end && previousEnd != nil
             let fallback = insertBeforeEnd ? "Stop \(routeViewModel.waypoints.count)" : "Destination"
-            let id = routeViewModel.addWaypoint(at: coordinate, title: title ?? fallback)
+            let id = routeViewModel.addWaypoint(at: coordinate, title: title ?? fallback,
+                                                snapToRoad: routeCreationMode == .manual)
             if insertBeforeEnd {
                 let last = routeViewModel.waypoints.count - 1
                 routeViewModel.moveWaypoints(from: IndexSet(integer: last), to: last - 1)
