@@ -106,6 +106,47 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
     }
 
+    @Test(arguments: [false, true])
+    func localizedStopEditingPreservesGeometryAndOtherLanguages(manual: Bool) async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: fixture.polyline,
+                               manualRoadSnapping: manual, drivingLegs: fixture.drivingLegs)
+        var requests = 0
+        let planner = RouteViewModel { start, end in
+            requests += 1
+            return Self.leg(from: start, to: end)
+        }
+        planner.loadSavedRoute(route)
+        let original = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        let stop = planner.waypoints[1]
+        let revision = planner.routeTaskID
+        planner.updateWaypointNames(id: stop.id, title: "Gallery",
+                                    overrides: ["en": "National Gallery", "fr": "Musée", "de": "Galerie"])
+        planner.updateWaypointNames(id: stop.id, title: "Gallery",
+                                    overrides: ["fr": "Musée des beaux-arts"])
+        await planner.updateRoute()
+        let edited = try #require(planner.waypoints.first { $0.id == stop.id })
+        #expect(edited.names["en"] == "National Gallery")
+        #expect(edited.names["fr"] == "Musée des beaux-arts")
+        #expect(edited.names["de"] == "Galerie")
+        #expect(planner.routeTaskID == revision)
+        #expect(requests == 0)
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.geometry == original.geometry)
+        #expect(snapshot.waypoints[1].name.resolved(preferring: ["fr"]) == "Musée des beaux-arts")
+        #expect(snapshot.waypoints[1].name.resolved(preferring: ["en"]) == "National Gallery")
+        let saved = SavedWaypoint(id: edited.id, coordinate: edited.coordinate, title: edited.title,
+                                  travelTimeFromPrevious: 60, estimatedArrival: Self.epoch, names: edited.names)
+        let decoded = try JSONDecoder().decode(SavedWaypoint.self, from: JSONEncoder().encode(saved))
+        #expect(decoded.names == edited.names)
+
+        planner.updateWaypointNames(id: stop.id, title: "Gallery", overrides: ["fr": "  "])
+        #expect(planner.waypoints[1].names["fr"] == nil)
+        #expect(planner.waypoints[1].names["en"] == "National Gallery")
+        #expect(planner.waypoints[1].names["de"] == "Galerie")
+    }
+
     @Test func savedGeometryRoundTripsAndLoadsWithoutDirections() async throws {
         var requests = 0
         let planner = RouteViewModel { start, end in
