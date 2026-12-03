@@ -394,9 +394,8 @@ final class RouteViewModel {
         let start = MapWaypoint(coordinate: coordinate, title: title ?? "Selected start")
         hasSetDefaultStart = true
         waypoints.insert(start, at: 0)
-        if title == nil {
-            Task { await resolveWaypointName(id: start.id, fallback: "Selected start") }
-        }
+        Task { await resolveWaypointName(id: start.id, fallback: title ?? "Selected start",
+                                         preservingTitle: title != nil) }
     }
 
     var draftStart: MapWaypoint? { hasSetDefaultStart ? waypoints.first : nil }
@@ -418,10 +417,11 @@ final class RouteViewModel {
         return id
     }
 
-    func resolveWaypointName(id: UUID, fallback: String) async {
+    func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let initialTitle = initial.title
-        let resolved = await suggestedStopNames(at: manualPins[id] ?? initial.coordinate)
+        let resolved = await suggestedStopNames(at: manualPins[id] ?? initial.coordinate,
+                                                preservingTitle: preservingTitle ? initialTitle : nil)
         guard !Task.isCancelled, let index = waypoints.firstIndex(where: { $0.id == id }),
               waypoints[index].title == initialTitle, waypoints[index].names == initial.names else { return }
         let current = waypoints[index]
@@ -437,13 +437,26 @@ final class RouteViewModel {
     }
 
     func suggestedStopNames(at coordinate: CLLocationCoordinate2D,
-                            reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst) async -> MultilingualStopName? {
-        let label = try? await ScreenAwake.during {
+                            reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst,
+                            preservingTitle: String? = nil) async -> MultilingualStopName? {
+        // Address search can select a specific POI. Never attach names from a different
+        // nearby feature simply because the coordinates are close.
+        func accepted(_ label: MultilingualStopName?) -> MultilingualStopName? {
+            guard let label else { return nil }
+            guard let preservingTitle else { return label }
+            let normalized = preservingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard label.names.values.contains(where: {
+                $0.compare(normalized, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            }) else { return nil }
+            return MultilingualStopName(names: label.names, defaultTitle: preservingTitle)
+        }
+        let osm = try? await ScreenAwake.during {
             try await osmFeatureProvider.stopNames(near: GeoCoordinate(coordinate))
         }
-        if let label { return label }
+        if let label = accepted(osm) { return label }
         guard !Task.isCancelled else { return nil }
-        return await addressResolver.addresses(at: coordinate, order: reverseGeocodingOrder)
+        let address = await addressResolver.addresses(at: coordinate, order: reverseGeocodingOrder)
+        return accepted(address) ?? MultilingualStopName(names: [:], defaultTitle: preservingTitle)
     }
 
     /// Suggests a route name from dominant roads, neighbourhood, destination, or route number.
@@ -804,9 +817,11 @@ final class RouteViewModel {
                                     coordinate: origin, chainage: stop.chainage))
             } else if index == placed.count - 1 {
                 var label = MultilingualStopName(names: destinationNames, defaultTitle: destinationTitle)
-                // If a selected title is supplied, keep it; the UI passes the known variants.
-                if label == nil {
-                    label = await suggestedStopNames(at: destination, reverseGeocodingOrder: reverseGeocodingOrder)
+                // A selected title without localized variants can still be enriched
+                // when the naming source identifies the same name.
+                if label == nil || destinationNames.isEmpty {
+                    label = await suggestedStopNames(at: destination, reverseGeocodingOrder: reverseGeocodingOrder,
+                                                     preservingTitle: destinationTitle)
                 }
                 guard !Task.isCancelled else { return nil }
                 drafts.append(Draft(title: label?.title ?? "Destination", names: label?.names ?? [:],
