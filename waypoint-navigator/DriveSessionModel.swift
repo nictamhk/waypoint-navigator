@@ -56,6 +56,19 @@ final class DriveSessionModel {
     private(set) var acceptedCount = 0
     private(set) var rejectedCount = 0
 
+    // Session-local timetable shift; set only once on the first reliable match.
+    private(set) var scheduleOffset: TimeInterval = 0
+    private var hasCalibratedSchedule = false
+
+    func calibratedArrival(_ baseline: Date) -> Date {
+        baseline.addingTimeInterval(scheduleOffset)
+    }
+
+    func scheduleDeviation(at progress: Double, timestamp: Date) -> TimeInterval? {
+        guard hasCalibratedSchedule, let planned = snapshot?.plannedArrival(at: progress) else { return nil }
+        return timestamp.timeIntervalSince(calibratedArrival(planned))
+    }
+
     private(set) var skippedStopIDs: Set<UUID> = []
     private var announcementEngine = AnnouncementEngine()
     var announcementContent = AnnouncementContent()
@@ -240,6 +253,8 @@ final class DriveSessionModel {
         lastReliableObservation = nil
         lastReliableProgress = nil
         skippedStopIDs.removeAll()
+        scheduleOffset = 0
+        hasCalibratedSchedule = false
         announcementEngine = AnnouncementEngine()
         scheduler.stop()
         rawFix = nil
@@ -366,6 +381,15 @@ final class DriveSessionModel {
                     && stop.chainage > previous + 1 && stop.chainage < matchedProgress - 1 {
                     skippedStopIDs.insert(stop.waypointID)
                 }
+            }
+            if !hasCalibratedSchedule, let snapshot,
+               let passage = snapshot.plannedArrival(at: matchedProgress) {
+                // Preserve the original schedule for departures near the origin.
+                // Beyond 25 m, start a fresh timetable at the matched position.
+                if matchedProgress > 25 {
+                    scheduleOffset = observation.fix.timestamp.timeIntervalSince(passage)
+                }
+                hasCalibratedSchedule = true
             }
             lastReliableObservation = observation
             lastReliableProgress = min(max(matchedProgress, 0), routeLength)
