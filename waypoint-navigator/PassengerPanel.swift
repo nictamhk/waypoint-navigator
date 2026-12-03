@@ -136,7 +136,8 @@ struct PassengerPanel: View {
         let terminus = stop.index == snapshot.waypoints.count - 1
         let font: Font = next ? .largeTitle.bold() : (terminus ? .title2.bold() : .body)
         let adjustment = deviation ?? 0
-        let adjusted = stop.baselineArrival.addingTimeInterval(adjustment)
+        let baseline = session.calibratedArrival(stop.baselineArrival)
+        let adjusted = baseline.addingTimeInterval(adjustment)
         let changed = abs(adjustment) >= 30
         let tint: Color = changed ? (adjustment > 0 ? .red : .blue) : .primary
         return VStack(alignment: .leading, spacing: 4) {
@@ -154,7 +155,7 @@ struct PassengerPanel: View {
                         Text(minutes(adjusted, from: referenceTime))
                             .font(next ? .title.bold() : .headline.bold()).foregroundStyle(tint)
                         if changed {
-                            Text(minutes(stop.baselineArrival, from: referenceTime))
+                            Text(minutes(baseline, from: referenceTime))
                                 .strikethrough().foregroundStyle(.secondary).font(.caption)
                         }
                     }
@@ -168,11 +169,11 @@ struct PassengerPanel: View {
                 if terminus { Text("Terminus").font(.caption.bold()) }
                 if next || terminus {
                     if changed {
-                        Text("ETA \(stop.baselineArrival.formatted(date: .omitted, time: .shortened))")
+                        Text("ETA \(baseline.formatted(date: .omitted, time: .shortened))")
                             .strikethrough().font(.subheadline).foregroundStyle(.secondary)
                     }
                     Text(deviation == nil
-                         ? "Scheduled \(stop.baselineArrival.formatted(date: .omitted, time: .shortened))"
+                         ? "Scheduled \(baseline.formatted(date: .omitted, time: .shortened))"
                          : "ETA \(adjusted.formatted(date: .omitted, time: .shortened))")
                         .font(next ? .title2.bold() : .headline).foregroundStyle(tint)
                 }
