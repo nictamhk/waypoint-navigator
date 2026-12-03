@@ -30,6 +30,7 @@ enum ReverseRoutePlanner {
 
     /// Requests each corridor once. An unmatched/ambiguous stop becomes a mandatory
     /// anchor; both subcorridors are then independently routed, with that stop flagged.
+    @MainActor
     static func plan<Payload>(count: Int,
         corridor: (Int, Int) async throws -> Corridor<Payload>
     ) async throws -> Plan<Payload> {
