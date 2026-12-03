@@ -1,4 +1,6 @@
 import CoreLocation
+import Foundation
+import NavigationCore
 
 enum ReverseGeocodingOrder {
     case streetFirst
@@ -36,12 +38,29 @@ actor AddressResolver {
         )
     }
 
+    /// Request the same geographic point independently in Canadian English and French.
+    /// Failed or unavailable locales are left absent, not manufactured from another result.
+    func addresses(at coordinate: CLLocationCoordinate2D,
+                   order: ReverseGeocodingOrder = .streetFirst) async -> MultilingualStopName? {
+        var values: [String: String] = [:]
+        for language in ["en", "fr"] {
+            guard !Task.isCancelled else { return nil }
+            let locale = Locale(identifier: language + "_CA")
+            guard let info = await placeInfo(at: coordinate, locale: locale) else { continue }
+            values[language] = Self.name(streetAddress: info.streetAddress,
+                genericName: info.genericName, sublocality: info.sublocality,
+                locality: info.locality, subAdministrativeArea: info.subAdministrativeArea, order: order)
+        }
+        return MultilingualStopName(names: values)
+    }
+
     func neighbourhood(at coordinate: CLLocationCoordinate2D) async -> String? {
         await placeInfo(at: coordinate)?.neighbourhood
     }
 
-    func placeInfo(at coordinate: CLLocationCoordinate2D) async -> PlaceInfo? {
+    func placeInfo(at coordinate: CLLocationCoordinate2D, locale: Locale? = nil) async -> PlaceInfo? {
         let key = String(format: "%.5f,%.5f", coordinate.latitude, coordinate.longitude)
+            + "|" + (locale?.identifier ?? Locale.current.identifier)
         if let cached = cache[key] { return cached }
 
         // Reserve a time slot before waiting, so overlapping callers still end up spaced apart.
@@ -54,7 +73,7 @@ actor AddressResolver {
 
         do {
             let placemarks = try await CLGeocoder().reverseGeocodeLocation(
-                CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+                CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), preferredLocale: locale)
             guard let placemark = placemarks.first else { return nil }
             let street = [placemark.subThoroughfare, placemark.thoroughfare]
                 .compactMap(Self.cleaned)
