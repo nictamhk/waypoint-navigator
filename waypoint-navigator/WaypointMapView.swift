@@ -1267,11 +1267,23 @@ struct WaypointMapView: View {
                     }
                     Spacer(minLength: 0)
                     Button {
-                        let routeNumber = routeViewModel.savedRoute?.routeNumber
-                            ?? routeSummaryNumber
-                            ?? suggestedRouteNumber()
+                        // Initialise the form synchronously, before presenting it.
+                        // New routes always receive a fresh numeric suggestion, with no affixes.
+                        // Existing routes retain their identifier when being edited.
+                        pendingRouteOverwriteNumber = ""
+                        isConfirmingRouteOverwrite = false
+                        let existingNumber = routeViewModel.savedRoute?.routeNumber
+                        let routeNumber = existingNumber.flatMap {
+                            $0.contains(where: \.isNumber) ? $0 : nil
+                        } ?? suggestedRouteNumber()
                         ensureRouteSummaryColorForCurrentRoute()
                         configureRouteNumberFields(from: routeNumber)
+                        if existingNumber == nil {
+                            routeNumberPrefix = ""
+                            routeNumberSuffix = ""
+                            includesRoutePrefix = false
+                            includesRouteSuffix = false
+                        }
                         routeNameInput = routeViewModel.savedRoute?.name
                             ?? (routeSummaryName == "Generating route name…"
                                 ? suggestedRouteName()
@@ -1607,11 +1619,6 @@ struct WaypointMapView: View {
         }
         .presentationDetents([.medium])
         .interactiveDismissDisabled(routeViewModel.isSavingRoute)
-        .onAppear {
-            configureRouteNumberFields(
-                from: routeViewModel.savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
-            )
-        }
         .alert("Overwrite saved route?", isPresented: $isConfirmingRouteOverwrite) {
             Button("Cancel", role: .cancel) { }
             Button("Overwrite", role: .destructive) {
