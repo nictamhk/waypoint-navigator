@@ -100,6 +100,15 @@ struct SavedRouteColor: Codable, Equatable {
     static let blue = SavedRouteColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1.0)
 }
 
+/// One independently routed direction, sharing logical waypoint IDs with its counterpart.
+struct SavedRouteDirection: Codable {
+    let waypoints: [SavedWaypoint]
+    let polyline: [SavedCoordinate]
+    let drivingLegs: [SavedDrivingLeg]
+    /// Stops that required mandatory routing rather than an unambiguous corridor projection.
+    let reviewStopIDs: [UUID]
+}
+
 struct SavedRoute: Codable, Identifiable {
     let id: UUID
     var routeNumber: String
@@ -112,10 +121,19 @@ struct SavedRoute: Codable, Identifiable {
     let drivingLegs: [SavedDrivingLeg]
     /// Manual stops are projected onto directed through routes when recalculating.
     let manualRoadSnapping: Bool
+    let reverseDirection: SavedRouteDirection?
+    let reverseFailure: String?
+    let avoidHighways: Bool
+
+    var forwardDirection: SavedRouteDirection {
+        SavedRouteDirection(waypoints: waypoints, polyline: polyline, drivingLegs: drivingLegs, reviewStopIDs: [])
+    }
 
     init(id: UUID = UUID(), routeNumber: String, name: String, color: SavedRouteColor,
          savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate],
-         manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = []) {
+         manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = [],
+         reverseDirection: SavedRouteDirection? = nil, reverseFailure: String? = nil,
+         avoidHighways: Bool = false) {
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
@@ -125,10 +143,14 @@ struct SavedRoute: Codable, Identifiable {
         self.polyline = polyline
         self.manualRoadSnapping = manualRoadSnapping
         self.drivingLegs = drivingLegs
+        self.reverseDirection = reverseDirection
+        self.reverseFailure = reverseFailure
+        self.avoidHighways = avoidHighways
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping, drivingLegs
+        case reverseDirection, reverseFailure, avoidHighways
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +164,9 @@ struct SavedRoute: Codable, Identifiable {
         polyline = try values.decodeIfPresent([SavedCoordinate].self, forKey: .polyline) ?? []
         manualRoadSnapping = try values.decodeIfPresent(Bool.self, forKey: .manualRoadSnapping) ?? false
         drivingLegs = try values.decodeIfPresent([SavedDrivingLeg].self, forKey: .drivingLegs) ?? []
+        reverseDirection = try values.decodeIfPresent(SavedRouteDirection.self, forKey: .reverseDirection)
+        reverseFailure = try values.decodeIfPresent(String.self, forKey: .reverseFailure)
+        avoidHighways = try values.decodeIfPresent(Bool.self, forKey: .avoidHighways) ?? false
     }
 }
 
