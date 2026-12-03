@@ -68,9 +68,12 @@ struct SavedRoute: Codable, Identifiable {
     let savedAt: Date
     let waypoints: [SavedWaypoint]
     let polyline: [SavedCoordinate]
+    /// Manual stops are projected onto directed through routes when recalculating.
+    let manualRoadSnapping: Bool
 
     init(id: UUID = UUID(), routeNumber: String, name: String, color: SavedRouteColor,
-         savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate]) {
+         savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate],
+         manualRoadSnapping: Bool = false) {
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
@@ -78,10 +81,11 @@ struct SavedRoute: Codable, Identifiable {
         self.savedAt = savedAt
         self.waypoints = waypoints
         self.polyline = polyline
+        self.manualRoadSnapping = manualRoadSnapping
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, routeNumber, name, color, savedAt, waypoints, polyline
+        case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +97,7 @@ struct SavedRoute: Codable, Identifiable {
         savedAt = try values.decodeIfPresent(Date.self, forKey: .savedAt) ?? .now
         waypoints = try values.decode([SavedWaypoint].self, forKey: .waypoints)
         polyline = try values.decodeIfPresent([SavedCoordinate].self, forKey: .polyline) ?? []
+        manualRoadSnapping = try values.decodeIfPresent(Bool.self, forKey: .manualRoadSnapping) ?? false
     }
 }
 
