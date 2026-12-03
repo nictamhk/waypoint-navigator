@@ -362,31 +362,71 @@ public struct OSMFeatureProvider: Sendable {
         var signals = Set<VertexKey>()
         var roads: [RoadWay] = []
 
+        // Build a junction index before processing links (Overpass ordering is not guaranteed).
+        // Match shared OSM vertices rather than guessing whether the closest ramp is an exit.
+        var mainlineBearings: [VertexKey: [Double]] = [:]
+        if routeAware {
+            for item in elements {
+                guard let tags = item["tags"] as? [String: String],
+                      tags["highway"] == "motorway" ||
+                        (tags["highway"] == "trunk" && tags["expressway"] == "yes"),
+                      let shape = item["geometry"] as? [[String: Double]] else { continue }
+                let coordinates = shape.compactMap { point -> GeoCoordinate? in
+                    guard let lat = point["lat"], let lon = point["lon"] else { return nil }
+                    return GeoCoordinate(latitude: lat, longitude: lon)
+                }
+                let oneway = tags["oneway"] ?? (tags["highway"] == "motorway" ? "yes" : "no")
+                for (a, b) in zip(coordinates, coordinates.dropFirst()) where a.distance(to: b) > 0.1 {
+                    let bearing = a.bearing(to: b)
+                    let allowed = oneway == "-1" ? [bearing + 180] :
+                        (["no", "0", "false"].contains(oneway) ? [bearing, bearing + 180] : [bearing])
+                    for vertex in [a, b] {
+                        mainlineBearings[VertexKey(vertex), default: []].append(contentsOf: allowed)
+                    }
+                }
+            }
+        }
+        func directedDifference(_ a: Double, _ b: Double) -> Double {
+            let difference = abs((a - b).truncatingRemainder(dividingBy: 360))
+            return min(difference, 360 - difference)
+        }
+        func departureProjection(_ vertex: GeoCoordinate) -> RouteGeometry.Projection? {
+            guard let bearings = mainlineBearings[VertexKey(vertex)] else { return nil }
+            let matches = geometry.candidates(near: vertex, maxDistance: 25).filter { point in
+                bearings.contains { directedDifference($0, point.segmentBearing) <= 30 }
+            }.sorted { $0.distance < $1.distance }
+            guard let best = matches.first,
+                  !matches.dropFirst().contains(where: {
+                      $0.distance <= best.distance + 5 && abs($0.chainage - best.chainage) > 20
+                  }) else { return nil }
+            return best
+        }
+
         for item in elements {
             guard let id = item["id"] as? Int else { continue }
             let type = item["type"] as? String ?? "node"
             let tags = item["tags"] as? [String: String] ?? [:]
 
-            // Motorway link ways carry signposted destinations. Use the point on the link nearest the
-            // route as the exit candidate, since a link's centre can be well away from the motorway.
+            // An exit ramp departs a mainline vertex in the route's direction of travel.
+            // Entrance ramps terminate there and must never contribute their destination labels.
             if type == "way", tags["highway"] == "motorway_link",
                let shape = item["geometry"] as? [[String: Double]] {
+                guard routeAware else { continue }
                 let coordinates = shape.compactMap { point -> GeoCoordinate? in
                     guard let lat = point["lat"], let lon = point["lon"] else { return nil }
                     return GeoCoordinate(latitude: lat, longitude: lon)
                 }
-                let nearest = coordinates.compactMap { coordinate -> (GeoCoordinate, Double)? in
-                    guard let projection = geometry.project(coordinate, window: 0...geometry.totalLength) else {
-                        return nil
-                    }
-                    return (projection.snapped, projection.distance)
-                }.min { $0.1 < $1.1 }
-                if let nearest {
-                    features.append(StopFeature(
-                        id: "way/\(id)", coordinate: nearest.0, kind: .highwayExit,
-                        name: tags["name"], ref: tags["junction:ref"] ?? tags["ref"],
-                        detail: highwayDestination(in: tags), names: localizedNames(tags)))
-                }
+                guard coordinates.count >= 2 else { continue }
+                let oneway = tags["oneway"] ?? "yes" // motorway links are normally one-way
+                guard ["yes", "1", "true", "-1"].contains(oneway) else { continue }
+                let backwards = oneway == "-1"
+                let departure = backwards ? coordinates.last! : coordinates.first!
+                guard let projection = departureProjection(departure),
+                      let label = HighwayExitNaming.label(tags: tags, direction: backwards ? "backward" : "forward")
+                else { continue }
+                features.append(StopFeature(
+                    id: "way/\(id)", coordinate: projection.snapped, kind: .highwayExit,
+                    name: label.title, names: label.names))
                 continue
             }
 
@@ -417,12 +457,14 @@ public struct OSMFeatureProvider: Sendable {
             let names = localizedNames(tags)
             let featureID = "\(type)/\(id)"
             if tags["highway"] == "motorway_junction" {
-                features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .highwayExit,
-                                            name: tags["name"], ref: tags["ref"],
-                                            detail: [tags["exit_to"], tags["destination"]]
-                                                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                                .filter { !$0.isEmpty }
-                                                .joined(separator: " · "), names: names))
+                if let label = HighwayExitNaming.label(tags: tags) {
+                    // Junctions are a fallback when a valid directional exit ramp has no label.
+                    // Where mainline geometry is available, reject opposite-direction junctions.
+                    if routeAware, mainlineBearings[VertexKey(coordinate)] != nil,
+                       departureProjection(coordinate) == nil { continue }
+                    features.append(StopFeature(id: featureID, coordinate: coordinate, kind: .highwayExit,
+                                                name: label.title, names: label.names))
+                }
             } else if tags["highway"] == "traffic_signals" {
                 signals.insert(VertexKey(coordinate))
             } else if trip, let place = tags["place"], let score = placeScore(place), let name = names["default"] {
@@ -465,23 +507,6 @@ public struct OSMFeatureProvider: Sendable {
 
     private static func population(_ tags: [String: String]) -> Int {
         Int((tags["population"] ?? "").filter(\.isNumber)) ?? 0
-    }
-
-    private static func highwayDestination(in tags: [String: String]) -> String? {
-        // Keep the requested canonical order first, while retaining less common directional/lane
-        // variants and the legacy exit_to tag so existing OSM-tagged exits remain usable.
-        let keys = [
-            "destination:street", "destination:ref", "destination",
-            "destination:forward", "destination:backward",
-            "destination:lanes:forward", "destination:lanes:backward", "destination:lanes",
-            "exit_to"
-        ]
-        var seen = Set<String>()
-        let values = keys
-            .compactMap { tags[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .filter { seen.insert($0.lowercased()).inserted }
-        return values.isEmpty ? nil : values.joined(separator: " · ")
     }
 
     private static func isRoadsideStop(_ tags: [String: String]) -> Bool {
