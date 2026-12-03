@@ -421,20 +421,29 @@ final class RouteViewModel {
     func resolveWaypointName(id: UUID, fallback: String) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let initialTitle = initial.title
-        let resolvedName = await suggestedStopName(at: manualPins[id] ?? initial.coordinate)
-        guard let current = waypoints.first(where: { $0.id == id }), current.title == initialTitle else { return }
-        renameWaypoint(id: id, title: resolvedName ?? fallback)
+        let resolved = await suggestedStopNames(at: manualPins[id] ?? initial.coordinate)
+        guard !Task.isCancelled, let index = waypoints.firstIndex(where: { $0.id == id }),
+              waypoints[index].title == initialTitle, waypoints[index].names == initial.names else { return }
+        let current = waypoints[index]
+        waypoints[index] = MapWaypoint(id: id, coordinate: current.coordinate,
+                                        title: resolved?.title ?? fallback, names: resolved?.names ?? [:])
     }
 
     /// Used by manual map pins and Regular automatic endpoints.
     /// OSM features keep their priority; reverse geocoding uses street-first naming.
     func suggestedStopName(at coordinate: CLLocationCoordinate2D,
                            reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst) async -> String? {
-        let name = try? await ScreenAwake.during {
-            try await osmFeatureProvider.stopName(near: GeoCoordinate(coordinate))
+        await suggestedStopNames(at: coordinate, reverseGeocodingOrder: reverseGeocodingOrder)?.title
+    }
+
+    func suggestedStopNames(at coordinate: CLLocationCoordinate2D,
+                            reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst) async -> MultilingualStopName? {
+        let label = try? await ScreenAwake.during {
+            try await osmFeatureProvider.stopNames(near: GeoCoordinate(coordinate))
         }
-        if let name { return name }
-        return await reverseGeocodedAddress(at: coordinate, order: reverseGeocodingOrder)
+        if let label { return label }
+        guard !Task.isCancelled else { return nil }
+        return await addressResolver.addresses(at: coordinate, order: reverseGeocodingOrder)
     }
 
     /// Suggests a route name from dominant roads, neighbourhood, destination, or route number.
@@ -548,6 +557,7 @@ final class RouteViewModel {
     func generateAutomaticRoute(from origin: CLLocationCoordinate2D,
                                 to destination: CLLocationCoordinate2D,
                                 destinationTitle: String?,
+                                destinationNames: [String: String] = [:],
                                 stopInterval: CLLocationDistance,
                                 expressMode: Bool,
                                 useDefaultSpacingAfterOSMFailure: Bool = false,
@@ -603,7 +613,7 @@ final class RouteViewModel {
             if stopMode == .roadTrip {
                 return await generateRoadTripStops(route: route, geometry: geometry, origin: origin,
                                                    destination: destination, destinationTitle: destinationTitle,
-                                                   hours: tripHours, expressMode: expressMode,
+                                                   destinationNames: destinationNames, hours: tripHours, expressMode: expressMode,
                                                    useDefaultSpacingAfterOSMFailure: useDefaultSpacingAfterOSMFailure)
             }
 
@@ -649,6 +659,7 @@ final class RouteViewModel {
                 origin: origin,
                 destination: destination,
                 destinationTitle: destinationTitle,
+                destinationNames: destinationNames,
                 reverseGeocodingOrder: .streetFirst
             ) else { return nil }
 
@@ -706,7 +717,8 @@ final class RouteViewModel {
     /// OSM server fails), place, name, then replace the waypoints.
     private func generateRoadTripStops(route: MKRoute, geometry: RouteGeometry,
                                        origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D,
-                                       destinationTitle: String?, hours: Double, expressMode: Bool,
+                                       destinationTitle: String?, destinationNames: [String: String],
+                                       hours: Double, expressMode: Bool,
                                        useDefaultSpacingAfterOSMFailure: Bool) async -> CLLocationDistance? {
         if StopPlacementService.isTripCertainlyTooLong(expectedTravelTime: route.expectedTravelTime, hours: hours) {
             errorMessage = Self.tripTooLongMessage(hours: hours)
@@ -750,6 +762,7 @@ final class RouteViewModel {
                 origin: origin,
                 destination: destination,
                 destinationTitle: destinationTitle,
+                destinationNames: destinationNames,
                 reverseGeocodingOrder: .municipalityFirst
             ) else { return nil }
             applyGeneratedWaypoints(generated, expressMode: expressMode)
@@ -769,6 +782,7 @@ final class RouteViewModel {
                                origin: CLLocationCoordinate2D,
                                destination: CLLocationCoordinate2D,
                                destinationTitle: String?,
+                               destinationNames: [String: String],
                                reverseGeocodingOrder: ReverseGeocodingOrder) async -> [MapWaypoint]? {
         struct Draft {
             var title: String?
@@ -784,36 +798,30 @@ final class RouteViewModel {
             let coordinate = CLLocationCoordinate2D(latitude: stop.coordinate.latitude,
                                                     longitude: stop.coordinate.longitude)
             if index == 0 {
-                let title = await suggestedStopName(
-                    at: origin,
-                    reverseGeocodingOrder: reverseGeocodingOrder
-                ) ?? "Stop 1"
+                let label = await suggestedStopNames(at: origin, reverseGeocodingOrder: reverseGeocodingOrder)
                 guard !Task.isCancelled else { return nil }
-                drafts.append(Draft(title: title, names: [:], coordinate: origin, chainage: stop.chainage))
+                drafts.append(Draft(title: label?.title ?? "Stop 1", names: label?.names ?? [:],
+                                    coordinate: origin, chainage: stop.chainage))
             } else if index == placed.count - 1 {
-                var title = destinationTitle
-                if title == nil {
-                    title = await suggestedStopName(
-                        at: destination,
-                        reverseGeocodingOrder: reverseGeocodingOrder
-                    )
+                var label = MultilingualStopName(names: destinationNames, defaultTitle: destinationTitle)
+                // If a selected title is supplied, keep it; the UI passes the known variants.
+                if label == nil {
+                    label = await suggestedStopNames(at: destination, reverseGeocodingOrder: reverseGeocodingOrder)
                 }
                 guard !Task.isCancelled else { return nil }
-                drafts.append(Draft(title: title ?? "Destination", names: [:], coordinate: destination,
-                                    chainage: stop.chainage))
+                drafts.append(Draft(title: label?.title ?? "Destination", names: label?.names ?? [:],
+                                    coordinate: destination, chainage: stop.chainage))
             } else {
                 addressesDone += 1
                 saveMessage = "Naming stops (\(addressesDone) of \(addressCount))…"
-                var title = StopNaming.title(name: stop.name, detail: stop.detail)
-                if title == nil {
-                    title = await addressResolver.address(
-                        at: coordinate,
-                        order: reverseGeocodingOrder
-                    )
+                var label = MultilingualStopName(names: stop.names,
+                    defaultTitle: StopNaming.title(name: stop.name, detail: stop.detail))
+                if label == nil {
+                    label = await addressResolver.addresses(at: coordinate, order: reverseGeocodingOrder)
                 }
                 guard !Task.isCancelled else { return nil }
-                drafts.append(Draft(title: title,
-                                    names: stop.names, coordinate: coordinate, chainage: stop.chainage))
+                drafts.append(Draft(title: label?.title, names: label?.names ?? [:],
+                                    coordinate: coordinate, chainage: stop.chainage))
             }
         }
 
@@ -826,13 +834,8 @@ final class RouteViewModel {
             let changed = titles[index] != items[index].title
             var names = draft.names
             if changed {
-                if placed[index].isHighwayExit {
-                    // Preserve localized labels when adding a uniqueness suffix.
-                    let suffix = String(titles[index].dropFirst(items[index].title.count))
-                    names = names.mapValues { $0 + suffix }
-                } else {
-                    names = [:]
-                }
+                let suffix = String(titles[index].dropFirst(items[index].title.count))
+                names = names.mapValues { $0 + suffix }
             }
             return MapWaypoint(coordinate: draft.coordinate, title: titles[index], names: names)
         }
