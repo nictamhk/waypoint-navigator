@@ -278,6 +278,7 @@ struct WaypointMapView: View {
                         }
                             .onTapGesture {
                                 if placeField != nil {
+                                    if routeCreationMode == .automatic && placeField == .stop { return }
                                     selectPlace(at: waypoint.coordinate, title: waypoint.title)
                                 } else if routeCreationMode != .loadPreset || isEditingWaypoints {
                                     routeViewModel.removeWaypoint(waypoint)
@@ -360,6 +361,19 @@ struct WaypointMapView: View {
         }
         if placeField == .start {
             chooseStart(at: coordinate, title: title)
+            return
+        }
+        if routeCreationMode == .automatic && hasGeneratedAutomaticRoute && placeField == .stop {
+            let id = routeViewModel.insertGeneratedRouteStop(at: coordinate, title: title)
+            placeField = nil
+            clearAddressSearch()
+            if let id, let waypoint = routeViewModel.waypoints.first(where: { $0.id == id }) {
+                let fallback = waypoint.title ?? "Stop"
+                Task {
+                    await routeViewModel.resolveWaypointName(id: id, fallback: fallback,
+                                                             preservingTitle: title != nil)
+                }
+            }
             return
         }
         if routeCreationMode == .automatic {
@@ -1109,12 +1123,18 @@ struct WaypointMapView: View {
 
     private func addressSearchPanel(isAutomatic: Bool, isPreset: Bool = false) -> some View {
         VStack(spacing: 2) {
-            if !isPreset {
-                placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
-                Divider()
+            if isAutomatic && placeField == .stop {
+                Text("Add stop · Tap the map or search for an address")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                if !isPreset {
+                    placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
+                    Divider()
+                }
+                placeRow(.end, value: destination?.title ?? (destination == nil ? "Choose destination" : "Destination pin set"), icon: "mappin")
+                    .accessibilityLabel(isPreset ? "Change destination" : "Choose destination")
             }
-            placeRow(.end, value: destination?.title ?? (destination == nil ? "Choose destination" : "Destination pin set"), icon: "mappin")
-                .accessibilityLabel(isPreset ? "Change destination" : "Choose destination")
             if !isAutomatic, destination != nil, placeField == nil {
                 Button("Add stop") {
                     clearAddressSearch()
@@ -1436,6 +1456,18 @@ struct WaypointMapView: View {
 
     private var reorderRow: some View {
         HStack {
+            if routeCreationMode == .automatic && hasGeneratedAutomaticRoute {
+                Button {
+                    clearAddressSearch()
+                    isEditingWaypoints = false
+                    placeField = .stop
+                } label: {
+                    Label("Add stop", systemImage: "plus.circle")
+                }
+                .font(.subheadline.weight(.semibold))
+                .disabled(!routeViewModel.hasCompleteRoute || routeViewModel.isRefreshingRoute ||
+                          isGeneratingRoute || isPreparingDrive || routeViewModel.isSavingRoute)
+            }
             Spacer()
             Button(isEditingWaypoints ? "Done" : "Reorder") {
                 withAnimation { isEditingWaypoints.toggle() }
