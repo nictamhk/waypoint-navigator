@@ -515,7 +515,7 @@ final class RouteViewModel {
             tally.add(await addressResolver.neighbourhood(at: waypoint.coordinate))
             guard !Task.isCancelled else { return nil }
         }
-        return tally.winner
+        return tally.routeName
     }
 
     private func currentRouteGeometry() -> RouteGeometry? {
