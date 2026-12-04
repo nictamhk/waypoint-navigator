@@ -10,6 +10,8 @@ struct PassengerPanel: View {
     let deviation: TimeInterval?
     let referenceTime: Date?
     let isFrench: Bool
+    let isOffRoute: Bool
+    let hasProvisionalNextStop: Bool
 
     @State private var weather: PassengerWeather?
 
@@ -26,6 +28,15 @@ struct PassengerPanel: View {
                         HStack(alignment: .firstTextBaseline) {
                             dateLabel(clock.date)
                             Spacer(minLength: 8)
+                            if let speed = vehicleSpeed {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "speedometer")
+                                    Text(speed)
+                                }
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .accessibilityElement(children: .combine)
+                            }
                             if let weather {
                                 HStack(spacing: 4) {
                                     Image(systemName: weather.symbol)
@@ -142,7 +153,7 @@ struct PassengerPanel: View {
         let tint: Color = changed ? (adjustment > 0 ? .red : .blue) : .primary
         return VStack(alignment: .leading, spacing: 4) {
             if next {
-                Text(isFrench ? "PROCHAIN ARRÊT" : "NEXT STOP")
+                Text(nextStopLabel)
                     .font(.subheadline.bold()).foregroundStyle(.tint)
                     .padding(.leading, 28)
             }
@@ -151,7 +162,10 @@ struct PassengerPanel: View {
                 Text(snapshot.waypoints[stop.index].name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"])
                      ?? (isFrench ? "Arrêt" : "Stop")).font(font)
                 Spacer(minLength: 0)
-                if let referenceTime, deviation != nil {
+                if next && isOffRoute {
+                    Text("—")
+                        .accessibilityLabel(isFrench ? "Estimation suspendue jusqu’au retour sur le circuit" : "Estimate paused until route rejoined")
+                } else if let referenceTime, deviation != nil {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(minutes(adjusted, from: referenceTime))
                             .font(next ? .title.bold() : .headline.bold()).foregroundStyle(tint)
@@ -168,7 +182,11 @@ struct PassengerPanel: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 if terminus { Text("Terminus").font(.caption.bold()) }
-                if next || terminus {
+                if next && isOffRoute {
+                    Text("ETA —")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if next || terminus {
                     if changed {
                         Text("ETA \(baseline.formatted(date: .omitted, time: .shortened))")
                             .strikethrough().font(.subheadline).foregroundStyle(.secondary)
@@ -186,6 +204,28 @@ struct PassengerPanel: View {
 
     private func minutes(_ arrival: Date, from reference: Date) -> String {
         "\(Int(max(0, arrival.timeIntervalSince(reference) / 60).rounded())) min"
+    }
+
+    private var nextStopLabel: String {
+        if isOffRoute {
+            if hasProvisionalNextStop {
+                return isFrench ? "PROCHAIN ARRÊT SI REJOINT" : "NEXT IF REJOINING HERE"
+            }
+            return isFrench ? "DERNIER PROCHAIN ARRÊT CONFIRMÉ" : "LAST CONFIRMED NEXT STOP"
+        }
+        return isFrench ? "PROCHAIN ARRÊT" : "NEXT STOP"
+    }
+
+    private var vehicleSpeed: String? {
+        guard session.signal == .good,
+              let observation = session.latest,
+              observation.signal == .good,
+              observation.verdict == .good,
+              let speed = observation.fix.speed,
+              speed.isFinite, (0...70).contains(speed),
+              let accuracy = observation.fix.speedAccuracy,
+              accuracy.isFinite, (0...2).contains(accuracy) else { return nil }
+        return "\(Int((speed * 3.6).rounded())) km/h"
     }
 }
 

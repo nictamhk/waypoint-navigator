@@ -39,15 +39,25 @@ struct DriverView: View {
     private var reliableProgress: Double? { session.progress }
     private var offRoute: Bool { session.isDriving && session.latest?.isOffRoute == true }
     private var provisionalProgress: Double? {
-        guard offRoute, session.signal == .good else { return nil }
-        return session.latest?.provisionalChainage
+        guard offRoute else { return nil }
+        return session.provisionalProgress
     }
     private var progressForNextStop: Double? {
         provisionalProgress ?? reliableProgress ?? session.lastReliableProgress
     }
-    private var metricProgress: Double? { reliableProgress ?? session.lastReliableProgress }
+    private var metricProgress: Double? {
+        provisionalProgress ?? reliableProgress ?? session.lastReliableProgress
+    }
     private var metricObservation: RouteMatchingService.Observation? {
-        reliableProgress == nil ? session.lastReliableObservation : session.latest
+        if provisionalProgress != nil { return session.latest }
+        return reliableProgress == nil ? session.lastReliableObservation : session.latest
+    }
+    private var speedObservation: RouteMatchingService.Observation? {
+        guard session.signal == .good,
+              let latest = session.latest,
+              latest.signal == .good,
+              latest.verdict == .good else { return metricObservation }
+        return latest
     }
 
     private var reliableMatch: RouteMatch? {
@@ -73,13 +83,13 @@ struct DriverView: View {
     }
 
     private var nextTargetDistance: Double? {
-        guard !offRoute, nextTarget != nil else { return nil }
+        guard (!offRoute || provisionalProgress != nil), nextTarget != nil else { return nil }
         guard let progress = progressForNextStop, let target = nextTarget else { return nil }
         return max(target.chainage - progress, 0)
     }
 
     private var nextTargetTimeRemaining: TimeInterval? {
-        guard let progress = metricProgress, let target = nextTarget else { return nil }
+        guard !offRoute, let progress = metricProgress, let target = nextTarget else { return nil }
         return snapshot.remainingTime(to: target.baselineArrival, at: progress)
     }
 
@@ -90,8 +100,8 @@ struct DriverView: View {
     }
 
     private var speedText: String {
-        guard let observation = metricObservation,
-              observation.isReliable,
+        guard let observation = speedObservation,
+              observation.signal == .good,
               case .good = observation.verdict,
               let speed = observation.fix.speed,
               speed.isFinite, (0...70).contains(speed),
@@ -107,9 +117,11 @@ struct DriverView: View {
             header
             if showsPassengers {
                 PassengerPanel(snapshot: snapshot, session: session, progress: metricProgress,
-                               deviation: offRoute ? nil : scheduleDeviation,
+                               deviation: scheduleDeviation,
                                referenceTime: metricObservation?.fix.timestamp,
-                               isFrench: passengerFrench)
+                               isFrench: passengerFrench,
+                               isOffRoute: offRoute,
+                               hasProvisionalNextStop: provisionalProgress != nil)
             } else {
                 nextStopPanel
                 routeMap
@@ -237,7 +249,7 @@ struct DriverView: View {
                 Text("\(formattedDistance(nextTargetDistance)) | \(formattedMinutes(nextTargetTimeRemaining))")
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
-            } else if !offRoute {
+            } else {
                 Text("— | —")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -324,7 +336,7 @@ struct DriverView: View {
             HStack(spacing: 8) {
                 metricBox(title: "TO DESTINATION", value: remainingDestinationText)
                 metricBox(title: "CURRENT SPEED", value: speedText)
-                metricBox(title: "PLANNED ARRIVAL", value: plannedETA)
+                metricBox(title: "EST. DESTINATION ETA", value: plannedETA)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -342,9 +354,7 @@ struct DriverView: View {
             .background(delayBackground, in: RoundedRectangle(cornerRadius: 16))
 
             // Keep this slot in the layout even while GPS is healthy so the metrics never shift.
-            Text(reliableProgress == nil && metricProgress != nil
-                 ? "Metrics held at last confirmed status"
-                 : " ")
+            Text(metricsFootnote)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(height: 12, alignment: .leading)
@@ -466,17 +476,21 @@ struct DriverView: View {
     private var remainingDestinationText: String {
         guard let progress = metricProgress,
               snapshot.geometry.totalLength.isFinite else { return "—" }
-        return formattedDistance(max(snapshot.geometry.totalLength - progress, 0))
+        let value = formattedDistance(max(snapshot.geometry.totalLength - progress, 0))
+        return provisionalProgress == nil ? value : "~\(value)"
     }
 
     private var progressText: String {
         guard let progress = metricProgress, snapshot.geometry.totalLength > 0 else { return "—" }
-        return "\(Int((progress / snapshot.geometry.totalLength * 100).rounded()))%"
+        let value = "\(Int((progress / snapshot.geometry.totalLength * 100).rounded()))%"
+        return provisionalProgress == nil ? value : "~\(value)"
     }
 
     private var plannedETA: String {
-        return session.calibratedArrival(snapshot.stops.last?.baselineArrival ?? snapshot.plannedDeparture)
-            .formatted(date: .omitted, time: .shortened)
+        let baseline = session.calibratedArrival(snapshot.stops.last?.baselineArrival ?? snapshot.plannedDeparture)
+        let projected = scheduleDeviation.map { baseline.addingTimeInterval($0) } ?? baseline
+        let value = projected.formatted(date: .omitted, time: .shortened)
+        return provisionalProgress == nil ? value : "~\(value)"
     }
 
     /// Deviation from the session timetable at the current matched chainage.
@@ -484,8 +498,17 @@ struct DriverView: View {
     private var scheduleDeviation: TimeInterval? {
         guard let progress = metricProgress,
               let observation = metricObservation,
-              observation.isReliable else { return nil }
+              (!offRoute || provisionalProgress != nil),
+              observation.isReliable || provisionalProgress != nil else { return nil }
         return session.scheduleDeviation(at: progress, observation: observation)
+    }
+
+    private var metricsFootnote: String {
+        if provisionalProgress != nil { return "Metrics projected from nearest route point" }
+        if reliableProgress == nil && metricProgress != nil {
+            return "Metrics held at last confirmed status"
+        }
+        return " "
     }
 
     private var scheduleDeviationText: String {

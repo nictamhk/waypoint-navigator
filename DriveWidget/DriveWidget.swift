@@ -28,6 +28,8 @@ private struct Minutes: View {
             MinuteCountdown(arrival: eta, frozenAt: context.state.updated,
                             numberFont: numberFont, unitFont: unitFont)
                 .accessibilityLabel("Last confirmed estimate")
+        } else if !context.isStale, context.state.status == .offRoute {
+            Text("—").accessibilityLabel("Next-stop countdown paused until route is rejoined")
         } else {
             Text("—").accessibilityLabel("Estimate unavailable")
         }
@@ -108,7 +110,8 @@ private struct JourneyCard: View {
             }
             if !small {
                 HStack {
-                    Text("NEXT STOP").font(.caption2.bold()).foregroundStyle(.secondary)
+                    Text(state.status == .offRoute ? "NEXT IF REJOINING HERE" : "NEXT STOP")
+                        .font(.caption2.bold()).foregroundStyle(.secondary)
                     Spacer(minLength: 1)
                     if delayed, let scheduled = state.scheduled {
                         scheduledMinutes(scheduled, font: .caption2)
@@ -163,6 +166,11 @@ private struct JourneyCard: View {
                 HStack {
                     Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
                     Text(status)
+                    if !context.isStale, let speed = state.speedKPH {
+                        Text("\(Int(speed.rounded())) km/h")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                     Spacer(minLength: 1)
                     if !context.isStale {
                         if let deviation = state.deviation {
@@ -183,6 +191,11 @@ private struct JourneyCard: View {
         HStack(spacing: 3) {
             Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
             Text(status).lineLimit(1).minimumScaleFactor(0.7)
+            if !context.isStale, let speed = state.speedKPH {
+                Text("\(Int(speed.rounded())) km/h")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
             Spacer(minLength: 2)
             Text(smallDelayLabel)
                 .font(.caption2.bold())
@@ -194,14 +207,18 @@ private struct JourneyCard: View {
     }
 
     private var smallDelayLabel: String {
-        guard !context.isStale, !state.estimated, let deviation = state.deviation else {
+        guard !context.isStale,
+              (!state.estimated || state.status == .offRoute),
+              let deviation = state.deviation else {
             return "Delay unavailable"
         }
         return deviationLabel(deviation)
     }
 
     private var smallDelayColor: Color {
-        guard !context.isStale, !state.estimated, let deviation = state.deviation else { return .secondary }
+        guard !context.isStale,
+              (!state.estimated || state.status == .offRoute),
+              let deviation = state.deviation else { return .secondary }
         return deviationColor(deviation)
     }
 
@@ -257,7 +274,7 @@ struct DriveWidget: Widget {
                     VStack(alignment: .leading, spacing: 2) {
                         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 1) {
                             GridRow(alignment: .firstTextBaseline) {
-                                Text("Next Stop")
+                                Text(context.state.status == .offRoute ? "Next if rejoining" : "Next Stop")
                                     .font(.caption2.bold())
                                     .foregroundStyle(.secondary)
                                 if !context.isStale, !context.state.estimated,
@@ -285,13 +302,21 @@ struct DriveWidget: Widget {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if context.isStale || context.state.estimated {
+                        HStack(spacing: 4) {
                             Text(context.isStale ? "Stale · last known" : context.state.status.rawValue)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                        } else if let deviation = context.state.deviation {
-                            Text(deviationLabel(deviation)).bold()
-                                .foregroundStyle(deviation >= 30 ? Color.red : (deviation <= -30 ? .cyan : .green))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .lineLimit(1)
+                            if !context.isStale, let speed = context.state.speedKPH {
+                                Text("\(Int(speed.rounded())) km/h")
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 1)
+                            if !context.isStale,
+                               (!context.state.estimated || context.state.status == .offRoute),
+                               let deviation = context.state.deviation {
+                                Text(deviationLabel(deviation)).bold()
+                                    .foregroundStyle(deviation >= 30 ? Color.red : (deviation <= -30 ? .cyan : .green))
+                                    .lineLimit(1)
+                            }
                         }
                         HStack {
                             Text(context.attributes.destination)

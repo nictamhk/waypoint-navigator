@@ -35,6 +35,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var meters: Double?
         var deviation: Double?
         var progress: Double?
+        var speedKPH: Double?
         var estimated: Bool { status != .onRoute && status != .arrived }
 
         var staleDate: Date {
@@ -54,6 +55,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
             return changed(arrival?.timeIntervalSince1970, old.arrival?.timeIntervalSince1970, by: 60)
                 || changed(deviation, old.deviation, by: 60)
                 || changed(progress, old.progress, by: 0.05)
+                || changed(speedKPH, old.speedKPH, by: 5)
                 || (elapsed >= 20 && meters != old.meters)
                 || (elapsed >= 60 && (status == .onRoute || status == .offRoute))
         }

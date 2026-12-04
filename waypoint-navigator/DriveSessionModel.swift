@@ -165,12 +165,21 @@ final class DriveSessionModel {
     var activityRouteID: UUID?
 
     func scheduleDeviation(at progress: Double, observation: RouteMatchingService.Observation) -> TimeInterval? {
-        guard observation.isReliable, let passage = snapshot?.plannedArrival(at: progress) else { return nil }
-        return observation.fix.timestamp.timeIntervalSince(passage)
+        let isConfirmed = observation.isReliable
+        let isUsableDetourProjection = observation.isOffRoute
+            && signal == .good
+            && observation.signal == .good
+            && observation.verdict == .good
+            && observation.provisionalChainage != nil
+        guard (isConfirmed || isUsableDetourProjection), hasCalibratedSchedule,
+              progress.isFinite,
+              let passage = snapshot?.plannedArrival(at: progress) else { return nil }
+        return observation.fix.timestamp.timeIntervalSince(calibratedArrival(passage))
     }
 
     private func activityState(_ snapshot: RouteSnapshot) -> DriveActivityAttributes.ContentState {
         let offRoute = latest?.isOffRoute == true
+        let position = offRoute ? provisionalProgress : progress
         let stop = displayNextStop
         let status: DriveActivityAttributes.Status
         if state == .acquiringGPS { status = .acquiring }
@@ -184,15 +193,30 @@ final class DriveSessionModel {
             content.occurrence = stop.index
             content.nextName = Self.activityName(snapshot, stop.index)
         }
-        guard let progress, let latest, latest.verdict == .good,
-              let deviation = scheduleDeviation(at: progress, observation: latest) else { return content }
-        content.progress = progress / snapshot.geometry.totalLength
+        content.speedKPH = Self.activitySpeedKPH(latest)
+        guard let position, let latest, latest.verdict == .good,
+              let deviation = scheduleDeviation(at: position, observation: latest) else { return content }
+        content.progress = position / snapshot.geometry.totalLength
         content.deviation = deviation
-        content.scheduled = stop?.baselineArrival
-        content.arrival = stop?.baselineArrival.addingTimeInterval(deviation)
-        content.meters = stop.flatMap { remainingDistance(to: $0) }
-        content.destinationArrival = snapshot.stops.last?.baselineArrival.addingTimeInterval(deviation)
+        content.scheduled = stop.map { calibratedArrival($0.baselineArrival) }
+        // A projected stop has no trustworthy countdown until route matching rejoins.
+        content.arrival = offRoute ? nil : stop.map { calibratedArrival($0.baselineArrival).addingTimeInterval(deviation) }
+        content.meters = offRoute ? nil : stop.flatMap { remainingDistance(to: $0) }
+        if let destination = snapshot.stops.last?.baselineArrival {
+            content.destinationArrival = calibratedArrival(destination).addingTimeInterval(deviation)
+        }
         return content
+    }
+
+    private static func activitySpeedKPH(_ observation: RouteMatchingService.Observation?) -> Double? {
+        guard let observation,
+              observation.signal == .good,
+              observation.verdict == .good,
+              let speed = observation.fix.speed,
+              speed.isFinite, (0...70).contains(speed),
+              let accuracy = observation.fix.speedAccuracy,
+              accuracy.isFinite, (0...2).contains(accuracy) else { return nil }
+        return speed * 3.6
     }
 
     private static func activityName(_ snapshot: RouteSnapshot, _ index: Int) -> String {
@@ -251,6 +275,18 @@ final class DriveSessionModel {
         return min(max(matchedProgress, 0), snapshot.geometry.totalLength)
     }
 
+    var provisionalProgress: Double? {
+        guard latest?.isOffRoute == true,
+              signal == .good,
+              latest?.signal == .good,
+              latest?.verdict == .good,
+              let projected = latest?.provisionalChainage,
+              projected.isFinite,
+              let length = snapshot?.geometry.totalLength,
+              length.isFinite, length > 0 else { return nil }
+        return min(max(projected, 0), length)
+    }
+
     var nextStop: StopPlan? {
         guard let progress else { return nil }
         return nextStop(after: progress)
@@ -258,8 +294,7 @@ final class DriveSessionModel {
 
     var displayNextStop: StopPlan? {
         let offRoute = latest?.isOffRoute == true
-        let projected = offRoute && signal == .good ? latest?.provisionalChainage : nil
-        let position = projected ?? progress ?? lastReliableProgress
+        let position = provisionalProgress ?? progress ?? lastReliableProgress
         if offRoute && position == nil { return nil }
         return nextStop(after: position ?? 0)
     }
