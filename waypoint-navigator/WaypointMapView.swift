@@ -114,7 +114,7 @@ struct WaypointMapView: View {
 
                     routeModePicker
 
-                    if (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil) {
+                    if (routeCreationMode != .loadPreset || routeViewModel.loadedPreset != nil) {
                         if compactAutomaticSetup {
                             mapPreview(waypoints: waypoints, legs: legs)
                                 .frame(minHeight: isMapExpanded ? 320 : 260)
@@ -281,7 +281,7 @@ struct WaypointMapView: View {
                             .onTapGesture {
                                 if placeField != nil {
                                     selectPlace(at: waypoint.coordinate, title: waypoint.title)
-                                } else {
+                                } else if routeCreationMode != .loadPreset || isEditingWaypoints {
                                     routeViewModel.removeWaypoint(waypoint)
                                 }
                             }
@@ -327,7 +327,9 @@ struct WaypointMapView: View {
 
     private func handleMapTap(at screenPoint: CGPoint, using mapProxy: MapProxy) {
         guard let coordinate = mapProxy.convert(screenPoint, from: .local) else { return }
-        guard routeCreationMode != .loadPreset else { return }
+        if routeCreationMode == .loadPreset {
+            guard routeViewModel.loadedPreset != nil, placeField == .stop || placeField == .end else { return }
+        }
         selectPlace(at: coordinate, title: nil)
     }
 
@@ -344,6 +346,20 @@ struct WaypointMapView: View {
     }
 
     private func selectPlace(at coordinate: CLLocationCoordinate2D, title: String?) {
+        if routeCreationMode == .loadPreset {
+            guard placeField == .stop || placeField == .end else { return }
+            let replacingDestination = placeField == .end
+            let fallback = replacingDestination ? "Destination" : "Stop \(routeViewModel.waypoints.count - 1)"
+            guard let id = routeViewModel.editLoadedPreset(at: coordinate, title: title,
+                                                           replacingDestination: replacingDestination) else { return }
+            placeField = nil
+            clearAddressSearch()
+            Task {
+                await routeViewModel.resolveWaypointName(id: id, fallback: title ?? fallback,
+                                                         preservingTitle: title != nil)
+            }
+            return
+        }
         if placeField == .start {
             chooseStart(at: coordinate, title: title)
             return
@@ -522,7 +538,18 @@ struct WaypointMapView: View {
                     .zIndex(1)
             }
         case .loadPreset:
-            presetRoutePanel
+            VStack(spacing: 2) {
+                presetRoutePanel
+                if routeViewModel.loadedPreset != nil {
+                    addressSearchPanel(isAutomatic: false, isPreset: true)
+                    if routeViewModel.savedRoute == nil {
+                        Text("Unsaved changes · Save to keep this route, or reload the preset to discard changes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
         }
     }
 
@@ -555,7 +582,7 @@ struct WaypointMapView: View {
                 && !routeViewModel.hasCompleteRoute {
                 statusPanel(waypoints: waypoints)
             }
-            if routeCreationMode != .automatic && (routeCreationMode != .loadPreset || routeViewModel.savedRoute != nil)
+            if routeCreationMode != .automatic && (routeCreationMode != .loadPreset || routeViewModel.loadedPreset != nil)
                 || hasGeneratedAutomaticRoute {
                 waypointPanel(waypoints: waypoints)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -750,7 +777,7 @@ struct WaypointMapView: View {
     private var presetRoutePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                if routeViewModel.savedRoute != nil {
+                if routeViewModel.loadedPreset != nil {
                     Button {
                         withAnimation { isPresetChooserExpanded.toggle() }
                     } label: {
@@ -769,7 +796,7 @@ struct WaypointMapView: View {
                     .font(.subheadline.weight(.semibold))
             }
 
-            if isPresetChooserExpanded || routeViewModel.savedRoute == nil {
+            if isPresetChooserExpanded || routeViewModel.loadedPreset == nil {
                 if let presetError {
                     Text(presetError)
                         .font(.caption)
@@ -817,11 +844,14 @@ struct WaypointMapView: View {
                                 }
                             }
                         }
-                        .frame(maxHeight: routeViewModel.savedRoute == nil ? 360 : (isMapExpanded ? 88 : 150))
+                        .frame(maxHeight: routeViewModel.loadedPreset == nil ? 360 : (isMapExpanded ? 88 : 150))
 
                         Button {
                             guard let selectedPresetID,
                                   let route = savedRoutes.first(where: { $0.id == selectedPresetID }) else { return }
+                            placeField = nil
+                            clearAddressSearch()
+                            isEditingWaypoints = false
                             routeViewModel.loadSavedRoute(route)
                             isPresetChooserExpanded = false
                             focusMap(on: route)
@@ -1080,13 +1110,19 @@ struct WaypointMapView: View {
         .buttonStyle(.plain)
     }
 
-    private func addressSearchPanel(isAutomatic: Bool) -> some View {
+    private func addressSearchPanel(isAutomatic: Bool, isPreset: Bool = false) -> some View {
         VStack(spacing: 2) {
-            placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
-            Divider()
+            if !isPreset {
+                placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
+                Divider()
+            }
             placeRow(.end, value: destination?.title ?? "Choose destination", icon: "mappin")
+                .accessibilityLabel(isPreset ? "Change destination" : "Choose destination")
             if !isAutomatic, destination != nil, placeField == nil {
-                Button("Add stop") { placeField = .stop }.font(.subheadline)
+                Button("Add stop") {
+                    clearAddressSearch()
+                    placeField = .stop
+                }.font(.subheadline)
             }
             if let placeField {
                 HStack {
@@ -1172,7 +1208,7 @@ struct WaypointMapView: View {
                 Divider()
             }
         }
-        .disabled(isGeneratingRoute || isPreparingDrive)
+        .disabled(isGeneratingRoute || isPreparingDrive || routeViewModel.isSavingRoute)
         .padding(.horizontal, isAutomatic && !isMapExpanded ? 14 : 10)
         .padding(.top, isAutomatic && !isMapExpanded ? 14 : 10)
         .padding(.bottom, 2)
@@ -1198,6 +1234,8 @@ struct WaypointMapView: View {
                             .id(waypoint.id)
                             .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
                             .listRowBackground(Color.clear)
+                            .deleteDisabled(routeCreationMode == .loadPreset && (index == 0 || index == waypoints.count - 1))
+                            .moveDisabled(routeCreationMode == .loadPreset && (index == 0 || index == waypoints.count - 1))
                     }
                     .onMove { source, destination in
                         routeViewModel.moveWaypoints(from: source, to: destination)
@@ -1298,6 +1336,8 @@ struct WaypointMapView: View {
 
                     if routeCreationMode == .loadPreset, let savedRoute = routeViewModel.savedRoute {
                         Button {
+                            placeField = nil
+                            clearAddressSearch()
                             routeViewModel.loadSavedRoute(savedRoute, reversed: !routeViewModel.isLoadedReverse)
                             focusMap(onWaypoints: routeViewModel.waypoints)
                         } label: {
@@ -1309,6 +1349,8 @@ struct WaypointMapView: View {
                     Button("Clear", role: .destructive) {
                         placeField = nil
                         routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
+                        clearAddressSearch()
+                        isPresetChooserExpanded = true
                         hasGeneratedAutomaticRoute = false
                         editingWaypoint = nil
                         isEditingWaypoints = false
