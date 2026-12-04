@@ -45,6 +45,12 @@ final class RouteViewModel {
     private(set) var savedRoute: SavedRoute?
     /// The source preset survives structural edits to its unsaved working copy.
     private(set) var loadedPreset: SavedRoute?
+    /// Review flags belong to the loaded reverse direction, not the matching forward IDs.
+    /// Keep them visible through unsaved edits, but exclude stops removed from the draft.
+    var loadedReverseReviewStopIDs: Set<UUID> {
+        guard isLoadedReverse, let reverse = loadedPreset?.reverseDirection else { return [] }
+        return Set(reverse.reviewStopIDs).intersection(waypointIDs)
+    }
     private(set) var isRefreshingSavedRoute = false
     private(set) var isRefreshingRoute = false
     private(set) var routeRefreshError: String?
