@@ -1381,6 +1381,8 @@ struct WaypointMapView: View {
                 let routeName = savedRoute?.name
                     ?? (routeSummaryName == "Generating route name…" ? suggestedRouteName() : routeSummaryName ?? suggestedRouteName())
                 let routeColor = savedRoute?.color.swiftUIColor ?? routeSummaryColor
+                session.activityRouteColor = savedRouteColor(from: routeColor)
+                session.activityRouteID = savedRoute?.id
                 session.announcementContent.number = routeNumber
                 session.announcementContent.routeName = routeName
                 let snapshot = try await routeViewModel.prepareDrive(in: session)
@@ -1590,11 +1592,11 @@ struct WaypointMapView: View {
 
                 Section {
                     Text("Both directions will be calculated and saved independently. If reverse routing fails, the forward route is still saved.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     if routeViewModel.isSavingRoute {
                         ProgressView(routeViewModel.saveMessage ?? "Saving route…")
                     }
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Save Line")

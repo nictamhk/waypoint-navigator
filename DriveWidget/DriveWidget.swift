@@ -1,0 +1,320 @@
+import ActivityKit
+import SwiftUI
+import WidgetKit
+
+private typealias Journey = ActivityViewContext<DriveActivityAttributes>
+
+private struct Badge: View {
+    let attributes: DriveActivityAttributes
+    var body: some View {
+        Text(attributes.routeNumber.flatMap { $0.isEmpty ? nil : $0 } ?? "Route")
+            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .foregroundStyle(.white)
+            .background(Color(red: attributes.red, green: attributes.green, blue: attributes.blue),
+                        in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct Minutes: View {
+    let context: Journey
+    var numberFont: Font = .headline.bold()
+    var unitFont: Font = .caption2
+    var body: some View {
+        if !context.isStale, !context.state.estimated, context.state.status != .held,
+           let eta = context.state.arrival {
+            MinuteCountdown(arrival: eta, numberFont: numberFont, unitFont: unitFont)
+        } else if !context.isStale, context.state.status == .held, let eta = context.state.arrival {
+            MinuteCountdown(arrival: eta, frozenAt: context.state.updated,
+                            numberFont: numberFont, unitFont: unitFont)
+                .accessibilityLabel("Last confirmed estimate")
+        } else {
+            Text("—").accessibilityLabel("Estimate unavailable")
+        }
+    }
+}
+
+private struct MinuteCountdown: View {
+    let arrival: Date
+    var frozenAt: Date? = nil
+    var numberFont: Font = .headline.bold()
+    var unitFont: Font = .caption2
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            let reference = frozenAt ?? timeline.date
+            let minutes = max(0, Int(ceil(arrival.timeIntervalSince(reference) / 60)))
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text("\(minutes)")
+                    .font(numberFont)
+                    .monospacedDigit()
+                Text("min")
+                    .font(unitFont)
+                    .fontWeight(.medium)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(minutes) min")
+        }
+    }
+}
+
+private struct JourneyCard: View {
+    @Environment(\.activityFamily) private var family
+    let context: Journey
+    private var state: DriveActivityAttributes.ContentState { context.state }
+    private var small: Bool { family == .small }
+    private var delayed: Bool { !context.isStale && !state.estimated && (state.deviation ?? 0) >= 60 }
+    private var status: String {
+        if context.isStale { return "Stale · last known" }
+        return state.status == .held ? "No GPS" : state.status.rawValue
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            layout(details: true)
+            layout(details: false)
+            // The tightest layout keeps both scheduled and current minutes visible.
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 3) {
+                    Badge(attributes: context.attributes)
+                    Text(context.attributes.routeName).font(.caption2).lineLimit(1)
+                }
+                HStack(spacing: 3) {
+                    Text(state.nextName ?? status)
+                        .font(.headline.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 1)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if small, delayed, let scheduled = state.scheduled {
+                            scheduledMinutes(scheduled, font: .caption2)
+                        }
+                        Minutes(context: context, numberFont: .title2.bold(), unitFont: .caption2)
+                            .foregroundStyle(delayed ? Color.red : Color.primary)
+                    }
+                }
+                if small { smallStatusAndDelay }
+            }
+        }
+        .padding(small ? 3 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func layout(details: Bool) -> some View {
+        VStack(alignment: .leading, spacing: small ? 1 : 3) {
+            HStack(spacing: 4) {
+                Badge(attributes: context.attributes)
+                Text(context.attributes.routeName).font(.caption.bold()).lineLimit(1)
+            }
+            if !small {
+                HStack {
+                    Text("NEXT STOP").font(.caption2.bold()).foregroundStyle(.secondary)
+                    Spacer(minLength: 1)
+                    if delayed, let scheduled = state.scheduled {
+                        scheduledMinutes(scheduled, font: .caption2)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 76, alignment: .trailing)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(alignment: small ? .center : .bottom, spacing: 4) {
+                Text(state.nextName ?? (state.status == .arrived ? "Terminus reached" : status))
+                    .font(small ? .headline.bold() : .title2.bold())
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 1)
+                if state.status != .arrived {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if small, delayed, let scheduled = state.scheduled {
+                            scheduledMinutes(scheduled, font: .caption2)
+                        }
+                        Minutes(context: context,
+                                numberFont: small ? .title2.bold() : .title2.bold(),
+                                unitFont: .caption2)
+                            .foregroundStyle(delayed ? Color.red : Color.primary)
+                    }.frame(width: small ? 64 : 76, alignment: .trailing).multilineTextAlignment(.trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if details || !small {
+                HStack {
+                    if small {
+                        Text(context.attributes.destination).lineLimit(1)
+                    } else {
+                        (Text("Destination: ").bold() + Text(context.attributes.destination)).lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    if !context.isStale, let eta = state.destinationArrival {
+                        VStack(alignment: .trailing, spacing: 0) {
+                            if let deviation = state.deviation, abs(deviation) >= 30 {
+                                Text("ETA \(eta.addingTimeInterval(-deviation), style: .time)")
+                                    .strikethrough().font(.caption2)
+                            }
+                            Text("ETA \(eta, style: .time)")
+                                .font((state.deviation.map { abs($0) >= 30 } ?? false) ? .caption.bold() : .caption2)
+                        }.fixedSize()
+                    }
+                }.font(.caption2)
+            }
+            if !small {
+                if !context.isStale, let progress = state.progress {
+                    ProgressView(value: progress).accessibilityLabel("Journey progress")
+                }
+                HStack {
+                    Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
+                    Text(status)
+                    Spacer(minLength: 1)
+                    if !context.isStale {
+                        if let deviation = state.deviation {
+                            HStack(spacing: 4) {
+                                Circle().fill(deviationColor(deviation)).frame(width: 6, height: 6)
+                                Text(deviationLabel(deviation))
+                            }
+                        }
+                    }
+                }.font(.caption2)
+            } else {
+                smallStatusAndDelay
+            }
+        }
+    }
+
+    private var smallStatusAndDelay: some View {
+        HStack(spacing: 3) {
+            Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
+            Text(status).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 2)
+            Text(smallDelayLabel)
+                .font(.caption2.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(smallDelayColor)
+        }
+        .font(.caption2)
+    }
+
+    private var smallDelayLabel: String {
+        guard !context.isStale, !state.estimated, let deviation = state.deviation else {
+            return "Delay unavailable"
+        }
+        return deviationLabel(deviation)
+    }
+
+    private var smallDelayColor: Color {
+        guard !context.isStale, !state.estimated, let deviation = state.deviation else { return .secondary }
+        return deviationColor(deviation)
+    }
+
+    private func scheduledMinutes(_ scheduled: Date, font: Font) -> some View {
+        MinuteCountdown(
+            arrival: scheduled,
+            frozenAt: scheduled <= state.updated ? state.updated : nil,
+            numberFont: font,
+            unitFont: font
+        )
+        .strikethrough()
+    }
+
+    private var navigationStatusColor: Color {
+        switch state.status {
+        case .onRoute: .green
+        case .offRoute: .orange
+        case .gpsUnavailable, .held, .acquiring, .uncertain: .gray
+        case .arrived: .green
+        }
+    }
+
+    private func deviationColor(_ deviation: Double) -> Color {
+        if deviation > 30 { return .red }
+        if deviation < -30 { return .blue }
+        return .green
+    }
+}
+
+private func deviationLabel(_ deviation: Double) -> String {
+    let minutes = Int((deviation / 60).rounded())
+    if minutes == 0 { return "On time" }
+    return minutes > 0 ? "Delay +\(minutes) min" : "Early \(minutes) min"
+}
+
+@main
+struct DriveWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: DriveActivityAttributes.self) { context in
+            JourneyCard(context: context)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.center) {
+                    HStack(spacing: 3) {
+                        Badge(attributes: context.attributes)
+                        Text(context.attributes.routeName)
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 1) {
+                            GridRow(alignment: .firstTextBaseline) {
+                                Text("Next Stop")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.secondary)
+                                if !context.isStale, !context.state.estimated,
+                                   let delta = context.state.deviation, delta >= 60,
+                                   let planned = context.state.scheduled {
+                                    MinuteCountdown(arrival: planned,
+                                                    frozenAt: planned <= context.state.updated ? context.state.updated : nil,
+                                                    numberFont: .caption2, unitFont: .caption2)
+                                        .strikethrough()
+                                        .multilineTextAlignment(.trailing)
+                                        .frame(width: 76, alignment: .trailing)
+                                }
+                            }
+                            GridRow(alignment: .firstTextBaseline) {
+                                Text(context.state.nextName ?? context.state.status.rawValue)
+                                    .font(.headline.bold())
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Minutes(context: context, numberFont: .headline.bold(), unitFont: .caption2)
+                                    .foregroundStyle((context.state.deviation ?? 0) >= 60 ? Color.red : Color.primary)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 76, alignment: .trailing)
+                                    .gridColumnAlignment(.trailing)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if context.isStale || context.state.estimated {
+                            Text(context.isStale ? "Stale · last known" : context.state.status.rawValue)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        } else if let deviation = context.state.deviation {
+                            Text(deviationLabel(deviation)).bold()
+                                .foregroundStyle(deviation >= 30 ? Color.red : (deviation <= -30 ? .cyan : .green))
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        HStack {
+                            Text(context.attributes.destination)
+                            Spacer()
+                            if !context.isStale, let eta = context.state.destinationArrival { Text("ETA \(eta, style: .time)") }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } compactLeading: {
+                Badge(attributes: context.attributes)
+            } compactTrailing: {
+                Minutes(context: context)
+            } minimal: {
+                if context.state.estimated || context.isStale || context.state.status == .arrived {
+                    Image(systemName: context.state.status == .arrived ? "flag.checkered" : "location.slash")
+                } else {
+                    Minutes(context: context, numberFont: .caption2.bold(), unitFont: .caption2)
+                }
+            }
+        }
+        .supplementalActivityFamilies([.small])
+    }
+}

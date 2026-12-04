@@ -65,9 +65,7 @@ struct DriverView: View {
     }
 
     private var nextTarget: (name: String, chainage: Double, baselineArrival: Date)? {
-        if offRoute && progressForNextStop == nil { return nil }
-        let progress = progressForNextStop ?? 0
-        guard let stop = session.nextStop(after: progress) else { return nil }
+        guard let stop = session.displayNextStop else { return nil }
         let waypoint = snapshot.waypoints[stop.index]
         let fallback = waypoint.source == .destination ? "Destination" : "Stop"
         let name = waypoint.name.resolved(preferring: ["en"]) ?? fallback
@@ -160,8 +158,8 @@ struct DriverView: View {
         .onDisappear {
             ScreenAwake.release(screenAwakeID)
             stationaryCameraTask?.cancel()
-            session.stopDrive()
         }
+        .interactiveDismissDisabled()
     }
 
     private var header: some View {
@@ -487,7 +485,7 @@ struct DriverView: View {
         guard let progress = metricProgress,
               let observation = metricObservation,
               observation.isReliable else { return nil }
-        return session.scheduleDeviation(at: progress, timestamp: observation.fix.timestamp)
+        return session.scheduleDeviation(at: progress, observation: observation)
     }
 
     private var scheduleDeviationText: String {

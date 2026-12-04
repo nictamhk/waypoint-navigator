@@ -161,6 +161,51 @@ final class DriveSessionModel {
         return result
     }
 
+    var activityRouteColor: SavedRouteColor?
+    var activityRouteID: UUID?
+
+    func scheduleDeviation(at progress: Double, observation: RouteMatchingService.Observation) -> TimeInterval? {
+        guard observation.isReliable, let passage = snapshot?.plannedArrival(at: progress) else { return nil }
+        return observation.fix.timestamp.timeIntervalSince(passage)
+    }
+
+    private func activityState(_ snapshot: RouteSnapshot) -> DriveActivityAttributes.ContentState {
+        let offRoute = latest?.isOffRoute == true
+        let stop = displayNextStop
+        let status: DriveActivityAttributes.Status
+        if state == .acquiringGPS { status = .acquiring }
+        else if offRoute { status = .offRoute }
+        else if progress == nil { status = .uncertain }
+        else { status = stop == nil ? .arrived : .onRoute }
+        var content = DriveActivityAttributes.ContentState(status: status, updated: now(),
+                                                           totalStops: snapshot.stops.count - 1)
+        if let stop {
+            content.stopID = stop.id
+            content.occurrence = stop.index
+            content.nextName = Self.activityName(snapshot, stop.index)
+        }
+        guard let progress, let latest, latest.verdict == .good,
+              let deviation = scheduleDeviation(at: progress, observation: latest) else { return content }
+        content.progress = progress / snapshot.geometry.totalLength
+        content.deviation = deviation
+        content.scheduled = stop?.baselineArrival
+        content.arrival = stop?.baselineArrival.addingTimeInterval(deviation)
+        content.meters = stop.flatMap { remainingDistance(to: $0) }
+        content.destinationArrival = snapshot.stops.last?.baselineArrival.addingTimeInterval(deviation)
+        return content
+    }
+
+    private static func activityName(_ snapshot: RouteSnapshot, _ index: Int) -> String {
+        let name = snapshot.waypoints[index].name.resolved(preferring: ["en"]) ?? "Stop"
+        return activityLabel(name)
+    }
+
+    // Bound all free text in the ActivityKit payload, including multi-byte stop names.
+    private static func activityLabel(_ name: String) -> String {
+        String(decoding: name.utf8.prefix(150), as: UTF8.self)
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+    }
+
     private var processor: DriveLocationProcessor?
     private var driveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
@@ -209,6 +254,14 @@ final class DriveSessionModel {
     var nextStop: StopPlan? {
         guard let progress else { return nil }
         return nextStop(after: progress)
+    }
+
+    var displayNextStop: StopPlan? {
+        let offRoute = latest?.isOffRoute == true
+        let projected = offRoute && signal == .good ? latest?.provisionalChainage : nil
+        let position = projected ?? progress ?? lastReliableProgress
+        if offRoute && position == nil { return nil }
+        return nextStop(after: position ?? 0)
     }
 
     /// The driver can also ask for the next stop from its last confirmed position.
@@ -267,7 +320,7 @@ final class DriveSessionModel {
             source = sourceFactory(liveGPS, snapshot.geometry)
         } else if liveGPS {
             var configuration = CoreLocationService.Configuration()
-            configuration.requestsBackgroundUpdates = false
+            configuration.requestsBackgroundUpdates = true
             source = CoreLocationService(configuration: configuration)
         } else {
             let track = TrackBuilder.along(snapshot.geometry, speed: 12, interval: 1)
@@ -281,6 +334,13 @@ final class DriveSessionModel {
         }
 
         state = liveGPS ? .acquiringGPS : .driving
+        if liveGPS, let color = activityRouteColor {
+            let attributes = DriveActivityAttributes(sessionID: generation, routeID: activityRouteID ?? snapshot.id,
+                routeNumber: Self.activityLabel(announcementContent.number), routeName: Self.activityLabel(announcementContent.routeName),
+                destination: Self.activityName(snapshot, snapshot.waypoints.count - 1),
+                red: color.red, green: color.green, blue: color.blue)
+            LiveActivityManager.shared.start(attributes, initial: activityState(snapshot))
+        }
         acquisitionStartedAt = liveGPS ? now() : nil
         driveTask = Task { [weak self, now] in
             guard !Task.isCancelled else { return }
@@ -352,6 +412,7 @@ final class DriveSessionModel {
 
     private func finishDrive(as state: State, generation: UUID? = nil) {
         if let generation, sessionGeneration != generation { return }
+        LiveActivityManager.shared.end(sessionGeneration)
         sessionGeneration = UUID()
         announcementRequestGeneration += 1
         quebecLookupTask?.cancel()
@@ -403,6 +464,13 @@ final class DriveSessionModel {
         }
         scheduler.revalidate()
         guard let snapshot else { return }
+        if activityRouteColor != nil {
+            if signal == .good && observation.verdict == .good {
+                LiveActivityManager.shared.publish(activityState(snapshot), session: generation)
+            } else {
+                LiveActivityManager.shared.unavailable(generation, at: now())
+            }
+        }
         let stop = nextStop
         let remaining = stop.flatMap { remainingTime(to: $0) }
         let fix = observation.fix
@@ -416,6 +484,7 @@ final class DriveSessionModel {
 
     private func receive(signal: SignalState) {
         self.signal = signal
+        if signal != .good && state != .acquiringGPS { LiveActivityManager.shared.unavailable(sessionGeneration, at: now(), lost: signal == .lost) }
         if signal != .good { announcementEngine.suspend(); scheduler.clearPending() }
         if signal == .lost, state == .driving { state = .signalLost }
         else if signal != .lost, state == .signalLost { state = .driving }

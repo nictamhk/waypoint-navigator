@@ -1287,17 +1287,31 @@ final class RouteViewModel {
                   through.travelTime.isFinite, through.travelTime >= 0 else {
                 throw ReverseRoutePlanner.PlanningError.invalidCorridor
             }
-            let candidates = ((start + 1)..<end).map { index in
+            var candidatesByStop: [[ReverseRoutePlanner.Candidate]] = []
+            for index in (start + 1)..<end {
                 let bearings = oppositeBearings(at: index)
-                return geometry.candidates(near: GeoCoordinate(reversed[index].coordinate), maxDistance: 60).map { point in
-                    let headingError = bearings.map { bearing in
-                        abs((point.segmentBearing - bearing + 720).truncatingRemainder(dividingBy: 360) - 180)
-                    }.map { 180 - $0 }.min() ?? 180
-                    return ReverseRoutePlanner.Candidate(chainage: point.chainage, distance: point.distance,
-                                                         headingError: headingError)
+                let stopCoordinate = GeoCoordinate(reversed[index].coordinate)
+                let projections = geometry.candidates(near: stopCoordinate, maxDistance: 60)
+                var stopCandidates: [ReverseRoutePlanner.Candidate] = []
+                for projection in projections {
+                    var headingError = 180.0
+                    for bearing in bearings {
+                        let normalizedDifference = abs(
+                            (projection.segmentBearing - bearing + 720)
+                                .truncatingRemainder(dividingBy: 360) - 180
+                        )
+                        headingError = min(headingError, 180 - normalizedDifference)
+                    }
+                    let candidate = ReverseRoutePlanner.Candidate(
+                        chainage: projection.chainage,
+                        distance: projection.distance,
+                        headingError: headingError
+                    )
+                    stopCandidates.append(candidate)
                 }
+                candidatesByStop.append(stopCandidates)
             }
-            return ReverseRoutePlanner.Corridor(length: geometry.totalLength, candidates: candidates,
+            return ReverseRoutePlanner.Corridor(length: geometry.totalLength, candidates: candidatesByStop,
                                                 payload: through)
         }
 
@@ -1322,7 +1336,9 @@ final class RouteViewModel {
                     for (vertex, chainage) in zip(geometry.vertices, geometry.cumulativeDistance)
                         where chainage > lower && chainage < upper { vertices.append(vertex) }
                     vertices.append(geometry.coordinate(atChainage: upper))
-                    let points = vertices.map(\.clCoordinate)
+                    let points: [CLLocationCoordinate2D] = vertices.map { vertex in
+                        vertex.clCoordinate
+                    }
                     let fraction = (upper - lower) / geometry.totalLength
                     built.append(DrivingLeg(key: key, polyline: MKPolyline(coordinates: points, count: points.count),
                                             distance: through.distance * fraction, travelTime: through.travelTime * fraction))

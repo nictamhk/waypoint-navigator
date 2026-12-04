@@ -9,6 +9,8 @@ import SwiftUI
 
 @main
 struct waypoint_navigatorApp: App {
+    init() { LiveActivityManager.shared.reconcile() }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
