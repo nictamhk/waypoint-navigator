@@ -5,7 +5,7 @@ import Foundation
 // Order of rules:
 //  1. One road covers more than 80% of the named route length  -> that road ("King")
 //  2. Two roads together cover more than 80%                   -> "Longer — Shorter"
-//  3. At least 50% of the stops share one neighbourhood        -> that neighbourhood
+//  3. One neighbourhood covers at least 50%, or two cover at least 80% -> neighbourhood name(s) + LOCAL
 //  4. Fallback: the destination's assigned name; if it has none -> "Route 3"
 //  Finally, if a highway carries most of the route, " Express" is added to whatever name was chosen.
 
@@ -120,11 +120,26 @@ public struct NeighbourhoodTally: Sendable {
         return display[key]
     }
 
-    /// True when more stops cannot change the result.
+    /// Prefer the existing single-neighbourhood rule. Otherwise use two distinct
+    /// neighbourhoods only when they account for at least 80% of all stops.
+    /// A tie for second place is ambiguous and falls back to endpoint naming.
+    public var routeName: String? {
+        if let winner { return winner }
+        guard totalStops > 0, answered >= totalStops else { return nil }
+        let ranked = counts.sorted {
+            $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+        }
+        guard ranked.count >= 2,
+              Double(ranked[0].value + ranked[1].value) / Double(totalStops) >= 0.8,
+              ranked.count == 2 || ranked[1].value > ranked[2].value,
+              let first = display[ranked[0].key], let second = display[ranked[1].key] else { return nil }
+        return first + RouteNamer.roadDelimiter + second
+    }
+
+    /// A strict majority settles the single-name rule; otherwise collect all
+    /// stops so a possible two-neighbourhood name is not missed.
     public var isDecided: Bool {
-        if totalStops == 0 || answered >= totalStops { return true }
-        if topCount * 2 > totalStops { return true }                       // strict majority cannot be beaten
-        return topCount + (totalStops - answered) < required              // can no longer reach 50%
+        totalStops == 0 || answered >= totalStops || topCount * 2 > totalStops
     }
 }
 
@@ -154,6 +169,7 @@ public enum RouteNamer {
     /// A highway must carry strictly more than this share of the route for "Express".
     public static let expressShare = 0.5
     public static let expressSuffix = " Express"
+    public static let localSuffix = " LOCAL"
     /// Between two road names. An em dash, with a space on each side.
     public static let roadDelimiter = " — "
 
@@ -240,7 +256,7 @@ public enum RouteNamer {
     /// Applies the order of rules and the Express suffix.
     /// - Parameters:
     ///   - road: result of `roadName(from:)`.
-    ///   - neighbourhood: `NeighbourhoodTally.winner`; pass nil if not checked.
+    ///   - neighbourhood: `NeighbourhoodTally.routeName`; pass nil if not checked.
     ///   - originName: the origin stop's assigned name; nil or blank if it has none.
     ///   - destinationName: the destination stop's assigned name; nil or blank if it has none.
     ///   - highwayFraction: share of the route on a highway (`StopPlacementService.highwayFraction`).
@@ -252,7 +268,9 @@ public enum RouteNamer {
         if let road {
             name = road.name; rule = road.rule
         } else if let neighbourhood = clean(neighbourhood) {
-            name = neighbourhood; rule = .neighbourhood
+            name = neighbourhood
+            if !name.uppercased().hasSuffix(localSuffix) { name += localSuffix }
+            rule = .neighbourhood
         } else {
             name = "\(clean(originName) ?? "Origin") → \(clean(destinationName) ?? "Destination")"
             rule = .destination
