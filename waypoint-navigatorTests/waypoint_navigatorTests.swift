@@ -106,6 +106,38 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
     }
 
+    @Test func reverseReviewFlagsFollowLoadedDirectionAndSurvivingStops() async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        let forward = fixture.waypoints.map {
+            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
+                        title: $0.title, names: $0.names)
+        }
+        let forwardLegs = try fixture.drivingLegs.map { try #require($0.restore()) }
+        let reverse = try await planner.buildReverseDirection(from: forward, forwardLegs: forwardLegs)
+        let flaggedID = fixture.waypoints[1].id
+        let flaggedReverse = SavedRouteDirection(waypoints: reverse.waypoints, polyline: reverse.polyline,
+            drivingLegs: reverse.drivingLegs, reviewStopIDs: [flaggedID])
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+            waypoints: fixture.waypoints, polyline: fixture.polyline, drivingLegs: fixture.drivingLegs,
+            reverseDirection: flaggedReverse)
+
+        planner.loadSavedRoute(route)
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+        planner.loadSavedRoute(route, reversed: true)
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        await planner.refreshRoute()
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.renameWaypoint(id: flaggedID, title: "Renamed stop")
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.removeWaypoints(at: IndexSet(integer: 1))
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+        planner.loadSavedRoute(route, reversed: true)
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.resetDraft(defaultStart: nil)
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func localizedStopEditingPreservesGeometryAndOtherLanguages(manual: Bool) async throws {
         let fixture = Self.fixedGeometryFixture()
