@@ -368,7 +368,10 @@ enum LibraryMapLayout {
         }
         var occupied: [MKMapPoint] = []
         for index in labelOrder {
-            let candidates = labelCandidates(lines[index].points, rect: rect, spacing: unit * 185)
+            // Stagger shield positions on coincident routes, so one route does not
+            // claim every candidate position along a shared corridor.
+            let phase = (0.5 + Double(index % 4) * 0.25).truncatingRemainder(dividingBy: 1)
+            let candidates = labelCandidates(lines[index].points, rect: rect, spacing: unit * 185, phase: phase)
             var labels: [MKMapPoint] = []
             for point in candidates {
                 guard !occupied.contains(where: {
@@ -403,7 +406,7 @@ enum LibraryMapLayout {
     }
 
     private static func labelCandidates(_ points: [MKMapPoint], rect: MKMapRect,
-                                        spacing: Double) -> [MKMapPoint] {
+                                        spacing: Double, phase: Double) -> [MKMapPoint] {
         guard spacing > 0 else { return [] }
         var chainage = 0.0
         var labels: [MKMapPoint] = []
@@ -419,13 +422,13 @@ enum LibraryMapLayout {
             }
             let start = chainage + visible.lowerBound * length
             let end = chainage + visible.upperBound * length
-            var next = (ceil((start - spacing / 2) / spacing) + 0.5) * spacing
+            var next = (ceil(start / spacing - phase) + phase) * spacing
             while next <= end && labels.count < 120 {
                 labels.append(interpolate(a, b, min(1, max(0, (next - chainage) / length))))
                 next += spacing
             }
         }
-        if let fallback { labels.append(fallback.point) }
+        if labels.isEmpty, let fallback { labels.append(fallback.point) }
         return labels
     }
 }
