@@ -435,14 +435,53 @@ final class RouteViewModel {
         return id
     }
 
+    /// Relocate a manual pin without changing its identity, order or assigned names.
+    /// Invalidate both incident legs even though their waypoint IDs are unchanged.
+    @discardableResult
+    func relocateManualWaypoint(id: UUID, to coordinate: CLLocationCoordinate2D) -> Bool {
+        guard loadedPreset == nil, !isSavingRoute,
+              let index = waypoints.firstIndex(where: { $0.id == id }) else { return false }
+        let target = GeoCoordinate(coordinate)
+        guard target.isValidForNavigation,
+              !waypoints.contains(where: {
+                  $0.id != id && target.distance(to: GeoCoordinate($0.coordinate)) < Self.minimumSnapSpacing
+              }) else { return false }
+        let waypoint = waypoints[index]
+        let originalPin = manualPins[id] ?? waypoint.coordinate
+        guard target.distance(to: GeoCoordinate(originalPin)) >= 0.5 else { return false }
+
+        // Retain raw input coordinates for all existing stops if this is the
+        // first manual correction, so the snapping pass has stable inputs.
+        if !manualRoadSnappingEnabled {
+            manualPins = Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) })
+            manualRoadSnappingEnabled = true
+        }
+        manualPins[id] = coordinate
+        waypoints[index] = MapWaypoint(id: id, coordinate: coordinate,
+                                       title: waypoint.title, names: waypoint.names)
+        legCache = legCache.filter { $0.key.from != id && $0.key.to != id }
+        // The prefix algorithm identifies changes by ID. Truncate its
+        // reusable prefix at the changed coordinate as well.
+        if let changed = manualCalculatedWaypointIDs.firstIndex(of: id) {
+            manualCalculatedWaypointIDs = Array(manualCalculatedWaypointIDs.prefix(changed))
+        }
+        manualCalculatedRouteID = nil
+        invalidateEditedRoute()
+        return true
+    }
+
     func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let initialTitle = initial.title
-        let resolved = await suggestedStopNames(at: manualPins[id] ?? initial.coordinate,
+        let requestedCoordinate = manualPins[id] ?? initial.coordinate
+        let resolved = await suggestedStopNames(at: requestedCoordinate,
                                                 preservingTitle: preservingTitle ? initialTitle : nil)
         guard !Task.isCancelled, let index = waypoints.firstIndex(where: { $0.id == id }),
               waypoints[index].title == initialTitle, waypoints[index].names == initial.names else { return }
         let current = waypoints[index]
+        let currentPin = manualPins[id] ?? current.coordinate
+        guard currentPin.latitude == requestedCoordinate.latitude,
+              currentPin.longitude == requestedCoordinate.longitude else { return }
         waypoints[index] = MapWaypoint(id: id, coordinate: current.coordinate,
                                         title: resolved?.title ?? fallback, names: resolved?.names ?? [:])
     }
