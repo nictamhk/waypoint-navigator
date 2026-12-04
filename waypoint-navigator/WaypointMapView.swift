@@ -379,16 +379,14 @@ struct WaypointMapView: View {
                 }
             }
         } else {
-            let previousEnd = destination
-            if placeField == .end, let previousEnd { routeViewModel.removeWaypoint(previousEnd) }
-            let insertBeforeEnd = placeField != .end && previousEnd != nil
-            let fallback = insertBeforeEnd ? "Stop \(routeViewModel.waypoints.count)" : "Destination"
-            let id = routeViewModel.addWaypoint(at: coordinate, title: title ?? fallback,
-                                                snapToRoad: routeCreationMode == .manual)
-            if insertBeforeEnd {
-                let last = routeViewModel.waypoints.count - 1
-                routeViewModel.moveWaypoints(from: IndexSet(integer: last), to: last - 1)
-            }
+            // A plain map tap appends; only explicitly selecting Add stop inserts
+            // before the terminus. The marker role is derived from the current order.
+            let replacingDestination = placeField == .end && destination != nil
+            let fallbackIndex = max(1, routeViewModel.waypoints.count - (replacingDestination ? 1 : 0))
+            let fallback = "Stop \(fallbackIndex)"
+            let id = routeViewModel.selectManualWaypoint(at: coordinate, title: title ?? fallback,
+                                                         insertBeforeDestination: placeField == .stop,
+                                                         replaceDestination: replacingDestination)
             Task {
                 await routeViewModel.resolveWaypointName(id: id, fallback: title ?? fallback,
                                                         preservingTitle: title != nil)
