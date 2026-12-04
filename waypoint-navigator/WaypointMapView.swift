@@ -20,6 +20,12 @@ struct WaypointMapView: View {
     @State private var cameraPosition: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
     @State private var hasCentredOnUser = false
     @State private var isEditingWaypoints = false
+    private struct WaypointDrag {
+        let id: UUID
+        let translation: CGSize
+    }
+    @GestureState private var waypointDrag: WaypointDrag?
+    private let waypointMapCoordinateSpace = "waypointEditorMap"
     @State private var isShowingSaveForm = false
     @State private var isGeneratingRouteName = false
     @State private var isConfirmingRouteOverwrite = false
@@ -276,8 +282,15 @@ struct WaypointMapView: View {
                                     .overlay(Capsule().stroke(.quaternary, lineWidth: 1))
                             }
                         }
+                            .offset(waypointDrag?.id == waypoint.id ? waypointDrag?.translation ?? .zero : .zero)
+                            .highPriorityGesture(
+                                waypointDragGesture(for: waypoint, using: mapProxy),
+                                including: canDragManualWaypoints ? .all : .none
+                            )
                             .onTapGesture {
-                                if placeField != nil {
+                                if canDragManualWaypoints {
+                                    focusMap(on: waypoint)
+                                } else if placeField != nil {
                                     if routeCreationMode == .automatic && placeField == .stop { return }
                                     selectPlace(at: waypoint.coordinate, title: waypoint.title)
                                 } else if routeCreationMode != .loadPreset || isEditingWaypoints {
@@ -292,12 +305,14 @@ struct WaypointMapView: View {
                         .tint(.purple)
                 }
             }
+            .coordinateSpace(name: waypointMapCoordinateSpace)
             .mapControls {
                 MapUserLocationButton()
                 MapCompass()
             }
             .onTapGesture { screenPoint in
-                guard !isGeneratingRoute, !isPreparingDrive, placeField != nil || !(routeCreationMode == .automatic && hasGeneratedAutomaticRoute) else { return }
+                guard !isGeneratingRoute, !isPreparingDrive, !canDragManualWaypoints,
+                      placeField != nil || !(routeCreationMode == .automatic && hasGeneratedAutomaticRoute) else { return }
                 handleMapTap(at: screenPoint, using: mapProxy)
             }
             .onMapCameraChange(frequency: .onEnd) { context in
@@ -322,6 +337,29 @@ struct WaypointMapView: View {
             .accessibilityLabel(isMapExpanded ? "Shrink map" : "Expand map")
             .padding(10)
         }
+    }
+
+    private var canDragManualWaypoints: Bool {
+        routeCreationMode == .manual && isEditingWaypoints && placeField == nil &&
+            !isPreparingDrive && !routeViewModel.isSavingRoute && !routeViewModel.isRefreshingRoute
+    }
+
+    /// Preview with a screen-space offset and commit exactly once on release.
+    /// The original map annotation stays at its coordinate during the gesture.
+    private func waypointDragGesture(for waypoint: MapWaypoint, using mapProxy: MapProxy) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(waypointMapCoordinateSpace))
+            .updating($waypointDrag) { value, state, _ in
+                state = WaypointDrag(id: waypoint.id, translation: value.translation)
+            }
+            .onEnded { value in
+                guard canDragManualWaypoints,
+                      let start = mapProxy.convert(routeViewModel.displayedCoordinate(for: waypoint), to: .local),
+                      let coordinate = mapProxy.convert(
+                          CGPoint(x: start.x + value.translation.width, y: start.y + value.translation.height),
+                          from: .local
+                      ) else { return }
+                routeViewModel.relocateManualWaypoint(id: waypoint.id, to: coordinate)
+            }
     }
 
     private func handleMapTap(at screenPoint: CGPoint, using mapProxy: MapProxy) {
@@ -1243,6 +1281,13 @@ struct WaypointMapView: View {
 
                 reorderRow
                     .padding(.horizontal, 12)
+                if canDragManualWaypoints {
+                    Text("Drag a marker on the map to adjust its position.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                }
 
                 List {
                     ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, waypoint in
@@ -1469,13 +1514,14 @@ struct WaypointMapView: View {
                           isGeneratingRoute || isPreparingDrive || routeViewModel.isSavingRoute)
             }
             Spacer()
-            Button(isEditingWaypoints ? "Done" : "Reorder") {
+            Button(isEditingWaypoints ? "Done" : (routeCreationMode == .manual ? "Edit stops" : "Reorder")) {
                 withAnimation { isEditingWaypoints.toggle() }
             }
             .font(.subheadline.weight(.semibold))
-            .disabled(routeViewModel.waypoints.count < 2)
+            .disabled(routeViewModel.waypoints.count < (routeCreationMode == .manual ? 1 : 2))
         }
         .contentShape(Rectangle())
+        .accessibilityHint(routeCreationMode == .manual ? "In edit mode, drag a stop marker on the map to reposition it." : "")
     }
 
     private var routeSummaryRow: some View {
