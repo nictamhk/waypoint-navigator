@@ -212,6 +212,224 @@ struct RouteLibraryView: View {
 
 }
 
+/// Display-only schematic layout. Saved coordinates are never modified.
+enum LibraryMapLayout {
+    struct Line: Identifiable {
+        let route: SavedRoute
+        let points: [MKMapPoint]
+        var labels: [MKMapPoint] = []
+        var id: UUID { route.id }
+    }
+
+    private struct Sample {
+        let point: MKMapPoint
+        let dx: Double
+        let dy: Double
+    }
+
+    private struct Cell: Hashable {
+        let x: Int
+        let y: Int
+    }
+
+    private struct Reference {
+        let route: Int
+        let sample: Sample
+    }
+
+    static func bounds(of routes: [SavedRoute]) -> MKMapRect? {
+        let points = routes.flatMap { validPoints($0) }
+        guard let first = points.first else { return nil }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        let minSpan = 650 * MKMapPointsPerMeterAtLatitude(first.coordinate.latitude)
+        let width = max((maxX - minX) * 1.25, minSpan)
+        let height = max((maxY - minY) * 1.25, minSpan)
+        return MKMapRect(x: (minX + maxX - width) / 2, y: (minY + maxY - height) / 2,
+                         width: width, height: height)
+    }
+
+    private static func validPoints(_ route: SavedRoute) -> [MKMapPoint] {
+        route.polyline.compactMap {
+            let coordinate = CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+            guard CLLocationCoordinate2DIsValid(coordinate),
+                  abs(coordinate.latitude) < 85 else { return nil }
+            return MKMapPoint(coordinate)
+        }
+    }
+
+    private static func distance(_ a: MKMapPoint, _ b: MKMapPoint) -> Double {
+        hypot(a.x - b.x, a.y - b.y)
+    }
+
+    private static func interpolate(_ a: MKMapPoint, _ b: MKMapPoint, _ fraction: Double) -> MKMapPoint {
+        MKMapPoint(x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction)
+    }
+
+    /// Retain all original vertices and add samples to long straight segments.
+    /// Limit extra samples for very long routes; fine-grained matching is best effort.
+    private static func samples(_ points: [MKMapPoint], step: Double) -> [Sample] {
+        guard points.count >= 2 else { return [] }
+        let length = zip(points, points.dropFirst()).reduce(0.0) { $0 + distance($1.0, $1.1) }
+        let spacing = max(step, length / 3_000)
+        var dense = [points[0]]
+        for (a, b) in zip(points, points.dropFirst()) {
+            let segmentLength = distance(a, b)
+            guard segmentLength > 0 else { continue }
+            let count = max(1, Int(ceil(segmentLength / spacing)))
+            for i in 1...count { dense.append(interpolate(a, b, Double(i) / Double(count))) }
+        }
+        guard dense.count >= 2 else { return [] }
+        return dense.indices.map { index in
+            let previous = dense[max(0, index - 1)]
+            let next = dense[min(dense.count - 1, index + 1)]
+            let dx = next.x - previous.x, dy = next.y - previous.y
+            let length = hypot(dx, dy)
+            return Sample(point: dense[index], dx: length > 0 ? dx / length : 0,
+                          dy: length > 0 ? dy / length : 0)
+        }
+    }
+
+    static func make(routes: [SavedRoute], visibleRect: MKMapRect?, width: Double,
+                     selectedID: UUID?) -> [Line] {
+        let valid = routes.compactMap { route -> Line? in
+            let points = validPoints(route)
+            return points.count >= 2 ? Line(route: route, points: points) : nil
+        }
+        guard !valid.isEmpty, let rect = visibleRect ?? bounds(of: routes),
+              rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0 else { return valid }
+        let latitude = MKMapPoint(x: rect.midX, y: rect.midY).coordinate.latitude
+        let metre = MKMapPointsPerMeterAtLatitude(latitude)
+        let unit = rect.width / max(width, 320)
+        guard metre.isFinite, metre > 0, unit.isFinite, unit > 0 else { return valid }
+        let tolerance = 25 * metre
+        let gap = min(7 * unit, 120 * metre)
+        let cellSize = tolerance
+        func cell(_ point: MKMapPoint) -> Cell {
+            Cell(x: Int(floor(point.x / cellSize)), y: Int(floor(point.y / cellSize)))
+        }
+
+        let all = valid.map { samples($0.points, step: 18 * metre) }
+        var grid: [Cell: [Reference]] = [:]
+        for (index, items) in all.enumerated() {
+            for sample in items {
+                grid[cell(sample.point), default: []].append(Reference(route: index, sample: sample))
+            }
+        }
+
+        var lines = valid
+        for (index, items) in all.enumerated() where !items.isEmpty {
+            var offsets: [(Double, Double)] = []
+            for sample in items {
+                let key = cell(sample.point)
+                var matches: [Int: Reference] = [index: Reference(route: index, sample: sample)]
+                for dx in -1...1 {
+                    for dy in -1...1 {
+                        for other in grid[Cell(x: key.x + dx, y: key.y + dy)] ?? [] where other.route != index {
+                            let d = distance(sample.point, other.sample.point)
+                            let alignment = abs(sample.dx * other.sample.dx + sample.dy * other.sample.dy)
+                            guard d <= tolerance, alignment >= 0.866 else { continue }
+                            if let old = matches[other.route], distance(sample.point, old.sample.point) <= d { continue }
+                            matches[other.route] = other
+                        }
+                    }
+                }
+                let order = matches.keys.sorted()
+                guard order.count > 1, let rank = order.firstIndex(of: index),
+                      let reference = matches[order[0]] else {
+                    offsets.append((0, 0))
+                    continue
+                }
+                // The earliest route defines the common normal, even when another
+                // route traverses the shared road in the opposite direction.
+                let dot = sample.dx * reference.sample.dx + sample.dy * reference.sample.dy
+                let sign = dot < 0 ? -1.0 : 1.0
+                let shift = (Double(rank) - Double(order.count - 1) / 2) * gap
+                offsets.append((-sample.dy * sign * shift, sample.dx * sign * shift))
+            }
+            let adjusted = items.indices.map { i -> MKMapPoint in
+                // Feather short join/leave transitions instead of drawing sudden jumps.
+                let range = max(0, i - 1)...min(items.count - 1, i + 1)
+                let x = range.reduce(0.0) { $0 + offsets[$1].0 } / Double(range.count)
+                let y = range.reduce(0.0) { $0 + offsets[$1].1 } / Double(range.count)
+                return MKMapPoint(x: items[i].point.x + x, y: items[i].point.y + y)
+            }
+            lines[index] = Line(route: valid[index].route, points: adjusted)
+        }
+
+        // Label placement uses the offset lines, current zoom and visible area.
+        // Reserve space for selected-route shields first.
+        let labelOrder = lines.indices.sorted {
+            let a = lines[$0].id == selectedID, b = lines[$1].id == selectedID
+            return a != b ? a : $0 < $1
+        }
+        var occupied: [MKMapPoint] = []
+        for index in labelOrder {
+            let candidates = labelCandidates(lines[index].points, rect: rect, spacing: unit * 185)
+            var labels: [MKMapPoint] = []
+            for point in candidates {
+                guard !occupied.contains(where: {
+                    abs($0.x - point.x) < 55 * unit && abs($0.y - point.y) < 30 * unit
+                }) else { continue }
+                labels.append(point)
+                occupied.append(point)
+                if labels.count >= 40 { break }
+            }
+            lines[index].labels = labels
+        }
+        return lines
+    }
+
+    /// Clip a segment to the current viewport without changing its original line.
+    private static func visibleInterval(_ a: MKMapPoint, _ b: MKMapPoint,
+                                        rect: MKMapRect) -> ClosedRange<Double>? {
+        var lower = 0.0, upper = 1.0
+        let dx = b.x - a.x, dy = b.y - a.y
+        for (p, q) in [(-dx, a.x - rect.minX), (dx, rect.maxX - a.x),
+                       (-dy, a.y - rect.minY), (dy, rect.maxY - a.y)] {
+            if p == 0 {
+                if q < 0 { return nil }
+            } else if p < 0 {
+                lower = max(lower, q / p)
+            } else {
+                upper = min(upper, q / p)
+            }
+            if lower > upper { return nil }
+        }
+        return lower...upper
+    }
+
+    private static func labelCandidates(_ points: [MKMapPoint], rect: MKMapRect,
+                                        spacing: Double) -> [MKMapPoint] {
+        guard spacing > 0 else { return [] }
+        var chainage = 0.0
+        var labels: [MKMapPoint] = []
+        var fallback: (point: MKMapPoint, length: Double)?
+        for (a, b) in zip(points, points.dropFirst()) {
+            let length = distance(a, b)
+            guard length > 0 else { continue }
+            defer { chainage += length }
+            guard let visible = visibleInterval(a, b, rect: rect) else { continue }
+            let visibleLength = length * (visible.upperBound - visible.lowerBound)
+            if fallback == nil || visibleLength > fallback!.length {
+                fallback = (interpolate(a, b, (visible.lowerBound + visible.upperBound) / 2), visibleLength)
+            }
+            let start = chainage + visible.lowerBound * length
+            let end = chainage + visible.upperBound * length
+            var next = (ceil((start - spacing / 2) / spacing) + 0.5) * spacing
+            while next <= end && labels.count < 120 {
+                labels.append(interpolate(a, b, min(1, max(0, (next - chainage) / length))))
+                next += spacing
+            }
+        }
+        if let fallback { labels.append(fallback.point) }
+        return labels
+    }
+}
+
 private enum LibraryDisplay { case list, map }
 
 struct SavedRouteCard: View {
