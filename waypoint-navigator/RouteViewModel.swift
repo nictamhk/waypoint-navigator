@@ -419,6 +419,22 @@ final class RouteViewModel {
         return id
     }
 
+    /// Ordinary manual selections append in tap order. Only an explicit Add stop
+    /// action inserts before the current terminus, and only Change destination replaces it.
+    @discardableResult
+    func selectManualWaypoint(at coordinate: CLLocationCoordinate2D, title: String?,
+                              insertBeforeDestination: Bool = false,
+                              replaceDestination: Bool = false) -> UUID {
+        let previousEnd = waypoints.last.flatMap { $0.id == draftStart?.id ? nil : $0 }
+        if replaceDestination, let previousEnd { removeWaypoint(previousEnd) }
+        let id = addWaypoint(at: coordinate, title: title, snapToRoad: true)
+        if insertBeforeDestination, !replaceDestination, previousEnd != nil {
+            let last = waypoints.count - 1
+            moveWaypoints(from: IndexSet(integer: last), to: last - 1)
+        }
+        return id
+    }
+
     func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let initialTitle = initial.title
