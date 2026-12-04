@@ -167,6 +167,22 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.baselineOffset) == [0, 60, 120])
     }
 
+    @Test func manualMapSelectionsAppendInTapOrderUnlessExplicitlyEditing() {
+        let planner = RouteViewModel()
+        let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
+        let first = planner.selectManualWaypoint(at: Self.point(100).clCoordinate, title: "First")
+        #expect(planner.waypointIDs == [origin, first])
+        let second = planner.selectManualWaypoint(at: Self.point(200).clCoordinate, title: "Second")
+        let third = planner.selectManualWaypoint(at: Self.point(300).clCoordinate, title: "Third")
+        #expect(planner.waypointIDs == [origin, first, second, third])
+        let extra = planner.selectManualWaypoint(at: Self.point(250).clCoordinate, title: "Extra",
+                                                 insertBeforeDestination: true)
+        #expect(planner.waypointIDs == [origin, first, second, extra, third])
+        let replacement = planner.selectManualWaypoint(at: Self.point(400).clCoordinate, title: "Replacement",
+                                                       replaceDestination: true)
+        #expect(planner.waypointIDs == [origin, first, second, extra, replacement])
+    }
+
     @Test(arguments: [false, true])
     func loadedPresetRemainsEditableAfterStructuralChanges(manual: Bool) async throws {
         let fixture = Self.fixedGeometryFixture()
