@@ -167,6 +167,45 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.baselineOffset) == [0, 60, 120])
     }
 
+    @Test(arguments: [false, true])
+    func loadedPresetRemainsEditableAfterStructuralChanges(manual: Bool) async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: fixture.polyline,
+                               manualRoadSnapping: manual, drivingLegs: fixture.drivingLegs)
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        planner.loadSavedRoute(route)
+        let original = planner.waypointIDs
+        #expect(planner.hasCompleteRoute)
+
+        planner.removeWaypoints(at: IndexSet([0, 2]))
+        #expect(planner.waypointIDs == original)
+        planner.removeWaypoint(planner.waypoints[1])
+        #expect(planner.loadedPreset?.id == route.id)
+        #expect(planner.savedRoute == nil)
+        #expect(planner.waypointIDs == [original[0], original[2]])
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+
+        let newStop = try #require(planner.editLoadedPreset(at: CLLocationCoordinate2D(latitude: Self.point(80).latitude, longitude: Self.point(80).longitude),
+                                                            title: "Extra stop", replacingDestination: false))
+        #expect(planner.waypointIDs == [original[0], newStop, original[2]])
+        let end = try #require(planner.editLoadedPreset(at: CLLocationCoordinate2D(latitude: Self.point(300).latitude, longitude: Self.point(300).longitude),
+                                                        title: "New terminus", replacingDestination: true))
+        #expect(planner.waypointIDs == [original[0], newStop, end])
+        #expect(planner.loadedPreset?.waypoints.map(\.id) == original)
+        #expect(!planner.hasCompleteRoute)
+        await planner.updateRoute()
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == [original[0], newStop, end])
+
+        planner.loadSavedRoute(route)
+        #expect(planner.waypointIDs == original)
+        #expect(planner.savedRoute?.id == route.id)
+        planner.resetDraft(defaultStart: nil)
+        #expect(planner.loadedPreset == nil)
+    }
+
     @Test func fixedGeometryRefreshRejectsAlternativeRoadAndAcceptsMatchingTimes() async throws {
         let route = Self.fixedGeometryFixture()
         var requests = 0
