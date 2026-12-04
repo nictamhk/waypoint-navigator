@@ -106,6 +106,33 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
     }
 
+    @Test func libraryMapSeparatesOppositeDirectionSharedRoadsAndRepeatsShields() throws {
+        let fixture = Self.fixedGeometryFixture()
+        let coordinates = [Self.point(0), Self.point(2_000)].map { SavedCoordinate($0.clCoordinate) }
+        let first = SavedRoute(routeNumber: "1", name: "First", color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: coordinates)
+        let second = SavedRoute(routeNumber: "2", name: "Second", color: fixture.color,
+                                waypoints: fixture.waypoints, polyline: Array(coordinates.reversed()))
+        let rect = try #require(LibraryMapLayout.bounds(of: [first, second]))
+        let layout = LibraryMapLayout.make(routes: [first, second], visibleRect: rect,
+                                            width: 1_000, selectedID: second.id)
+        #expect(layout.count == 2)
+        let a = layout[0].points
+        let b = layout[1].points
+        #expect(a.count > 2 && b.count > 2)
+        let aMiddle = a[a.count / 2]
+        let bMiddle = b[b.count / 2]
+        #expect(abs(aMiddle.x - bMiddle.x) > 0)
+        #expect(layout[0].labels.count > 1)
+        #expect(layout[1].labels.count > 1)
+        #expect(first.polyline.map(\.latitude) == coordinates.map(\.latitude))
+
+        let unshared = LibraryMapLayout.make(routes: [first], visibleRect: rect,
+                                              width: 1_000, selectedID: nil)
+        let originalX = MKMapPoint(CLLocationCoordinate2D(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude)).x
+        #expect(unshared[0].points.allSatisfy { abs($0.x - originalX) < 0.001 })
+    }
+
     @Test func reverseReviewFlagsFollowLoadedDirectionAndSurvivingStops() async throws {
         let fixture = Self.fixedGeometryFixture()
         let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
