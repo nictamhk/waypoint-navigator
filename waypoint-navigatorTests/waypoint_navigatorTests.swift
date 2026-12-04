@@ -195,6 +195,37 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.waypointID) == planner.waypointIDs)
     }
 
+    @Test func movingManualStopKeepsIdentityAndRebuildsIncidentLegs() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
+        let stop = planner.selectManualWaypoint(at: Self.point(100).clCoordinate, title: "Gallery")
+        let end = planner.selectManualWaypoint(at: Self.point(200).clCoordinate, title: "Terminus")
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        planner.updateWaypointNames(id: stop, title: "Gallery", overrides: ["fr": "Musée"])
+        let previousID = planner.routeTaskID
+        let target = Self.point(100).offset(eastMeters: 100, northMeters: 0)
+        #expect(planner.relocateManualWaypoint(id: stop, to: target.clCoordinate))
+        #expect(planner.routeTaskID != previousID)
+        #expect(!planner.hasCompleteRoute)
+        #expect(planner.waypointIDs == [origin, stop, end])
+        #expect(planner.waypoints[1].title == "Gallery")
+        #expect(planner.waypoints[1].names["fr"] == "Musée")
+        #expect(!planner.relocateManualWaypoint(id: stop, to: Self.point(0).clCoordinate))
+        requests.removeAll()
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        #expect(requests.contains(LegKey(from: origin, to: stop)))
+        #expect(requests.contains(LegKey(from: stop, to: end)))
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == [origin, stop, end])
+        #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: target) < 1)
+    }
+
     @Test func manualMapSelectionsAppendInTapOrderUnlessExplicitlyEditing() {
         let planner = RouteViewModel()
         let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
