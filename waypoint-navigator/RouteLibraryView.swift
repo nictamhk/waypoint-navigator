@@ -3,6 +3,7 @@ import MapKit
 
 struct RouteLibraryView: View {
     @Environment(\.dismiss) private var dismiss
+    let locationManager: LocationManager
     let onLoad: (SavedRoute, Bool) -> Void
 
     @State private var routes: [SavedRoute] = []
@@ -13,6 +14,10 @@ struct RouteLibraryView: View {
     @State private var libraryDisplay: LibraryDisplay = .map
     @State private var mapCamera: MapCameraPosition = .automatic
     @State private var selectedMapRouteID: UUID?
+    @State private var didCentreOnLocation = false
+    @State private var visibleMapRect: MKMapRect?
+    @State private var mapWidth: CGFloat = 0
+    @State private var mapLayout: [LibraryMapLayout.Line] = []
 
     var body: some View {
         NavigationStack {
@@ -54,7 +59,15 @@ struct RouteLibraryView: View {
             } message: { route in
                 Text("Delete route \(route.routeNumber), \(route.name)? This cannot be undone.")
             }
-            .task { reloadRoutes() }
+            .task {
+                reloadRoutes()
+                frameInitialMap()
+            }
+            .onChange(of: locationManager.hasFix) { _, hasFix in
+                if hasFix && !didCentreOnLocation && selectedMapRouteID == nil && !mapCamera.positionedByUser {
+                    frameInitialMap()
+                }
+            }
         }
     }
 
@@ -68,16 +81,18 @@ struct RouteLibraryView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(routes) { route in
-                    SavedRouteCard(route: route) {
+                    SavedRouteCard(route: route, isSelected: selectedMapRouteID == route.id,
+                                   onSelect: { selectRoute(route) },
+                                   onLoad: {
                         onLoad(route, false)
                         dismiss()
-                    } onReverse: {
+                    }, onReverse: {
                         onLoad(route, true)
                         dismiss()
-                    } onDelete: {
+                    }, onDelete: {
                         routePendingDeletion = route
                         isConfirmingDelete = true
-                    }
+                    })
                 }
             }
             .padding()
@@ -85,73 +100,97 @@ struct RouteLibraryView: View {
     }
 
     private var routeMap: some View {
-        Map(position: $mapCamera) {
-            ForEach(routes.filter { $0.polyline.count >= 2 }) { route in
-                let coordinates = route.polyline.map {
-                    CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+        GeometryReader { geometry in
+            Map(position: $mapCamera, interactionModes: [.pan, .zoom]) {
+                UserAnnotation()
+                ForEach(orderedMapLines) { line in
+                    let selected = selectedMapRouteID == line.id
+                    let color = line.route.color.swiftUIColor
+                    if selected {
+                        MapPolyline(coordinates: line.points.map(\.coordinate))
+                            .stroke(.white.opacity(0.9), lineWidth: 9)
+                    }
+                    MapPolyline(coordinates: line.points.map(\.coordinate))
+                        .stroke(color.opacity(selectedMapRouteID == nil || selected ? 1 : 0.55),
+                                lineWidth: selected ? 6 : 4)
                 }
-                MapPolyline(coordinates: coordinates)
-                    .stroke(route.color.swiftUIColor, lineWidth: 5)
-                if let middle = coordinates.dropFirst(max(0, (coordinates.count - 1) / 2)).first {
-                    Annotation(route.routeNumber, coordinate: middle, anchor: .center) {
-                        VStack(alignment: .leading, spacing: 6) {
+                ForEach(mapLayout) { line in
+                    ForEach(Array(line.labels.enumerated()), id: \.offset) { _, point in
+                        Annotation("", coordinate: point.coordinate, anchor: .center) {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    selectedMapRouteID = selectedMapRouteID == route.id ? nil : route.id
-                                }
+                                selectRoute(line.route)
                             } label: {
-                                Text(route.routeNumber.isEmpty ? "—" : route.routeNumber)
+                                Text(line.route.routeNumber.isEmpty ? "—" : line.route.routeNumber)
                                     .font(.caption.bold())
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(route.color.swiftUIColor, in: RoundedRectangle(cornerRadius: 5))
-                                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white, lineWidth: 1))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(line.route.color.swiftUIColor, in: RoundedRectangle(cornerRadius: 5))
+                                    .overlay(RoundedRectangle(cornerRadius: 5)
+                                        .stroke(.white, lineWidth: selectedMapRouteID == line.id ? 2 : 1))
                             }
                             .buttonStyle(.plain)
-
-                            if selectedMapRouteID == route.id {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Text(route.name)
-                                        .font(.subheadline.bold())
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    HStack(spacing: 8) {
-                                        Button("Load") {
-                                            onLoad(route, false)
-                                            dismiss()
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        Button("Reverse") {
-                                            onLoad(route, true)
-                                            dismiss()
-                                        }
-                                        .buttonStyle(.bordered)
-                                    }
-                                }
-                                .padding(9)
-                                .frame(maxWidth: 210, alignment: .leading)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(route.color.swiftUIColor, lineWidth: 1.5))
-                                .shadow(radius: 4)
-                            }
+                            .accessibilityLabel("Route \(line.route.routeNumber), \(line.route.name)")
                         }
                     }
                 }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .mapControls { MapCompass(); MapScaleView() }
-        .overlay(alignment: .topLeading) {
-            if let deleteError {
-                Text(deleteError).font(.caption).foregroundStyle(.red)
-                    .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(8)
+            .mapControls { MapUserLocationButton(); MapScaleView() }
+            .onMapCameraChange(frequency: .onEnd) { context in
+                visibleMapRect = context.rect
+                mapWidth = geometry.size.width
+                rebuildMapLayout()
+            }
+            .onAppear {
+                mapWidth = geometry.size.width
+                rebuildMapLayout()
+            }
+            .onChange(of: geometry.size.width) { _, width in
+                mapWidth = width
+                rebuildMapLayout()
+            }
+            .overlay(alignment: .topLeading) {
+                if let deleteError {
+                    Text(deleteError).font(.caption).foregroundStyle(.red)
+                        .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(8)
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var orderedMapLines: [LibraryMapLayout.Line] {
+        mapLayout.filter { $0.id != selectedMapRouteID } + mapLayout.filter { $0.id == selectedMapRouteID }
+    }
+
+    private func rebuildMapLayout() {
+        mapLayout = LibraryMapLayout.make(routes: routes, visibleRect: visibleMapRect,
+                                           width: Double(mapWidth), selectedID: selectedMapRouteID)
+    }
+
+    private func frameInitialMap() {
+        if let location = locationManager.userCoordinate {
+            didCentreOnLocation = true
+            mapCamera = .region(MKCoordinateRegion(center: location, latitudinalMeters: 12_000,
+                                                   longitudinalMeters: 12_000))
+        } else if let rect = LibraryMapLayout.bounds(of: routes) {
+            mapCamera = .rect(rect)
+        }
+    }
+
+    private func selectRoute(_ route: SavedRoute) {
+        selectedMapRouteID = route.id
+        libraryDisplay = .map
+        if let rect = LibraryMapLayout.bounds(of: [route]) {
+            withAnimation(.easeInOut(duration: 0.25)) { mapCamera = .rect(rect) }
+        }
+        rebuildMapLayout()
     }
 
     private func reloadRoutes() {
         do {
             routes = SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll())
+            rebuildMapLayout()
         } catch {
             loadError = "Could not read saved routes: \(error.localizedDescription)"
         }
@@ -161,6 +200,8 @@ struct RouteLibraryView: View {
         do {
             try SavedRouteStore.delete(id: route.id)
             routes.removeAll { $0.id == route.id }
+            if selectedMapRouteID == route.id { selectedMapRouteID = nil }
+            rebuildMapLayout()
             routePendingDeletion = nil
             deleteError = nil
         } catch {
@@ -175,6 +216,8 @@ private enum LibraryDisplay { case list, map }
 
 struct SavedRouteCard: View {
     let route: SavedRoute
+    var isSelected = false
+    var onSelect: () -> Void = {}
     let onLoad: () -> Void
     let onReverse: () -> Void
     let onDelete: () -> Void
@@ -247,19 +290,38 @@ struct SavedRouteCard: View {
             }
             .font(.caption.weight(.medium))
 
-            HStack {
-                Text("\(route.waypoints.count) waypoints · \(formattedDuration(totalTravelTime))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Load route", action: onLoad)
-                    .buttonStyle(.borderedProminent)
-                Button(route.reverseDirection == nil ? "Calculate reverse" : "Load reverse", action: onReverse)
-                    .buttonStyle(.bordered)
+            Text("\(route.waypoints.count) waypoints · \(formattedDuration(totalTravelTime))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    directionButtons
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    directionButtons
+                }
             }
         }
         .padding(12)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(isSelected ? route.color.swiftUIColor : Color.clear, lineWidth: 2)
+                .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .accessibilityAction(named: Text("Show route on map"), onSelect)
+    }
+
+    @ViewBuilder
+    private var directionButtons: some View {
+        Button("Direction \(route.waypoints.last?.title ?? "Destination")", action: onLoad)
+            .buttonStyle(.borderedProminent)
+        Button(route.reverseDirection == nil ? "Calculate Reverse" :
+               "Direction \(route.waypoints.first?.title ?? "Origin")", action: onReverse)
+            .buttonStyle(.bordered)
     }
 
     private func formattedDuration(_ seconds: TimeInterval) -> String {
