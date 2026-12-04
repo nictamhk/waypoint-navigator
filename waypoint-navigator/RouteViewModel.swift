@@ -43,6 +43,14 @@ final class RouteViewModel {
     private(set) var errorMessage: String?
     private(set) var saveMessage: String?
     private(set) var savedRoute: SavedRoute?
+    /// The source preset survives structural edits to its unsaved working copy.
+    private(set) var loadedPreset: SavedRoute?
+    /// Review flags belong to the loaded reverse direction, not the matching forward IDs.
+    /// Keep them visible through unsaved edits, but exclude stops removed from the draft.
+    var loadedReverseReviewStopIDs: Set<UUID> {
+        guard isLoadedReverse, let reverse = loadedPreset?.reverseDirection else { return [] }
+        return Set(reverse.reviewStopIDs).intersection(waypointIDs)
+    }
     private(set) var isRefreshingSavedRoute = false
     private(set) var isRefreshingRoute = false
     private(set) var routeRefreshError: String?
@@ -417,14 +425,69 @@ final class RouteViewModel {
         return id
     }
 
+    /// Ordinary manual selections append in tap order. Only an explicit Add stop
+    /// action inserts before the current terminus, and only Change destination replaces it.
+    @discardableResult
+    func selectManualWaypoint(at coordinate: CLLocationCoordinate2D, title: String?,
+                              insertBeforeDestination: Bool = false,
+                              replaceDestination: Bool = false) -> UUID {
+        let previousEnd = waypoints.last.flatMap { $0.id == draftStart?.id ? nil : $0 }
+        if replaceDestination, let previousEnd { removeWaypoint(previousEnd) }
+        let id = addWaypoint(at: coordinate, title: title, snapToRoad: true)
+        if insertBeforeDestination, !replaceDestination, previousEnd != nil {
+            let last = waypoints.count - 1
+            moveWaypoints(from: IndexSet(integer: last), to: last - 1)
+        }
+        return id
+    }
+
+    /// Relocate a manual pin without changing its identity, order or assigned names.
+    /// Invalidate both incident legs even though their waypoint IDs are unchanged.
+    @discardableResult
+    func relocateManualWaypoint(id: UUID, to coordinate: CLLocationCoordinate2D) -> Bool {
+        guard loadedPreset == nil, !isSavingRoute,
+              let index = waypoints.firstIndex(where: { $0.id == id }) else { return false }
+        let target = GeoCoordinate(coordinate)
+        guard target.isValidForNavigation,
+              !waypoints.contains(where: {
+                  $0.id != id && target.distance(to: GeoCoordinate($0.coordinate)) < Self.minimumSnapSpacing
+              }) else { return false }
+        let waypoint = waypoints[index]
+        let originalPin = manualPins[id] ?? waypoint.coordinate
+        guard target.distance(to: GeoCoordinate(originalPin)) >= 0.5 else { return false }
+
+        // Retain raw input coordinates for all existing stops if this is the
+        // first manual correction, so the snapping pass has stable inputs.
+        if !manualRoadSnappingEnabled {
+            manualPins = Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) })
+            manualRoadSnappingEnabled = true
+        }
+        manualPins[id] = coordinate
+        waypoints[index] = MapWaypoint(id: id, coordinate: coordinate,
+                                       title: waypoint.title, names: waypoint.names)
+        legCache = legCache.filter { $0.key.from != id && $0.key.to != id }
+        // The prefix algorithm identifies changes by ID. Truncate its
+        // reusable prefix at the changed coordinate as well.
+        if let changed = manualCalculatedWaypointIDs.firstIndex(of: id) {
+            manualCalculatedWaypointIDs = Array(manualCalculatedWaypointIDs.prefix(changed))
+        }
+        manualCalculatedRouteID = nil
+        invalidateEditedRoute()
+        return true
+    }
+
     func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let initialTitle = initial.title
-        let resolved = await suggestedStopNames(at: manualPins[id] ?? initial.coordinate,
+        let requestedCoordinate = manualPins[id] ?? initial.coordinate
+        let resolved = await suggestedStopNames(at: requestedCoordinate,
                                                 preservingTitle: preservingTitle ? initialTitle : nil)
         guard !Task.isCancelled, let index = waypoints.firstIndex(where: { $0.id == id }),
               waypoints[index].title == initialTitle, waypoints[index].names == initial.names else { return }
         let current = waypoints[index]
+        let currentPin = manualPins[id] ?? current.coordinate
+        guard currentPin.latitude == requestedCoordinate.latitude,
+              currentPin.longitude == requestedCoordinate.longitude else { return }
         waypoints[index] = MapWaypoint(id: id, coordinate: current.coordinate,
                                         title: resolved?.title ?? fallback, names: resolved?.names ?? [:])
     }
@@ -497,7 +560,7 @@ final class RouteViewModel {
             tally.add(await addressResolver.neighbourhood(at: waypoint.coordinate))
             guard !Task.isCancelled else { return nil }
         }
-        return tally.winner
+        return tally.routeName
     }
 
     private func currentRouteGeometry() -> RouteGeometry? {
@@ -545,7 +608,11 @@ final class RouteViewModel {
     }
 
     func moveWaypoints(from source: IndexSet, to destination: Int) {
-        guard !source.isEmpty else { return }
+        guard !source.isEmpty, source.allSatisfy({ waypoints.indices.contains($0) }) else { return }
+        if loadedPreset != nil {
+            guard source.allSatisfy({ $0 > 0 && $0 < waypoints.count - 1 }),
+                  destination > 0, destination < waypoints.count else { return }
+        }
         var reordered = waypoints
         let moving = source.map { reordered[$0] }
         for index in source.sorted(by: >) {
@@ -553,24 +620,109 @@ final class RouteViewModel {
         }
         let adjustedDestination = destination - source.filter { $0 < destination }.count
         reordered.insert(contentsOf: moving, at: min(max(adjustedDestination, 0), reordered.count))
+        guard reordered.map(\.id) != waypointIDs else { return }
         waypoints = reordered
-        errorMessage = nil
-        saveMessage = nil
-        savedRoute = nil
-        isRefreshingSavedRoute = false
+        invalidateEditedRoute()
     }
 
     func removeWaypoints(at offsets: IndexSet) {
-        let removedIDs = Set(offsets.compactMap { waypoints.indices.contains($0) ? waypoints[$0].id : nil })
+        let validOffsets = offsets.filter {
+            waypoints.indices.contains($0) &&
+                (loadedPreset == nil || ($0 > 0 && $0 < waypoints.count - 1))
+        }
+        guard !validOffsets.isEmpty else { return }
+        let removedIDs = Set(validOffsets.map { waypoints[$0].id })
         for id in removedIDs { manualPins.removeValue(forKey: id) }
-        for offset in offsets.sorted(by: >) where waypoints.indices.contains(offset) {
+        for offset in validOffsets.sorted(by: >) {
             waypoints.remove(at: offset)
         }
         legCache = legCache.filter { !removedIDs.contains($0.key.from) && !removedIDs.contains($0.key.to) }
+        invalidateEditedRoute()
+    }
+
+    /// Add a stop before the terminus, or replace the terminus without deleting the origin.
+    /// The original preset is not written until an explicit save.
+    @discardableResult
+    func editLoadedPreset(at coordinate: CLLocationCoordinate2D, title: String?,
+                          replacingDestination: Bool) -> UUID? {
+        guard loadedPreset != nil, waypoints.count >= 2 else { return nil }
+        let id = UUID()
+        let index = waypoints.count - 1
+        let point = MapWaypoint(id: id, coordinate: coordinate,
+                                title: title ?? (replacingDestination ? "Destination" : "Stop \(index)"))
+        if replacingDestination {
+            manualPins.removeValue(forKey: waypoints[index].id)
+            waypoints[index] = point
+        } else {
+            waypoints.insert(point, at: index)
+        }
+        if manualRoadSnappingEnabled { manualPins[id] = coordinate }
+        invalidateEditedRoute()
+        return id
+    }
+
+    /// Insert a manually selected stop into the closest existing driving leg.
+    /// Keep the generated waypoint order and coordinates, including both endpoints.
+    /// Only the split leg is invalidated; the two replacement legs use the
+    /// current routing preferences without enabling whole-route manual snapping.
+    @discardableResult
+    func insertGeneratedRouteStop(at coordinate: CLLocationCoordinate2D, title: String?) -> UUID? {
+        guard hasCompleteRoute, !manualRoadSnappingEnabled, !isSavingRoute else { return nil }
+        let tap = GeoCoordinate(coordinate)
+        guard tap.isValidForNavigation else { return nil }
+        guard !waypoints.contains(where: {
+            tap.distance(to: GeoCoordinate($0.coordinate)) < Self.minimumSnapSpacing
+        }) else {
+            saveMessage = "A stop already exists at this location."
+            return nil
+        }
+
+        let mapTap = MKMapPoint(coordinate)
+        var nearest: (index: Int, distance: CLLocationDistance)?
+        for (index, leg) in legs.enumerated() {
+            let points = leg.polyline.points()
+            guard leg.polyline.pointCount >= 2 else { continue }
+            for segment in 0..<(leg.polyline.pointCount - 1) {
+                let a = points[segment]
+                let b = points[segment + 1]
+                let dx = b.x - a.x
+                let dy = b.y - a.y
+                let lengthSquared = dx * dx + dy * dy
+                guard lengthSquared > 0 else { continue }
+                let fraction = min(1, max(0,
+                    ((mapTap.x - a.x) * dx + (mapTap.y - a.y) * dy) / lengthSquared
+                ))
+                let projection = MKMapPoint(x: a.x + fraction * dx, y: a.y + fraction * dy)
+                let distance = tap.distance(to: GeoCoordinate(projection.coordinate))
+                if nearest == nil || distance < nearest!.distance {
+                    nearest = (index, distance)
+                }
+            }
+        }
+        guard let nearest else { return nil }
+        let index = nearest.index + 1
+        let point = MapWaypoint(coordinate: coordinate, title: title ?? "Stop \(index)")
+        waypoints.insert(point, at: index)
+        invalidateEditedRoute()
+        return point.id
+    }
+
+    private func invalidateEditedRoute() {
+        routingRevision += 1
+        cacheGeneration += 1
+        fixedGeometryRouteID = nil
+        calculatedSchedule = nil
+        let currentKeys = Set(zip(waypoints, waypoints.dropFirst()).map {
+            LegKey(from: $0.0.id, to: $0.1.id)
+        })
+        legCache = legCache.filter { currentKeys.contains($0.key) }
         errorMessage = nil
         saveMessage = nil
+        routeRefreshError = nil
+        etaRetrySecondsRemaining = nil
         savedRoute = nil
         isRefreshingSavedRoute = false
+        isRefreshingRoute = false
     }
 
     /// Builds a drivable corridor, fetches nearby OSM features, places stops along it, then names them:
@@ -875,6 +1027,7 @@ final class RouteViewModel {
     }
 
     func loadSavedRoute(_ route: SavedRoute, reversed: Bool = false) {
+        loadedPreset = route
         avoidHighwaysForCurrentRoute = route.avoidHighways
         isLoadedReverse = reversed
         let direction = reversed ? route.reverseDirection : route.forwardDirection
@@ -1043,6 +1196,7 @@ final class RouteViewModel {
             try SavedRouteStore.append(route)
             fixedGeometryRouteID = routeTaskID
             savedRoute = route
+            if loadedPreset != nil { loadedPreset = route }
             isLoadedReverse = wasReverse && reverse != nil && forward.waypoints.first?.id != waypoints.first?.id
             if let reverse {
                 let count = reverse.reviewStopIDs.count
@@ -1058,13 +1212,8 @@ final class RouteViewModel {
     }
 
     func removeWaypoint(_ waypoint: MapWaypoint) {
-        waypoints.removeAll { $0.id == waypoint.id }
-        manualPins.removeValue(forKey: waypoint.id)
-        legCache = legCache.filter { $0.key.from != waypoint.id && $0.key.to != waypoint.id }
-        errorMessage = nil
-        saveMessage = nil
-        savedRoute = nil
-        isRefreshingSavedRoute = false
+        guard let index = waypoints.firstIndex(where: { $0.id == waypoint.id }) else { return }
+        removeWaypoints(at: IndexSet(integer: index))
     }
 
     func removeAll() {
@@ -1083,6 +1232,8 @@ final class RouteViewModel {
         manualCalculatedRouteID = nil
         manualCalculatedWaypointIDs.removeAll()
         waypoints.removeAll()
+        loadedPreset = nil
+        isLoadedReverse = false
         legCache.removeAll()
         errorMessage = nil
         saveMessage = nil
@@ -1120,7 +1271,7 @@ final class RouteViewModel {
             routeRefreshError = nil
         }
         defer {
-            if refreshAllLegs { isRefreshingRoute = false }
+            if refreshAllLegs, calculatingRouteID == routeTaskID { isRefreshingRoute = false }
         }
 
         errorMessage = nil
@@ -1160,13 +1311,15 @@ final class RouteViewModel {
                         manualPins = originalCoordinates
                     } else {
                         let leg = try await fetchLeg(from: pair.0, to: pair.1)
-                        guard generation == cacheGeneration else { return }
+                        guard !Task.isCancelled, generation == cacheGeneration,
+                              calculatingRouteID == routeTaskID else { return }
                         legCache[leg.key] = leg
                     }
                     etaRetrySecondsRemaining = nil
                     break
                 } catch {
-                    if Task.isCancelled { return }
+                    guard !Task.isCancelled, generation == cacheGeneration,
+                          calculatingRouteID == routeTaskID else { return }
                     guard isLoadingThrottled(error) else {
                         if refreshAllLegs {
                             routeRefreshError = message(for: error)

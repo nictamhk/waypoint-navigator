@@ -106,6 +106,65 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
     }
 
+    @Test func libraryMapSeparatesOppositeDirectionSharedRoadsAndRepeatsShields() throws {
+        let fixture = Self.fixedGeometryFixture()
+        let coordinates = [Self.point(0), Self.point(2_000)].map { SavedCoordinate($0.clCoordinate) }
+        let first = SavedRoute(routeNumber: "1", name: "First", color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: coordinates)
+        let second = SavedRoute(routeNumber: "2", name: "Second", color: fixture.color,
+                                waypoints: fixture.waypoints, polyline: Array(coordinates.reversed()))
+        let rect = try #require(LibraryMapLayout.bounds(of: [first, second]))
+        let layout = LibraryMapLayout.make(routes: [first, second], visibleRect: rect,
+                                            width: 1_000, selectedID: second.id)
+        #expect(layout.count == 2)
+        let a = layout[0].points
+        let b = layout[1].points
+        #expect(a.count > 2 && b.count > 2)
+        let aMiddle = a[a.count / 2]
+        let bMiddle = b[b.count / 2]
+        #expect(abs(aMiddle.x - bMiddle.x) > 0)
+        #expect(layout[0].labels.count > 1)
+        #expect(layout[1].labels.count > 1)
+        #expect(first.polyline.map(\.latitude) == coordinates.map(\.latitude))
+
+        let unshared = LibraryMapLayout.make(routes: [first], visibleRect: rect,
+                                              width: 1_000, selectedID: nil)
+        let originalX = MKMapPoint(CLLocationCoordinate2D(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude)).x
+        #expect(unshared[0].points.allSatisfy { abs($0.x - originalX) < 0.001 })
+    }
+
+    @Test func reverseReviewFlagsFollowLoadedDirectionAndSurvivingStops() async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        let forward = fixture.waypoints.map {
+            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
+                        title: $0.title, names: $0.names)
+        }
+        let forwardLegs = try fixture.drivingLegs.map { try #require($0.restore()) }
+        let reverse = try await planner.buildReverseDirection(from: forward, forwardLegs: forwardLegs)
+        let flaggedID = fixture.waypoints[1].id
+        let flaggedReverse = SavedRouteDirection(waypoints: reverse.waypoints, polyline: reverse.polyline,
+            drivingLegs: reverse.drivingLegs, reviewStopIDs: [flaggedID])
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+            waypoints: fixture.waypoints, polyline: fixture.polyline, drivingLegs: fixture.drivingLegs,
+            reverseDirection: flaggedReverse)
+
+        planner.loadSavedRoute(route)
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+        planner.loadSavedRoute(route, reversed: true)
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        await planner.refreshRoute()
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.renameWaypoint(id: flaggedID, title: "Renamed stop")
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.removeWaypoints(at: IndexSet(integer: 1))
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+        planner.loadSavedRoute(route, reversed: true)
+        #expect(planner.loadedReverseReviewStopIDs == Set([flaggedID]))
+        planner.resetDraft(defaultStart: nil)
+        #expect(planner.loadedReverseReviewStopIDs.isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func localizedStopEditingPreservesGeometryAndOtherLanguages(manual: Bool) async throws {
         let fixture = Self.fixedGeometryFixture()
@@ -165,6 +224,120 @@ struct DriveSessionTests {
         #expect(snapshot.stops.count == 3)
         #expect(snapshot.geometry.legCount == 2)
         #expect(snapshot.stops.map(\.baselineOffset) == [0, 60, 120])
+    }
+
+    @Test func manuallyInsertedGeneratedStopReusesUnaffectedLegs() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let original = [0.0, 100, 200, 300].map {
+            planner.addWaypoint(at: Self.point($0).clCoordinate)
+        }
+        await planner.updateRoute()
+        #expect(requests.count == 3)
+        let first = planner.legs[0].key
+        let last = planner.legs[2].key
+        let inserted = try #require(planner.insertGeneratedRouteStop(at: Self.point(150).clCoordinate,
+                                                                      title: "Extra stop"))
+        #expect(planner.waypointIDs == [original[0], original[1], inserted, original[2], original[3]])
+        #expect(!planner.hasCompleteRoute)
+        requests.removeAll()
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        #expect(requests == [LegKey(from: original[1], to: inserted), LegKey(from: inserted, to: original[2])])
+        #expect(planner.legs.first?.key == first)
+        #expect(planner.legs.last?.key == last)
+        #expect(planner.insertGeneratedRouteStop(at: Self.point(150).clCoordinate, title: nil) == nil)
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == planner.waypointIDs)
+    }
+
+    @Test func movingManualStopKeepsIdentityAndRebuildsIncidentLegs() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
+        let stop = planner.selectManualWaypoint(at: Self.point(100).clCoordinate, title: "Gallery")
+        let end = planner.selectManualWaypoint(at: Self.point(200).clCoordinate, title: "Terminus")
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        planner.updateWaypointNames(id: stop, title: "Gallery", overrides: ["fr": "Musée"])
+        let previousID = planner.routeTaskID
+        let target = Self.point(100).offset(eastMeters: 100, northMeters: 0)
+        #expect(planner.relocateManualWaypoint(id: stop, to: target.clCoordinate))
+        #expect(planner.routeTaskID != previousID)
+        #expect(!planner.hasCompleteRoute)
+        #expect(planner.waypointIDs == [origin, stop, end])
+        #expect(planner.waypoints[1].title == "Gallery")
+        #expect(planner.waypoints[1].names["fr"] == "Musée")
+        #expect(!planner.relocateManualWaypoint(id: stop, to: Self.point(0).clCoordinate))
+        requests.removeAll()
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        #expect(requests.contains(LegKey(from: origin, to: stop)))
+        #expect(requests.contains(LegKey(from: stop, to: end)))
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == [origin, stop, end])
+        #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: target) < 1)
+    }
+
+    @Test func manualMapSelectionsAppendInTapOrderUnlessExplicitlyEditing() {
+        let planner = RouteViewModel()
+        let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
+        let first = planner.selectManualWaypoint(at: Self.point(100).clCoordinate, title: "First")
+        #expect(planner.waypointIDs == [origin, first])
+        let second = planner.selectManualWaypoint(at: Self.point(200).clCoordinate, title: "Second")
+        let third = planner.selectManualWaypoint(at: Self.point(300).clCoordinate, title: "Third")
+        #expect(planner.waypointIDs == [origin, first, second, third])
+        let extra = planner.selectManualWaypoint(at: Self.point(250).clCoordinate, title: "Extra",
+                                                 insertBeforeDestination: true)
+        #expect(planner.waypointIDs == [origin, first, second, extra, third])
+        let replacement = planner.selectManualWaypoint(at: Self.point(400).clCoordinate, title: "Replacement",
+                                                       replaceDestination: true)
+        #expect(planner.waypointIDs == [origin, first, second, extra, replacement])
+    }
+
+    @Test(arguments: [false, true])
+    func loadedPresetRemainsEditableAfterStructuralChanges(manual: Bool) async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: fixture.polyline,
+                               manualRoadSnapping: manual, drivingLegs: fixture.drivingLegs)
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        planner.loadSavedRoute(route)
+        let original = planner.waypointIDs
+        #expect(planner.hasCompleteRoute)
+
+        planner.removeWaypoints(at: IndexSet([0, 2]))
+        #expect(planner.waypointIDs == original)
+        planner.removeWaypoint(planner.waypoints[1])
+        #expect(planner.loadedPreset?.id == route.id)
+        #expect(planner.savedRoute == nil)
+        #expect(planner.waypointIDs == [original[0], original[2]])
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+
+        let newStop = try #require(planner.editLoadedPreset(at: CLLocationCoordinate2D(latitude: Self.point(80).latitude, longitude: Self.point(80).longitude),
+                                                            title: "Extra stop", replacingDestination: false))
+        #expect(planner.waypointIDs == [original[0], newStop, original[2]])
+        let end = try #require(planner.editLoadedPreset(at: CLLocationCoordinate2D(latitude: Self.point(300).latitude, longitude: Self.point(300).longitude),
+                                                        title: "New terminus", replacingDestination: true))
+        #expect(planner.waypointIDs == [original[0], newStop, end])
+        #expect(planner.loadedPreset?.waypoints.map(\.id) == original)
+        #expect(!planner.hasCompleteRoute)
+        await planner.updateRoute()
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == [original[0], newStop, end])
+
+        planner.loadSavedRoute(route)
+        #expect(planner.waypointIDs == original)
+        #expect(planner.savedRoute?.id == route.id)
+        planner.resetDraft(defaultStart: nil)
+        #expect(planner.loadedPreset == nil)
     }
 
     @Test func fixedGeometryRefreshRejectsAlternativeRoadAndAcceptsMatchingTimes() async throws {
