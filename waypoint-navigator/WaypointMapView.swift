@@ -163,7 +163,7 @@ struct WaypointMapView: View {
                 DriverView(snapshot: snapshot, session: session,
                            routeNumber: routeNumber, routeName: routeName, routeColor: routeColor)
             case .routeLibrary:
-                RouteLibraryView { route, reversed in
+                RouteLibraryView(locationManager: locationManager) { route, reversed in
                     routeViewModel.loadSavedRoute(route, reversed: reversed)
                     selectedPresetID = route.id
                     isPresetChooserExpanded = false
