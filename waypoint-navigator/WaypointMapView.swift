@@ -272,6 +272,14 @@ struct WaypointMapView: View {
                     Annotation("", coordinate: routeViewModel.displayedCoordinate(for: waypoint), anchor: .leading) {
                         HStack(spacing: 5) {
                             WaypointMarker(kind: routeViewModel.markerKind(for: waypoint))
+                                .overlay(alignment: .topTrailing) {
+                                    if routeViewModel.loadedReverseReviewStopIDs.contains(waypoint.id) {
+                                        reverseReviewIcon
+                                            .padding(2)
+                                            .background(.regularMaterial, in: Circle())
+                                            .offset(x: 5, y: -4)
+                                    }
+                                }
                             if labeledWaypointIDs.contains(waypoint.id) {
                                 Text(waypointMapName(waypoint, index: index, count: waypoints.count))
                                     .font(.caption2.weight(.medium))
@@ -1289,6 +1297,19 @@ struct WaypointMapView: View {
                         .padding(.horizontal, 12)
                 }
 
+                if !routeViewModel.loadedReverseReviewStopIDs.isEmpty {
+                    HStack(spacing: 5) {
+                        reverseReviewIcon
+                            .accessibilityHidden(true)
+                        Text("Check flagged reverse stop positions.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+                }
+
                 List {
                     ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, waypoint in
                         waypointRow(waypoint, index: index, count: waypoints.count)
@@ -1578,6 +1599,13 @@ struct WaypointMapView: View {
         }
     }
 
+    private var reverseReviewIcon: some View {
+        Image(systemName: "exclamationmark.triangle")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+            .accessibilityLabel("Reverse stop position may need review")
+    }
+
     private func waypointRow(_ waypoint: MapWaypoint, index: Int, count: Int) -> some View {
         HStack(spacing: 10) {
             WaypointMarker(kind: routeViewModel.markerKind(for: waypoint))
@@ -1585,8 +1613,13 @@ struct WaypointMapView: View {
                 .frame(width: 30, height: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(waypointTitle(at: index, count: count))
-                    .font(.subheadline.weight(.medium))
+                HStack(spacing: 5) {
+                    Text(waypointTitle(at: index, count: count))
+                        .font(.subheadline.weight(.medium))
+                    if routeViewModel.loadedReverseReviewStopIDs.contains(waypoint.id) {
+                        reverseReviewIcon
+                    }
+                }
                 Text(waypoint.title ?? waypointTitle(at: index, count: count))
                     .font(.caption)
                     .foregroundStyle(.secondary)
