@@ -616,6 +616,52 @@ final class RouteViewModel {
         return id
     }
 
+    /// Insert a manually selected stop into the closest existing driving leg.
+    /// Keep the generated waypoint order and coordinates, including both endpoints.
+    /// Only the split leg is invalidated; the two replacement legs use the
+    /// current routing preferences without enabling whole-route manual snapping.
+    @discardableResult
+    func insertGeneratedRouteStop(at coordinate: CLLocationCoordinate2D, title: String?) -> UUID? {
+        guard hasCompleteRoute, !manualRoadSnappingEnabled, !isSavingRoute else { return nil }
+        let tap = GeoCoordinate(coordinate)
+        guard tap.isValidForNavigation else { return nil }
+        guard !waypoints.contains(where: {
+            tap.distance(to: GeoCoordinate($0.coordinate)) < Self.minimumSnapSpacing
+        }) else {
+            saveMessage = "A stop already exists at this location."
+            return nil
+        }
+
+        let mapTap = MKMapPoint(coordinate)
+        var nearest: (index: Int, distance: CLLocationDistance)?
+        for (index, leg) in legs.enumerated() {
+            let points = leg.polyline.points()
+            guard leg.polyline.pointCount >= 2 else { continue }
+            for segment in 0..<(leg.polyline.pointCount - 1) {
+                let a = points[segment]
+                let b = points[segment + 1]
+                let dx = b.x - a.x
+                let dy = b.y - a.y
+                let lengthSquared = dx * dx + dy * dy
+                guard lengthSquared > 0 else { continue }
+                let fraction = min(1, max(0,
+                    ((mapTap.x - a.x) * dx + (mapTap.y - a.y) * dy) / lengthSquared
+                ))
+                let projection = MKMapPoint(x: a.x + fraction * dx, y: a.y + fraction * dy)
+                let distance = tap.distance(to: GeoCoordinate(projection.coordinate))
+                if nearest == nil || distance < nearest!.distance {
+                    nearest = (index, distance)
+                }
+            }
+        }
+        guard let nearest else { return nil }
+        let index = nearest.index + 1
+        let point = MapWaypoint(coordinate: coordinate, title: title ?? "Stop \(index)")
+        waypoints.insert(point, at: index)
+        invalidateEditedRoute()
+        return point.id
+    }
+
     private func invalidateEditedRoute() {
         routingRevision += 1
         cacheGeneration += 1
