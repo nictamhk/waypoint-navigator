@@ -167,6 +167,34 @@ struct DriveSessionTests {
         #expect(snapshot.stops.map(\.baselineOffset) == [0, 60, 120])
     }
 
+    @Test func manuallyInsertedGeneratedStopReusesUnaffectedLegs() async throws {
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        let original = [0.0, 100, 200, 300].map {
+            planner.addWaypoint(at: Self.point($0).clCoordinate)
+        }
+        await planner.updateRoute()
+        #expect(requests.count == 3)
+        let first = planner.legs[0].key
+        let last = planner.legs[2].key
+        let inserted = try #require(planner.insertGeneratedRouteStop(at: Self.point(150).clCoordinate,
+                                                                      title: "Extra stop"))
+        #expect(planner.waypointIDs == [original[0], original[1], inserted, original[2], original[3]])
+        #expect(!planner.hasCompleteRoute)
+        requests.removeAll()
+        await planner.updateRoute()
+        #expect(planner.hasCompleteRoute)
+        #expect(requests == [LegKey(from: original[1], to: inserted), LegKey(from: inserted, to: original[2])])
+        #expect(planner.legs.first?.key == first)
+        #expect(planner.legs.last?.key == last)
+        #expect(planner.insertGeneratedRouteStop(at: Self.point(150).clCoordinate, title: nil) == nil)
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(snapshot.stops.map(\.waypointID) == planner.waypointIDs)
+    }
+
     @Test func manualMapSelectionsAppendInTapOrderUnlessExplicitlyEditing() {
         let planner = RouteViewModel()
         let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")
