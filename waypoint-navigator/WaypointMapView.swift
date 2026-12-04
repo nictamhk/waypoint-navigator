@@ -44,7 +44,6 @@ struct WaypointMapView: View {
     private enum PlaceField: String { case start = "Start", end = "End", stop = "Stop" }
     @State private var placeField: PlaceField?
     @State private var automaticDestination: MapWaypoint?
-    @State private var isResolvingAutomaticDestinationName = false
     @State private var stopIntervalMeters = 1_000.0
     @State private var stopIntervalInput = "1000"
     @State private var isExpressModeEnabled = false
@@ -215,7 +214,6 @@ struct WaypointMapView: View {
             areAutomaticControlsExpanded = true
             routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
             automaticDestination = nil
-            isResolvingAutomaticDestinationName = false
             addressQuery = ""
             activeAddressSearch?.cancel()
             addressSearchGeneration = UUID()
@@ -366,18 +364,10 @@ struct WaypointMapView: View {
         }
         if routeCreationMode == .automatic {
             invalidateGeneratedStops()
-            let end = MapWaypoint(coordinate: coordinate, title: title ?? "Destination")
-            automaticDestination = end
-            isResolvingAutomaticDestinationName = title == nil
-            if title == nil {
-                Task {
-                    let label = await routeViewModel.suggestedStopNames(at: coordinate)
-                    guard automaticDestination?.id == end.id else { return }
-                    automaticDestination = MapWaypoint(id: end.id, coordinate: coordinate,
-                                                       title: label?.title ?? "Destination", names: label?.names ?? [:])
-                    isResolvingAutomaticDestinationName = false
-                }
-            }
+            // A map pin is immediately usable for routing. Keep its title nil
+            // until the stop-naming phase, so the display placeholder is never
+            // mistaken for a user-selected place name.
+            automaticDestination = MapWaypoint(coordinate: coordinate, title: title)
         } else {
             // A plain map tap appends; only explicitly selecting Add stop inserts
             // before the terminus. The marker role is derived from the current order.
@@ -666,7 +656,7 @@ struct WaypointMapView: View {
     private var isGenerateDisabled: Bool {
         let intervalInvalid = automaticStopMode == .regular && (Double(stopIntervalInput) ?? 0) <= 0
         return placeField != nil || routeViewModel.draftStart == nil || automaticDestination == nil
-            || isResolvingAutomaticDestinationName || isGeneratingRoute || intervalInvalid
+            || isGeneratingRoute || intervalInvalid
     }
 
     private var roadTripPresetSection: some View {
@@ -950,7 +940,8 @@ struct WaypointMapView: View {
         // Road Trip spacing is a time, so the metre interval is only needed (and only updated) in regular mode.
         let requestedInterval = stopMode == .roadTrip ? max(Double(stopIntervalInput) ?? 1_000, 1)
                                                       : (Double(stopIntervalInput) ?? 0)
-        guard let origin = routeViewModel.draftStart?.coordinate,
+        guard !isGeneratingRoute,
+              let origin = routeViewModel.draftStart?.coordinate,
               let destination = automaticDestination,
               requestedInterval > 0 else { return }
         isGeneratingRoute = true
@@ -977,6 +968,14 @@ struct WaypointMapView: View {
                 if stopMode == .regular {
                     stopIntervalMeters = effectiveInterval
                     stopIntervalInput = formattedStopInterval(effectiveInterval)
+                }
+                // Publish the name resolved by the generator, not a second
+                // independent geocoding request that could race with the route.
+                if let terminus = routeViewModel.waypoints.last,
+                   automaticDestination?.id == destination.id {
+                    automaticDestination = MapWaypoint(id: destination.id,
+                                                       coordinate: destination.coordinate,
+                                                       title: terminus.title, names: terminus.names)
                 }
                 hasGeneratedAutomaticRoute = true
                 areAutomaticControlsExpanded = false
@@ -1114,7 +1113,7 @@ struct WaypointMapView: View {
                 placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
                 Divider()
             }
-            placeRow(.end, value: destination?.title ?? "Choose destination", icon: "mappin")
+            placeRow(.end, value: destination?.title ?? (destination == nil ? "Choose destination" : "Destination pin set"), icon: "mappin")
                 .accessibilityLabel(isPreset ? "Change destination" : "Choose destination")
             if !isAutomatic, destination != nil, placeField == nil {
                 Button("Add stop") {
@@ -1136,7 +1135,6 @@ struct WaypointMapView: View {
                         Button("Clear destination") {
                             invalidateGeneratedStops()
                             automaticDestination = nil
-                            isResolvingAutomaticDestinationName = false
                             clearAddressSearch()
                             self.placeField = nil
                         }
