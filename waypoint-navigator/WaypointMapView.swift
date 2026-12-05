@@ -42,11 +42,6 @@ struct WaypointMapView: View {
     @State private var routeCreationMode: RouteCreationMode = .manual
     @State private var fullScreenPresentation: PlannerFullScreenPresentation?
     @State private var isPreparingDrive = false
-    @State private var savedRoutes: [SavedRoute] = []
-    @State private var selectedPresetID: UUID?
-    @State private var isPresetChooserExpanded = true
-    @State private var presetError: String?
-    @State private var presetSearchText = ""
     private enum PlaceField: String { case start = "Start", end = "End", stop = "Stop" }
     @State private var placeField: PlaceField?
     @State private var automaticDestination: MapWaypoint?
@@ -157,18 +152,19 @@ struct WaypointMapView: View {
                 editingWaypoint = nil
             }
         }
-        .fullScreenCover(item: $fullScreenPresentation, onDismiss: { refreshSavedRoutes() }) { presentation in
+        .fullScreenCover(item: $fullScreenPresentation) { presentation in
             switch presentation.content {
             case .driver(let snapshot, let session, let routeNumber, let routeName, let routeColor):
                 DriverView(snapshot: snapshot, session: session,
                            routeNumber: routeNumber, routeName: routeName, routeColor: routeColor)
             case .routeLibrary:
                 RouteLibraryView(locationManager: locationManager) { route, reversed in
+                    placeField = nil
+                    clearAddressSearch()
+                    isEditingWaypoints = false
                     routeViewModel.loadSavedRoute(route, reversed: reversed)
-                    selectedPresetID = route.id
-                    isPresetChooserExpanded = false
                     automaticDestination = nil
-                    focusMap(on: route)
+                    focusMap(onWaypoints: routeViewModel.waypoints)
                 }
             }
         }
@@ -226,8 +222,6 @@ struct WaypointMapView: View {
             isSearchingAddress = false
             addressResults = []
             addressSearchMessage = nil
-            selectedPresetID = nil
-            presetSearchText = ""
             isEditingWaypoints = false
             editingWaypoint = nil
             isAddressSearchFocused = false
@@ -235,12 +229,9 @@ struct WaypointMapView: View {
                 cameraPosition = .region(neighborhoodRegion(center: coordinate))
             }
             if mode == .loadPreset {
-                refreshSavedRoutes()
                 fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
             }
-            isPresetChooserExpanded = true
         }
-        .onChange(of: routeViewModel.savedRoute?.id) { _, _ in refreshSavedRoutes() }
     }
 
     // MARK: - Actions
@@ -586,10 +577,12 @@ struct WaypointMapView: View {
                     .zIndex(1)
             }
         case .loadPreset:
-            VStack(spacing: 2) {
+            VStack(spacing: 4) {
                 presetRoutePanel
                 if routeViewModel.loadedPreset != nil {
-                    addressSearchPanel(isAutomatic: false, isPreset: true)
+                    if placeField == .stop {
+                        addressSearchPanel(isAutomatic: false, isPreset: true)
+                    }
                     if routeViewModel.savedRoute == nil {
                         Text("Unsaved changes · Save to keep this route, or reload the preset to discard changes.")
                             .font(.caption)
@@ -823,176 +816,32 @@ struct WaypointMapView: View {
     }
 
     private var presetRoutePanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if routeViewModel.loadedPreset != nil {
-                    Button {
-                        withAnimation { isPresetChooserExpanded.toggle() }
-                    } label: {
-                        Label("Choose a saved route", systemImage: isPresetChooserExpanded ? "chevron.up" : "chevron.down")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Text("Choose a saved route")
-                        .font(.subheadline.weight(.medium))
-                }
-                Spacer()
-                Button("Route Library") {
-                    fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
-                }
-                    .font(.subheadline.weight(.semibold))
+        HStack(spacing: 8) {
+            Button("Route Library") {
+                fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
             }
 
-            if isPresetChooserExpanded || routeViewModel.loadedPreset == nil {
-                if let presetError {
-                    Text(presetError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                } else if savedRoutes.isEmpty {
-                    Text("No saved routes yet. Build a route in Manual or Automatic, then save it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField("Search route name or number", text: $presetSearchText)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if !presetSearchText.isEmpty {
-                            Button {
-                                presetSearchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityLabel("Clear route search")
-                        }
-                    }
-                    .padding(9)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-
-                    let normalizedSearch = presetSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let filteredRoutes = savedRoutes.filter { route in
-                        normalizedSearch.isEmpty || route.name.localizedCaseInsensitiveContains(normalizedSearch) ||
-                        route.routeNumber.localizedCaseInsensitiveContains(normalizedSearch)
-                    }
-
-                    if filteredRoutes.isEmpty {
-                        Text("No routes match your search.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 80)
-                    } else {
-                        ScrollView(.vertical) {
-                            VStack(spacing: 6) {
-                                ForEach(filteredRoutes) { route in
-                                    presetRouteRow(route)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: routeViewModel.loadedPreset == nil ? 360 : (isMapExpanded ? 88 : 150))
-
-                        Button {
-                            guard let selectedPresetID,
-                                  let route = savedRoutes.first(where: { $0.id == selectedPresetID }) else { return }
-                            placeField = nil
-                            clearAddressSearch()
-                            isEditingWaypoints = false
-                            routeViewModel.loadSavedRoute(route)
-                            isPresetChooserExpanded = false
-                            focusMap(on: route)
-                        } label: {
-                            Label("Load Selected Route", systemImage: "arrow.down.to.line")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(selectedPresetID == nil)
-                    }
+            if routeViewModel.loadedPreset != nil {
+                Button("Add Stop") {
+                    clearAddressSearch()
+                    placeField = .stop
                 }
+
+                Button("Undo") {
+                    routeViewModel.undoLoadedPresetEdit()
+                    placeField = nil
+                    clearAddressSearch()
+                }
+                .disabled(!routeViewModel.canUndoLoadedPresetEdit)
             }
         }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func presetRouteRow(_ route: SavedRoute) -> some View {
-        let isSelected = selectedPresetID == route.id
-        return Button {
-            selectedPresetID = route.id
-        } label: {
-            HStack(spacing: 10) {
-                Text(route.routeNumber.isEmpty ? "—" : route.routeNumber)
-                    .font(.title3.bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(route.color.swiftUIColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(route.color.swiftUIColor, lineWidth: 2))
-                    .frame(minWidth: 50)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(route.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if isSelected { Image(systemName: "checkmark.circle.fill").foregroundStyle(route.color.swiftUIColor) }
-                if route.polyline.count >= 2 {
-                    RouteLinePreview(coordinates: route.polyline, color: route.color.swiftUIColor)
-                        .frame(width: 74, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                } else {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(route.color.swiftUIColor.opacity(0.12))
-                        .overlay(Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").foregroundStyle(route.color.swiftUIColor))
-                        .frame(width: 74, height: 44)
-                }
-            }
-            .padding(6)
-            .background(isSelected ? route.color.swiftUIColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isSelected ? AnyShapeStyle(route.color.swiftUIColor) : AnyShapeStyle(.quaternary), lineWidth: isSelected ? 1.5 : 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(route.name), route \(route.routeNumber)")
-    }
-
-    private func focusMap(on route: SavedRoute) {
-        let coordinates = route.polyline.map {
-            CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
-        }
-        let routeCoordinates = coordinates.count >= 2
-            ? coordinates
-            : route.waypoints.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-        guard !routeCoordinates.isEmpty else { return }
-
-        var bounds = MKMapRect.null
-        for coordinate in routeCoordinates {
-            let point = MKMapPoint(coordinate)
-            bounds = bounds.union(MKMapRect(origin: point, size: MKMapSize(width: 1, height: 1)))
-        }
-
-        let horizontalPadding = max(bounds.width * 0.15, 4_000)
-        let verticalPadding = max(bounds.height * 0.15, 4_000)
-        cameraPosition = .rect(bounds.insetBy(dx: -horizontalPadding, dy: -verticalPadding))
-    }
-
-    private func refreshSavedRoutes() {
-        do {
-            savedRoutes = SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll())
-            presetError = nil
-            if !savedRoutes.contains(where: { $0.id == selectedPresetID }) {
-                selectedPresetID = savedRoutes.first?.id
-            }
-        } catch {
-            presetError = "Could not load saved routes: \(error.localizedDescription)"
-        }
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .frame(maxWidth: .infinity)
+        .disabled(isPreparingDrive || routeViewModel.isSavingRoute)
     }
 
     private func generateAutomaticRoute(useDefaultSpacingAfterOSMFailure: Bool = false) {
@@ -1060,8 +909,6 @@ struct WaypointMapView: View {
         }
     }
 
-    // MARK: - Subviews
-
     private var routeHeader: some View {
         VStack(spacing: 2) {
             Text("Waypoint Navigator")
@@ -1069,22 +916,28 @@ struct WaypointMapView: View {
             Text("Choose or Create a Route to Ride")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            if let savedRoute = routeViewModel.savedRoute {
+            if let route = routeViewModel.savedRoute
+                ?? (routeCreationMode == .loadPreset ? routeViewModel.loadedPreset : nil) {
                 HStack(spacing: 8) {
-                    Text(savedRoute.routeNumber)
+                    Text(route.routeNumber)
                         .font(.title3.bold())
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(savedRoute.color.swiftUIColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .background(route.color.swiftUIColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                         .overlay {
                             RoundedRectangle(cornerRadius: 6)
-                                .stroke(savedRoute.color.swiftUIColor, lineWidth: 2)
+                                .stroke(route.color.swiftUIColor, lineWidth: 2)
                         }
-                    Text(savedRoute.name)
+                    Text(route.name)
                         .font(.headline)
+                        .multilineTextAlignment(.center)
                 }
                 .padding(.top, 3)
                 .accessibilityElement(children: .combine)
+            }
+            if routeCreationMode == .loadPreset, routeViewModel.hasCompleteRoute {
+                routeStatistics
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity)
@@ -1120,7 +973,9 @@ struct WaypointMapView: View {
             return
         }
 
-        let routeNumber = routeViewModel.savedRoute?.routeNumber ?? suggestedRouteNumber()
+        let routeNumber = routeViewModel.savedRoute?.routeNumber
+            ?? routeViewModel.loadedPreset?.routeNumber
+            ?? suggestedRouteNumber()
         routeSummaryNumber = routeNumber
 
         ensureRouteSummaryColorForCurrentRoute()
@@ -1173,15 +1028,13 @@ struct WaypointMapView: View {
                 Text("Add stop · Tap the map or search for an address")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                if !isPreset {
-                    placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
-                    Divider()
-                }
+            } else if !isPreset {
+                placeRow(.start, value: routeViewModel.draftStart?.title ?? "Current Location", icon: "location.fill")
+                Divider()
                 placeRow(.end, value: destination?.title ?? (destination == nil ? "Choose destination" : "Destination pin set"), icon: "mappin")
-                    .accessibilityLabel(isPreset ? "Change destination" : "Choose destination")
+                    .accessibilityLabel("Choose destination")
             }
-            if !isAutomatic, destination != nil, placeField == nil {
+            if !isAutomatic, !isPreset, destination != nil, placeField == nil {
                 Button("Add stop") {
                     clearAddressSearch()
                     placeField = .stop
@@ -1280,7 +1133,7 @@ struct WaypointMapView: View {
     private func waypointPanel(waypoints: [MapWaypoint]) -> some View {
         VStack(spacing: 0) {
             if !waypoints.isEmpty {
-                if routeViewModel.hasCompleteRoute {
+                if routeViewModel.hasCompleteRoute && routeCreationMode != .loadPreset {
                     routeSummaryRow
                         .padding(.horizontal, 12)
                         .padding(.top, 2)
@@ -1432,7 +1285,6 @@ struct WaypointMapView: View {
                         placeField = nil
                         routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
                         clearAddressSearch()
-                        isPresetChooserExpanded = true
                         hasGeneratedAutomaticRoute = false
                         editingWaypoint = nil
                         isEditingWaypoints = false
@@ -1560,16 +1412,20 @@ struct WaypointMapView: View {
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
-            Text("\(formattedDistance(routeViewModel.totalDistance))  ·  \(formattedDuration(routeViewModel.totalTravelTime))  ·  \(max(routeViewModel.waypoints.count - 2, 0)) stops  ·  ETA \(routeViewModel.estimatedArrival(at: routeViewModel.waypoints.count - 1)?.formatted(date: .omitted, time: .shortened) ?? "Pending")")
-                .font(.caption2.weight(.medium).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            routeStatistics
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
+    }
+
+    private var routeStatistics: some View {
+        Text("\(formattedDistance(routeViewModel.totalDistance))  ·  \(formattedDuration(routeViewModel.totalTravelTime))  ·  \(max(routeViewModel.waypoints.count - 2, 0)) stops  ·  ETA \(routeViewModel.estimatedArrival(at: routeViewModel.waypoints.count - 1)?.formatted(date: .omitted, time: .shortened) ?? "Pending")")
+            .font(.caption2.weight(.medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
     }
 
     private var routeRefreshRow: some View {
@@ -1796,7 +1652,9 @@ struct WaypointMapView: View {
         let routeID = routeViewModel.routeTaskID
         guard routeSummaryColorRouteID != routeID else { return }
         routeSummaryColorRouteID = routeID
-        routeSummaryColor = routeViewModel.savedRoute?.color.swiftUIColor ?? randomRouteColor()
+        routeSummaryColor = routeViewModel.savedRoute?.color.swiftUIColor
+            ?? routeViewModel.loadedPreset?.color.swiftUIColor
+            ?? randomRouteColor()
     }
 
     private var completeRouteNumber: String {
@@ -1826,7 +1684,6 @@ struct WaypointMapView: View {
         Task {
             await routeViewModel.saveRoute(routeNumber: number, name: name, color: color)
             isShowingSaveForm = false
-            refreshSavedRoutes()
         }
     }
 

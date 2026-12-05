@@ -36,10 +36,19 @@ struct RouteLibraryView: View {
                         .padding(.horizontal)
                         .padding(.top, 8)
                         if libraryDisplay == .map {
-                            routeMap
+                            ScrollViewReader { list in
+                                MapReader { map in
+                                    routeMap(using: map) { route in
+                                        selectRoute(route)
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            list.scrollTo(route.id, anchor: .top)
+                                        }
+                                    }
+                                }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            routeList
-                                .frame(height: 300)
+                                routeList
+                                    .frame(height: 300)
+                            }
                         } else {
                             routeList
                         }
@@ -93,13 +102,14 @@ struct RouteLibraryView: View {
                         routePendingDeletion = route
                         isConfirmingDelete = true
                     })
+                    .id(route.id)
                 }
             }
             .padding()
         }
     }
 
-    private var routeMap: some View {
+    private func routeMap(using map: MapProxy, onSelect: @escaping (SavedRoute) -> Void) -> some View {
         GeometryReader { geometry in
             Map(position: $mapCamera, interactionModes: [.pan, .zoom]) {
                 UserAnnotation()
@@ -118,7 +128,7 @@ struct RouteLibraryView: View {
                     ForEach(Array(line.labels.enumerated()), id: \.offset) { _, point in
                         Annotation("", coordinate: point.coordinate, anchor: .center) {
                             Button {
-                                selectRoute(line.route)
+                                onSelect(line.route)
                             } label: {
                                 Text(line.route.routeNumber.isEmpty ? "—" : line.route.routeNumber)
                                     .font(.caption.bold())
@@ -136,6 +146,19 @@ struct RouteLibraryView: View {
                 }
             }
             .mapControls { MapUserLocationButton(); MapScaleView() }
+            .onTapGesture { location in
+                guard let coordinate = map.convert(location, from: .local) else { return }
+                // Convert a finger-sized hit radius using the current map zoom.
+                let offset: CGFloat = location.x < geometry.size.width / 2 ? 14 : -14
+                let nearby = CGPoint(x: location.x + offset, y: location.y)
+                guard let nearbyCoordinate = map.convert(nearby, from: .local) else { return }
+                let point = MKMapPoint(coordinate)
+                let edge = MKMapPoint(nearbyCoordinate)
+                let radius = hypot(edge.x - point.x, edge.y - point.y)
+                if let route = LibraryMapLayout.route(near: point, within: radius, in: orderedMapLines) {
+                    onSelect(route)
+                }
+            }
             .onMapCameraChange(frequency: .onEnd) { context in
                 visibleMapRect = context.rect
                 mapWidth = geometry.size.width
@@ -235,6 +258,34 @@ enum LibraryMapLayout {
     private struct Reference {
         let route: Int
         let sample: Sample
+    }
+
+    /// Hit test the lines as drawn, including offsets where routes share a road.
+    static func route(near point: MKMapPoint, within radius: Double, in lines: [Line]) -> SavedRoute? {
+        guard radius.isFinite, radius > 0 else { return nil }
+        let limit = radius * radius
+        var closestRoute: SavedRoute?
+        var closestDistance = limit
+
+        // For coincident segments, select the line drawn on top.
+        for line in lines.reversed() {
+            for (a, b) in zip(line.points, line.points.dropFirst()) {
+                let dx = b.x - a.x
+                let dy = b.y - a.y
+                let lengthSquared = dx * dx + dy * dy
+                guard lengthSquared > 0 else { continue }
+                let projection = ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared
+                let nearest = interpolate(a, b, min(1, max(0, projection)))
+                let x = point.x - nearest.x
+                let y = point.y - nearest.y
+                let distanceSquared = x * x + y * y
+                if distanceSquared <= limit && (closestRoute == nil || distanceSquared < closestDistance) {
+                    closestRoute = line.route
+                    closestDistance = distanceSquared
+                }
+            }
+        }
+        return closestRoute
     }
 
     static func bounds(of routes: [SavedRoute]) -> MKMapRect? {
@@ -533,6 +584,7 @@ struct SavedRouteCard: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityAction(named: Text("Show route on map"), onSelect)
     }
 

@@ -50,10 +50,12 @@ final class LiveActivityManager {
                     item = try DriveActivity.request(attributes: attributes, content: content, pushType: nil)
                 }
                 activity = item
+                var displayed = item.content.state
                 for await state in stream {
                     guard sessionID == attributes.sessionID,
                           item.activityState == .active || item.activityState == .stale else { break }
-                    await item.update(ActivityContent(state: state, staleDate: state.staleDate))
+                    displayed = state.refreshed(after: displayed)
+                    await item.update(ActivityContent(state: displayed, staleDate: displayed.staleDate))
                     log.debug("Drive activity update accepted: \(state.status.rawValue, privacy: .public)")
                 }
             } catch {
@@ -77,13 +79,19 @@ final class LiveActivityManager {
             return
         }
         held = State(status: .gpsUnavailable, updated: date, totalStops: held.totalStops,
-                     stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName)
+                     stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName,
+                     nextNameFrench: held.nextNameFrench,
+                     lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival)
         previous = held
         input?.yield(held)
     }
 
     func publish(_ state: State, session id: UUID) {
         guard sessionID == id else { return }
+        var state = state
+        if state.destinationArrival == nil {
+            state.lastDestinationArrival = previous?.destinationArrival ?? previous?.lastDestinationArrival
+        }
         lastFixState = state
         if state.status == .arrived { end(id, final: state); return }
         guard forceRecoveryUpdate || previous.map({ state.needsUpdate(after: $0) }) != false else { return }

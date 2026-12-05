@@ -29,14 +29,39 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var occurrence: Int?
         var stopNumber: Int? { occurrence } // Origin is index zero and is excluded from the count.
         var nextName: String?
+        var nextNameFrench: String?
+        var showsFrenchNextName: Bool?
         var scheduled: Date?
         var arrival: Date?
         var destinationArrival: Date?
+        var lastDestinationArrival: Date?
         var meters: Double?
         var deviation: Double?
         var progress: Double?
         var speedKPH: Double?
         var estimated: Bool { status != .onRoute && status != .arrived }
+
+        var compactNextName: String? {
+            showsFrenchNextName == true ? nextNameFrench ?? nextName : nextName
+        }
+
+        /// Advance the language when delivering a refresh, after buffered updates have been coalesced.
+        func refreshed(after displayed: Self) -> Self {
+            var state = self
+            state.showsFrenchNextName = nil
+            if stopID == displayed.stopID, occurrence == displayed.occurrence,
+               let nextNameFrench, nextNameFrench != nextName {
+                switch status {
+                case .onRoute, .offRoute:
+                    state.showsFrenchNextName = displayed.showsFrenchNextName != true
+                case .held, .gpsUnavailable, .uncertain:
+                    state.showsFrenchNextName = displayed.showsFrenchNextName
+                default:
+                    break
+                }
+            }
+            return state
+        }
 
         var staleDate: Date {
             let deadline = updated.addingTimeInterval(120)
@@ -53,6 +78,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
             let elapsed = updated.timeIntervalSince(old.updated)
             if let oldETA = old.arrival, let arrival, oldETA <= updated, arrival > updated { return true }
             return changed(arrival?.timeIntervalSince1970, old.arrival?.timeIntervalSince1970, by: 60)
+                || changed(destinationArrival?.timeIntervalSince1970, old.destinationArrival?.timeIntervalSince1970, by: 60)
                 || changed(deviation, old.deviation, by: 60)
                 || changed(progress, old.progress, by: 0.05)
                 || changed(speedKPH, old.speedKPH, by: 5)

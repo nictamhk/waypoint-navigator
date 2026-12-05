@@ -83,6 +83,13 @@ final class RouteViewModel {
     private var manualRoadSnappingEnabled = false
     private var manualCalculatedRouteID: String?
     private var manualCalculatedWaypointIDs: [UUID] = []
+    private struct LoadedPresetEditState {
+        let waypoints: [MapWaypoint]
+        let manualPins: [UUID: CLLocationCoordinate2D]
+        let savedRoute: SavedRoute?
+    }
+    private var loadedPresetUndoStack: [LoadedPresetEditState] = []
+    private(set) var canUndoLoadedPresetEdit = false
     // A saved alignment is immutable until the waypoint order changes.
     private var fixedGeometryRouteID: String?
     private(set) var isLoadedReverse = false
@@ -591,6 +598,11 @@ final class RouteViewModel {
     /// available as a fallback; untouched languages, identity and geometry are preserved.
     func updateWaypointNames(id: UUID, title: String, overrides: [String: String]) {
         guard let index = waypoints.firstIndex(where: { $0.id == id }) else { return }
+        if loadedPreset != nil {
+            recordLoadedPresetEditIfNeeded()
+            savedRoute = nil
+            saveMessage = nil
+        }
         let waypoint = waypoints[index]
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = waypoint.title ?? "Stop \(index)"
@@ -621,6 +633,7 @@ final class RouteViewModel {
         let adjustedDestination = destination - source.filter { $0 < destination }.count
         reordered.insert(contentsOf: moving, at: min(max(adjustedDestination, 0), reordered.count))
         guard reordered.map(\.id) != waypointIDs else { return }
+        recordLoadedPresetEditIfNeeded()
         waypoints = reordered
         invalidateEditedRoute()
     }
@@ -631,6 +644,7 @@ final class RouteViewModel {
                 (loadedPreset == nil || ($0 > 0 && $0 < waypoints.count - 1))
         }
         guard !validOffsets.isEmpty else { return }
+        recordLoadedPresetEditIfNeeded()
         let removedIDs = Set(validOffsets.map { waypoints[$0].id })
         for id in removedIDs { manualPins.removeValue(forKey: id) }
         for offset in validOffsets.sorted(by: >) {
@@ -646,6 +660,7 @@ final class RouteViewModel {
     func editLoadedPreset(at coordinate: CLLocationCoordinate2D, title: String?,
                           replacingDestination: Bool) -> UUID? {
         guard loadedPreset != nil, waypoints.count >= 2 else { return nil }
+        recordLoadedPresetEditIfNeeded()
         let id = UUID()
         let index = waypoints.count - 1
         let point = MapWaypoint(id: id, coordinate: coordinate,
@@ -659,6 +674,28 @@ final class RouteViewModel {
         if manualRoadSnappingEnabled { manualPins[id] = coordinate }
         invalidateEditedRoute()
         return id
+    }
+
+    /// Restore the most recent structural edit to the currently loaded preset.
+    /// The route is recalculated through the normal route-update task after restoring.
+    func undoLoadedPresetEdit() {
+        guard loadedPreset != nil, let previous = loadedPresetUndoStack.popLast() else { return }
+        waypoints = previous.waypoints
+        manualPins = previous.manualPins
+        canUndoLoadedPresetEdit = !loadedPresetUndoStack.isEmpty
+        invalidateEditedRoute()
+        savedRoute = previous.savedRoute
+    }
+
+    private func recordLoadedPresetEditIfNeeded() {
+        guard loadedPreset != nil else { return }
+        loadedPresetUndoStack.append(LoadedPresetEditState(waypoints: waypoints,
+                                                           manualPins: manualPins,
+                                                           savedRoute: savedRoute))
+        if loadedPresetUndoStack.count > 30 {
+            loadedPresetUndoStack.removeFirst(loadedPresetUndoStack.count - 30)
+        }
+        canUndoLoadedPresetEdit = true
     }
 
     /// Insert a manually selected stop into the closest existing driving leg.
@@ -1027,6 +1064,8 @@ final class RouteViewModel {
     }
 
     func loadSavedRoute(_ route: SavedRoute, reversed: Bool = false) {
+        loadedPresetUndoStack.removeAll()
+        canUndoLoadedPresetEdit = false
         loadedPreset = route
         avoidHighwaysForCurrentRoute = route.avoidHighways
         isLoadedReverse = reversed
@@ -1196,7 +1235,11 @@ final class RouteViewModel {
             try SavedRouteStore.append(route)
             fixedGeometryRouteID = routeTaskID
             savedRoute = route
-            if loadedPreset != nil { loadedPreset = route }
+            if loadedPreset != nil {
+                loadedPreset = route
+                loadedPresetUndoStack.removeAll()
+                canUndoLoadedPresetEdit = false
+            }
             isLoadedReverse = wasReverse && reverse != nil && forward.waypoints.first?.id != waypoints.first?.id
             if let reverse {
                 let count = reverse.reviewStopIDs.count
@@ -1221,6 +1264,8 @@ final class RouteViewModel {
     }
 
     func resetDraft(defaultStart: CLLocationCoordinate2D?) {
+        loadedPresetUndoStack.removeAll()
+        canUndoLoadedPresetEdit = false
         routingRevision += 1
         cacheGeneration += 1
         isRefreshingRoute = false

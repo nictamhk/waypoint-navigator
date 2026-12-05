@@ -72,10 +72,71 @@ private struct JourneyCard: View {
     }
 
     var body: some View {
+        Group {
+            if small {
+                ViewThatFits(in: .vertical) {
+                    compactLayout(tight: false)
+                    compactLayout(tight: true)
+                }
+            } else {
+                lockScreenCard
+            }
+        }
+        .padding(small ? 3 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func compactLayout(tight: Bool) -> some View {
+        VStack(alignment: .leading, spacing: tight ? 0 : 1) {
+            HStack(spacing: 3) {
+                Badge(attributes: context.attributes)
+                Text(tight && (context.isStale || state.status != .onRoute) ? status : context.attributes.routeName)
+                    .font(.caption2).lineLimit(1)
+            }
+            HStack(alignment: .center, spacing: 4) {
+                Text(state.compactNextName ?? status)
+                    .font(.headline.bold())
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 1)
+                if state.status != .arrived {
+                    Minutes(context: context, numberFont: tight ? .title3.bold() : .title2.bold())
+                        .foregroundStyle(delayed ? Color.red : Color.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            compactDestination
+            compactStatusAndDelay(tight: tight)
+        }
+    }
+
+    private var compactDestination: some View {
+        HStack(spacing: 4) {
+            Text(context.attributes.destination)
+                .lineLimit(1)
+                .accessibilityLabel("Destination: \(context.attributes.destination)")
+            Spacer(minLength: 2)
+            Group {
+                if let eta = state.destinationArrival ?? state.lastDestinationArrival {
+                    if context.isStale || state.status == .held || state.destinationArrival == nil {
+                        Text("Last ETA \(eta, style: .time)")
+                    } else {
+                        Text("ETA \(eta, style: .time)").bold()
+                    }
+                } else {
+                    Text("ETA —").accessibilityLabel("Destination ETA unavailable")
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .font(.caption2)
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    private var lockScreenCard: some View {
         ViewThatFits(in: .vertical) {
-            layout(details: true)
-            layout(details: false)
-            // The tightest layout keeps both scheduled and current minutes visible.
+            lockScreenLayout
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 3) {
                     Badge(attributes: context.attributes)
@@ -88,122 +149,104 @@ private struct JourneyCard: View {
                         .minimumScaleFactor(0.75)
                     Spacer(minLength: 1)
                     VStack(alignment: .trailing, spacing: 0) {
-                        if small, delayed, let scheduled = state.scheduled {
-                            scheduledMinutes(scheduled, font: .caption2)
-                        }
                         Minutes(context: context, numberFont: .title2.bold(), unitFont: .caption2)
                             .foregroundStyle(delayed ? Color.red : Color.primary)
                     }
                 }
-                if small { smallStatusAndDelay }
             }
         }
-        .padding(small ? 3 : 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func layout(details: Bool) -> some View {
-        VStack(alignment: .leading, spacing: small ? 1 : 3) {
+    private var lockScreenLayout: some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 Badge(attributes: context.attributes)
                 Text(context.attributes.routeName).font(.caption.bold()).lineLimit(1)
             }
-            if !small {
-                HStack {
-                    Text(state.status == .offRoute ? "NEXT IF REJOINING HERE" : "NEXT STOP")
-                        .font(.caption2.bold()).foregroundStyle(.secondary)
-                    Spacer(minLength: 1)
-                    if delayed, let scheduled = state.scheduled {
-                        scheduledMinutes(scheduled, font: .caption2)
+            HStack {
+                Text(state.status == .offRoute ? "NEXT IF REJOINING HERE" : "NEXT STOP")
+                    .font(.caption2.bold()).foregroundStyle(.secondary)
+                Spacer(minLength: 1)
+                if delayed, let scheduled = state.scheduled {
+                    scheduledMinutes(scheduled, font: .caption2)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 76, alignment: .trailing)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(alignment: small ? .center : .bottom, spacing: 4) {
-                Text(state.nextName ?? (state.status == .arrived ? "Terminus reached" : status))
-                    .font(small ? .headline.bold() : .title2.bold())
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 1)
-                if state.status != .arrived {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        if small, delayed, let scheduled = state.scheduled {
-                            scheduledMinutes(scheduled, font: .caption2)
-                        }
-                        Minutes(context: context,
-                                numberFont: small ? .title2.bold() : .title2.bold(),
-                                unitFont: .caption2)
-                            .foregroundStyle(delayed ? Color.red : Color.primary)
-                    }.frame(width: small ? 64 : 76, alignment: .trailing).multilineTextAlignment(.trailing)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if details || !small {
-                HStack {
-                    if small {
-                        Text(context.attributes.destination).lineLimit(1)
-                    } else {
-                        (Text("Destination: ").bold() + Text(context.attributes.destination)).lineLimit(1)
-                    }
-                    Spacer(minLength: 2)
-                    if !context.isStale, let eta = state.destinationArrival {
-                        VStack(alignment: .trailing, spacing: 0) {
-                            if let deviation = state.deviation, abs(deviation) >= 30 {
-                                Text("ETA \(eta.addingTimeInterval(-deviation), style: .time)")
-                                    .strikethrough().font(.caption2)
-                            }
-                            Text("ETA \(eta, style: .time)")
-                                .font((state.deviation.map { abs($0) >= 30 } ?? false) ? .caption.bold() : .caption2)
-                        }.fixedSize()
-                    }
-                }.font(.caption2)
-            }
-            if !small {
-                if !context.isStale, let progress = state.progress {
-                    ProgressView(value: progress).accessibilityLabel("Journey progress")
+            HStack(alignment: .bottom, spacing: 4) {
+                Text(state.nextName ?? (state.status == .arrived ? "Terminus reached" : status))
+                    .font(.title2.bold())
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 1)
+                if state.status != .arrived {
+                    Minutes(context: context, numberFont: .title2.bold(), unitFont: .caption2)
+                        .foregroundStyle(delayed ? Color.red : Color.primary)
+                        .frame(width: 76, alignment: .trailing)
+                        .multilineTextAlignment(.trailing)
                 }
-                HStack {
-                    Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
-                    Text(status)
-                    if !context.isStale, let speed = state.speedKPH {
-                        Text("\(Int(speed.rounded())) km/h")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    Spacer(minLength: 1)
-                    if !context.isStale {
-                        if let deviation = state.deviation {
-                            HStack(spacing: 4) {
-                                Circle().fill(deviationColor(deviation)).frame(width: 6, height: 6)
-                                Text(deviationLabel(deviation))
-                            }
-                        }
-                    }
-                }.font(.caption2)
-            } else {
-                smallStatusAndDelay
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text("\(Text("Destination:").bold()) \(context.attributes.destination)").lineLimit(1)
+                Spacer(minLength: 2)
+                if !context.isStale, let eta = state.destinationArrival {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if let deviation = state.deviation, abs(deviation) >= 30 {
+                            Text("ETA \(eta.addingTimeInterval(-deviation), style: .time)")
+                                .strikethrough().font(.caption2)
+                        }
+                        Text("ETA \(eta, style: .time)")
+                            .font((state.deviation.map { abs($0) >= 30 } ?? false) ? .caption.bold() : .caption2)
+                    }.fixedSize()
+                }
+            }.font(.caption2)
+            if !context.isStale, let progress = state.progress {
+                ProgressView(value: progress).accessibilityLabel("Journey progress")
+            }
+            HStack {
+                Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
+                Text(status)
+                if !context.isStale, let speed = state.speedKPH {
+                    Text("\(Int(speed.rounded())) km/h")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                Spacer(minLength: 1)
+                if !context.isStale, let deviation = state.deviation {
+                    HStack(spacing: 4) {
+                        Circle().fill(deviationColor(deviation)).frame(width: 6, height: 6)
+                        Text(deviationLabel(deviation))
+                    }
+                }
+            }.font(.caption2)
         }
     }
 
-    private var smallStatusAndDelay: some View {
+    private func compactStatusAndDelay(tight: Bool) -> some View {
         HStack(spacing: 3) {
-            Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
-            Text(status).lineLimit(1).minimumScaleFactor(0.7)
-            if !context.isStale, let speed = state.speedKPH {
-                Text("\(Int(speed.rounded())) km/h")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+            if !tight {
+                Circle().fill(navigationStatusColor).frame(width: 6, height: 6)
+                Text(status).lineLimit(1).minimumScaleFactor(0.7)
+                if !context.isStale, let speed = state.speedKPH {
+                    Text("\(Int(speed.rounded())) km/h")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
             }
             Spacer(minLength: 2)
-            Text(smallDelayLabel)
-                .font(.caption2.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .foregroundStyle(smallDelayColor)
+            smallDelay
+                .fixedSize(horizontal: true, vertical: false)
         }
         .font(.caption2)
+    }
+
+    private var smallDelay: some View {
+        Text(smallDelayLabel)
+            .font(.caption2.bold())
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(smallDelayColor)
     }
 
     private var smallDelayLabel: String {

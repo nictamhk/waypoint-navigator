@@ -192,6 +192,11 @@ final class DriveSessionModel {
             content.stopID = stop.id
             content.occurrence = stop.index
             content.nextName = Self.activityName(snapshot, stop.index)
+            if let french = snapshot.waypoints[stop.index].name.resolved(preferring: ["fr"]),
+               !french.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let label = Self.activityLabel(french)
+                if label != content.nextName { content.nextNameFrench = label }
+            }
         }
         content.speedKPH = Self.activitySpeedKPH(latest)
         guard let position, let latest, latest.verdict == .good,
@@ -220,13 +225,24 @@ final class DriveSessionModel {
     }
 
     private static func activityName(_ snapshot: RouteSnapshot, _ index: Int) -> String {
-        let name = snapshot.waypoints[index].name.resolved(preferring: ["en"]) ?? "Stop"
+        let names = LocalizedText(snapshot.waypoints[index].name.values.filter {
+            !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
+        let name = names.resolved(preferring: ["en", "fr", "default"])
+            ?? names.values.sorted { $0.key < $1.key }.first?.value
+            ?? "Stop"
         return activityLabel(name)
     }
 
     // Bound all free text in the ActivityKit payload, including multi-byte stop names.
     private static func activityLabel(_ name: String) -> String {
-        String(decoding: name.utf8.prefix(150), as: UTF8.self)
+        var end = name.utf8.index(name.utf8.startIndex, offsetBy: 150, limitedBy: name.utf8.endIndex)
+            ?? name.utf8.endIndex
+        if end != name.endIndex {
+            // Back up to a character boundary so an accented name is never cut into invalid UTF-8.
+            while String.Index(end, within: name) == nil { end = name.utf8.index(before: end) }
+        }
+        return String(decoding: name.utf8[..<end], as: UTF8.self)
             .components(separatedBy: .controlCharacters).joined(separator: " ")
     }
 
