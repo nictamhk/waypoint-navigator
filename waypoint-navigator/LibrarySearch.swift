@@ -1,0 +1,193 @@
+import SwiftUI
+
+struct LibraryRouteQuery: Equatable {
+    enum Mode: String, CaseIterable, Identifiable {
+        case name = "Name"
+        case number = "Number"
+        var id: Self { self }
+    }
+
+    var mode = Mode.name
+    var name = ""
+    var digits = ""
+    var prefix: String?
+    var suffix: String?
+
+    func matches(_ route: SavedRoute) -> Bool {
+        switch mode {
+        case .name:
+            let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return query.isEmpty || route.name.localizedStandardContains(query)
+        case .number:
+            let number = RouteNumberParts(route.routeNumber)
+            return (prefix == nil || prefix == number.prefix) &&
+                (digits.isEmpty || number.digits.hasPrefix(digits)) &&
+                (suffix == nil || suffix == number.suffix)
+        }
+    }
+
+    var formattedNumber: String { "\(prefix ?? "")\(digits)\(suffix ?? "")" }
+
+    mutating func clearNumber() {
+        digits = ""
+        prefix = nil
+        suffix = nil
+    }
+}
+
+struct RouteNumberParts {
+    let prefix: String
+    let digits: String
+    let suffix: String
+
+    init(_ value: String) {
+        let characters = Array(value)
+        digits = String(characters.filter(\.isNumber))
+        if let first = characters.firstIndex(where: \.isNumber),
+           let last = characters.lastIndex(where: \.isNumber) {
+            prefix = String(characters[..<first].filter(\.isLetter)).uppercased()
+            suffix = String(characters[(last + 1)...].filter(\.isLetter)).uppercased()
+        } else {
+            prefix = ""
+            suffix = ""
+        }
+    }
+}
+
+struct LibrarySearch: View {
+    let routes: [SavedRoute]
+    @Binding var query: LibraryRouteQuery
+    @Binding var showsNumberPad: Bool
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Picker("Search routes by", selection: $query.mode) {
+                ForEach(LibraryRouteQuery.Mode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if query.mode == .name {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search route names", text: $query.name)
+                        .focused($nameFocused)
+                        .submitLabel(.search)
+                        .onSubmit { nameFocused = false }
+                        .autocorrectionDisabled()
+                    if !query.name.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query.name = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(8)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
+            } else {
+                HStack {
+                    Button {
+                        showsNumberPad.toggle()
+                    } label: {
+                        HStack {
+                            Image(systemName: "number")
+                            Text(query.formattedNumber.isEmpty ? "Search route numbers" : query.formattedNumber)
+                                .monospacedDigit()
+                            Spacer()
+                            Image(systemName: showsNumberPad ? "chevron.up" : "chevron.down")
+                                .font(.caption)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(showsNumberPad ? "Hides number pad" : "Shows number pad")
+                    if !query.formattedNumber.isEmpty {
+                        Button("Clear number", systemImage: "xmark.circle.fill") { query.clearNumber() }
+                            .labelStyle(.iconOnly)
+                            .padding(.trailing, 8)
+                    }
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
+            }
+        }
+        .onChange(of: query.mode) { _, mode in
+            nameFocused = false
+            showsNumberPad = mode == .number
+        }
+        .onChange(of: routes.map(\.routeNumber), initial: true) { _, numbers in
+            let parts = numbers.map(RouteNumberParts.init)
+            if let prefix = query.prefix, !parts.contains(where: { $0.prefix == prefix }) { query.prefix = nil }
+            if let suffix = query.suffix, !parts.contains(where: { $0.suffix == suffix }) { query.suffix = nil }
+        }
+    }
+}
+
+struct LibraryNumberPad: View {
+    let routes: [SavedRoute]
+    @Binding var query: LibraryRouteQuery
+
+    var body: some View {
+        let parts = routes.map { RouteNumberParts($0.routeNumber) }
+        let prefixes = Set(parts.map(\.prefix).filter { !$0.isEmpty }).sorted()
+        let suffixes = Set(parts.map(\.suffix).filter { !$0.isEmpty }).sorted()
+        VStack(spacing: 4) {
+            if !prefixes.isEmpty { affixes("Prefix", choices: prefixes, selection: $query.prefix) }
+            if !suffixes.isEmpty { affixes("Suffix", choices: suffixes, selection: $query.suffix) }
+            Grid(horizontalSpacing: 7, verticalSpacing: 4) {
+                ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
+                    GridRow {
+                        ForEach(row, id: \.self) { digit in digitButton(digit) }
+                    }
+                }
+                GridRow {
+                    Button("Clear") { query.clearNumber() }
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                    digitButton("0")
+                    Button("Backspace", systemImage: "delete.left") {
+                        if !query.digits.isEmpty { query.digits.removeLast() }
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .disabled(query.digits.isEmpty)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .font(.subheadline)
+        .padding(8)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func digitButton(_ digit: String) -> some View {
+        Button {
+            if query.digits.count < 16 { query.digits += digit }
+        } label: {
+            Text(digit)
+                .font(.headline.monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 36)
+        }
+    }
+
+    private func affixes(_ title: String, choices: [String], selection: Binding<String?>) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+            ScrollView(.horizontal) {
+                HStack(spacing: 5) {
+                    ForEach(choices, id: \.self) { choice in
+                        Button(choice) { selection.wrappedValue = selection.wrappedValue == choice ? nil : choice }
+                            .tint(selection.wrappedValue == choice ? Color.accentColor : .secondary)
+                            .accessibilityAddTraits(selection.wrappedValue == choice ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .font(.caption)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+}

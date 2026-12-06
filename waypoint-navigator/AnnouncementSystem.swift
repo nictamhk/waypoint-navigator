@@ -117,19 +117,18 @@ struct Announcement {
 struct AnnouncementContent {
     var company = "NicTrans"
     var voices = ["en-CA", "fr-CA"]
+    var order: AnnouncementOrder = .automatic
     var number = ""
     var routeName = ""
-    let presets = ["Stand clear", "Hold on", "Personal belongings"]
+    var templates: [String: String] = [:]
+    var presetLabels: [AnnouncementMessage: String] = [:]
+    var presets: [String] { AnnouncementMessage.presets.map { presetLabels[$0] ?? $0.title } }
 
     func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?) -> [SpeechPart] {
         let route = [number, routeName.contains("→") ? "" : routeName].filter { !$0.isEmpty }.joined(separator: " ")
         return voices.flatMap { voice -> [SpeechPart] in
             let language = String(voice.prefix(2))
-            guard let resource = Bundle.main.path(forResource: language, ofType: "lproj"),
-                  let bundle = Bundle(path: resource) else { return [] }
-            func phrase(_ key: String, _ args: String...) -> String {
-                String(format: bundle.localizedString(forKey: key, value: nil, table: "Announcements"), arguments: args)
-            }
+            func phrase(_ key: String) -> String { AnnouncementMessage.localized(key, language: language) }
             func name(_ index: Int) -> String {
                 let waypoint = snapshot.waypoints[index]
                 let names = waypoint.name
@@ -141,16 +140,30 @@ struct AnnouncementContent {
                 return text.replacingOccurrences(of: "/", with: "\u{001F}")
             }
             return kinds.flatMap { kind -> [SpeechPart] in
-                let text: String
+                let message: AnnouncementMessage
+                var values = ["company": company, "route": route]
                 switch kind {
-                case .welcome: text = phrase("welcome", company, route, name(0), name(snapshot.waypoints.count - 1))
-                case .terminus: text = phrase("terminus", name(snapshot.waypoints.count - 1), company, route)
-                case .detour: text = phrase("detour")
-                case .preset(let i): text = phrase("preset.\(i)")
+                case .welcome:
+                    guard !snapshot.waypoints.isEmpty else { return [] }
+                    message = .welcome
+                    values["origin"] = name(0)
+                    values["destination"] = name(snapshot.waypoints.count - 1)
+                case .terminus:
+                    guard !snapshot.waypoints.isEmpty else { return [] }
+                    message = .terminus
+                    values["destination"] = name(snapshot.waypoints.count - 1)
+                case .detour:
+                    message = .detour
+                case .preset(let i):
+                    guard AnnouncementMessage.presets.indices.contains(i) else { return [] }
+                    message = AnnouncementMessage.presets[i]
                 default:
                     guard let stop else { return [] }
-                    text = phrase("next", name(stop.index))
+                    message = .next
+                    values["stop"] = name(stop.index)
                 }
+                let template = templates[message.textKey(language)] ?? message.defaultTemplate(language: language)
+                let text = message.render(template, values: values)
                 var parts: [SpeechPart] = []
                 for (i, piece) in text.components(separatedBy: "\u{001F}").enumerated() {
                     if i > 0 { parts.append(SpeechPart(text: phrase("and"), voice: voice, pauseBefore: 0.3, pauseAfter: 0.3)) }

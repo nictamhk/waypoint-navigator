@@ -9,6 +9,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     /// Latest known position of the user (nil until the first GPS fix).
     private(set) var userCoordinate: CLLocationCoordinate2D?
+    private(set) var latestFix: CLLocation?
 
     /// Current permission state.
     private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
@@ -61,9 +62,10 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager,
                                      didUpdateLocations locations: [CLLocation]) {
-        guard let coordinate = locations.last?.coordinate else { return }
+        guard let fix = locations.last else { return }
         Task { @MainActor in
-            self.userCoordinate = coordinate
+            self.latestFix = fix
+            self.userCoordinate = fix.coordinate
         }
     }
 }

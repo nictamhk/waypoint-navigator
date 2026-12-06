@@ -9,27 +9,36 @@ struct DriverView: View {
     let routeNumber: String
     let routeName: String
     let routeColor: Color
+    let onHome: () -> Void
+    let onEnd: () -> Void
     private let routeCoordinates: [CLLocationCoordinate2D]
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var session: DriveSessionModel
     @State private var screenAwakeID = UUID()
     @State private var showsPassengers = false
     @State private var passengerFrench = false
-    @AppStorage("driverName") private var driverName = "Roadgaau"
+    @AppStorage(DrivePreferences.driverKey) private var storedDriverName = DrivePreferences.defaultDriver
     @State private var cameraPosition: MapCameraPosition
     @State private var stationaryCameraTask: Task<Void, Never>?
     @State private var stationarySince: Date?
     @State private var lastCameraProgress: Double?
     @State private var lastCameraUpdate = Date.distantPast
 
+    private var driverName: String {
+        let trimmed = storedDriverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? DrivePreferences.defaultDriver : trimmed
+    }
+
     init(snapshot: RouteSnapshot, session: DriveSessionModel,
-         routeNumber: String, routeName: String, routeColor: Color) {
+         routeNumber: String, routeName: String, routeColor: Color,
+         onHome: @escaping () -> Void, onEnd: @escaping () -> Void) {
         self.snapshot = snapshot
         self.routeNumber = routeNumber
         self.routeName = routeName
         self.routeColor = routeColor
+        self.onHome = onHome
+        self.onEnd = onEnd
         routeCoordinates = snapshot.geometry.vertices.map(\.clCoordinate)
         _session = State(initialValue: session)
         _cameraPosition = State(initialValue: Self.routeCamera(for: snapshot.geometry.vertices))
@@ -201,14 +210,16 @@ struct DriverView: View {
             }
             Spacer()
             if !showsPassengers {
-                Button {
-                    session.stopDrive()
-                    dismiss()
-                } label: {
-                    Label("End Drive", systemImage: "stop.fill")
+                VStack(alignment: .trailing, spacing: 5) {
+                    Button("Home", systemImage: "house", action: onHome)
+                        .font(.caption)
+                        .accessibilityHint("Keep the current drive running")
+                    Button(action: onEnd) {
+                        Label("End Drive", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
             }
         }
         .padding(.horizontal)

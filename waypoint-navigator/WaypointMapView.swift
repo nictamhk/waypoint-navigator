@@ -3,19 +3,9 @@ import MapKit
 import UIKit
 import NavigationCore
 
-@MainActor
-private struct PlannerFullScreenPresentation: Identifiable {
-    enum Content {
-        case driver(RouteSnapshot, DriveSessionModel, routeNumber: String, routeName: String, routeColor: Color)
-        case routeLibrary
-    }
-
-    let id = UUID()
-    let content: Content
-}
-
 struct WaypointMapView: View {
-    @State private var locationManager = LocationManager()
+    let navigation: AppNavigation
+    let locationManager: LocationManager
     @State private var routeViewModel = RouteViewModel()
     @State private var cameraPosition: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
     @State private var hasCentredOnUser = false
@@ -40,8 +30,6 @@ struct WaypointMapView: View {
     @State private var routeSummaryColor = Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
     @State private var routeSummaryColorRouteID: String?
     @State private var routeCreationMode: RouteCreationMode = .manual
-    @State private var fullScreenPresentation: PlannerFullScreenPresentation?
-    @State private var isPreparingDrive = false
     private enum PlaceField: String { case start = "Start", end = "End", stop = "Stop" }
     @State private var placeField: PlaceField?
     @State private var automaticDestination: MapWaypoint?
@@ -73,9 +61,10 @@ struct WaypointMapView: View {
     @State private var editingWaypoint: MapWaypoint?
     @State private var routeSummaryNumber: String?
     @State private var routeSummaryName: String?
-    @State private var drivePreparationError: String?
 
     @Environment(\.openURL) private var openURL
+
+    private var isPreparingDrive: Bool { navigation.isPreparingDrive }
 
     private var routeSummaryTaskID: String {
         routeViewModel.routeTaskID + "|" + routeViewModel.waypoints.map { $0.title ?? "" }.joined(separator: "|")
@@ -114,7 +103,7 @@ struct WaypointMapView: View {
 
                     routeModePicker
 
-                    if (routeCreationMode != .loadPreset || routeViewModel.loadedPreset != nil) {
+                    if (routeCreationMode != .savedRoute || routeViewModel.loadedPreset != nil) {
                         if compactAutomaticSetup {
                             mapPreview(waypoints: waypoints, legs: legs)
                                 .frame(minHeight: isMapExpanded ? 320 : 260)
@@ -138,13 +127,12 @@ struct WaypointMapView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
         }
-        .task { locationManager.start() }
         .task(id: routeSummaryTaskID) {
             let taskID = routeSummaryTaskID
             await routeViewModel.updateRoute()
             await updateRouteSummarySuggestions(for: taskID)
         }
-        .onChange(of: locationManager.hasFix) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
+        .onChange(of: locationManager.hasFix, initial: true) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
         .sheet(isPresented: $isShowingSaveForm) { saveRouteForm }
         .sheet(item: $editingWaypoint) { waypoint in
             WaypointNameEditor(waypoint: waypoint) { title, overrides in
@@ -152,29 +140,12 @@ struct WaypointMapView: View {
                 editingWaypoint = nil
             }
         }
-        .fullScreenCover(item: $fullScreenPresentation) { presentation in
-            switch presentation.content {
-            case .driver(let snapshot, let session, let routeNumber, let routeName, let routeColor):
-                DriverView(snapshot: snapshot, session: session,
-                           routeNumber: routeNumber, routeName: routeName, routeColor: routeColor)
-            case .routeLibrary:
-                RouteLibraryView(locationManager: locationManager) { route, reversed in
-                    placeField = nil
-                    clearAddressSearch()
-                    isEditingWaypoints = false
-                    routeViewModel.loadSavedRoute(route, reversed: reversed)
-                    automaticDestination = nil
-                    focusMap(onWaypoints: routeViewModel.waypoints)
-                }
-            }
-        }
-        .alert("Route Can't Start", isPresented: Binding(
-            get: { drivePreparationError != nil },
-            set: { if !$0 { drivePreparationError = nil } }
-        )) {
-            Button("OK", role: .cancel) { drivePreparationError = nil }
-        } message: {
-            Text(drivePreparationError ?? "")
+        .onChange(of: navigation.editRequest?.id, initial: true) { _, id in
+            guard let request = navigation.editRequest, request.id == id else { return }
+            resetPlanner(to: .savedRoute)
+            routeViewModel.loadSavedRoute(request.route, reversed: request.reversed)
+            focusMap(onWaypoints: routeViewModel.waypoints)
+            navigation.consumeEditRequest(request)
         }
         .alert("OSM Data Unavailable", isPresented: $isShowingOSMFailureAlert) {
             Button("Retry OSM Fetch") { generateAutomaticRoute() }
@@ -205,36 +176,31 @@ struct WaypointMapView: View {
         } message: { suggestion in
             Text(modeSuggestionMessage(suggestion))
         }
-        .onChange(of: routeCreationMode) { _, mode in
-            isMapExpanded = false
-            placeField = nil
-            automaticGenerationID = UUID()
-            automaticRouteTask?.cancel()
-            automaticRouteTask = nil
-            isGeneratingRoute = false
-            hasGeneratedAutomaticRoute = false
-            areAutomaticControlsExpanded = true
-            routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
-            automaticDestination = nil
-            addressQuery = ""
-            activeAddressSearch?.cancel()
-            addressSearchGeneration = UUID()
-            isSearchingAddress = false
-            addressResults = []
-            addressSearchMessage = nil
-            isEditingWaypoints = false
-            editingWaypoint = nil
-            isAddressSearchFocused = false
-            if let coordinate = locationManager.userCoordinate {
-                cameraPosition = .region(neighborhoodRegion(center: coordinate))
-            }
-            if mode == .loadPreset {
-                fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
-            }
-        }
     }
 
     // MARK: - Actions
+
+    private func resetPlanner(to mode: RouteCreationMode) {
+        routeCreationMode = mode
+        isMapExpanded = false
+        placeField = nil
+        automaticGenerationID = UUID()
+        automaticRouteTask?.cancel()
+        automaticRouteTask = nil
+        isGeneratingRoute = false
+        hasGeneratedAutomaticRoute = false
+        areAutomaticControlsExpanded = true
+        automaticDestination = nil
+        clearAddressSearch()
+        isEditingWaypoints = false
+        editingWaypoint = nil
+        if mode != .savedRoute {
+            routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
+            if let coordinate = locationManager.userCoordinate {
+                cameraPosition = .region(neighborhoodRegion(center: coordinate))
+            }
+        }
+    }
 
     private func mapPreview(waypoints: [MapWaypoint], legs: [DrivingLeg]) -> some View {
         MapReader { mapProxy in
@@ -292,7 +258,7 @@ struct WaypointMapView: View {
                                 } else if placeField != nil {
                                     if routeCreationMode == .automatic && placeField == .stop { return }
                                     selectPlace(at: waypoint.coordinate, title: waypoint.title)
-                                } else if routeCreationMode != .loadPreset || isEditingWaypoints {
+                                } else if routeCreationMode != .savedRoute || isEditingWaypoints {
                                     routeViewModel.removeWaypoint(waypoint)
                                 }
                             }
@@ -363,7 +329,7 @@ struct WaypointMapView: View {
 
     private func handleMapTap(at screenPoint: CGPoint, using mapProxy: MapProxy) {
         guard let coordinate = mapProxy.convert(screenPoint, from: .local) else { return }
-        if routeCreationMode == .loadPreset {
+        if routeCreationMode == .savedRoute {
             guard routeViewModel.loadedPreset != nil, placeField == .stop || placeField == .end else { return }
         }
         selectPlace(at: coordinate, title: nil)
@@ -382,7 +348,7 @@ struct WaypointMapView: View {
     }
 
     private func selectPlace(at coordinate: CLLocationCoordinate2D, title: String?) {
-        if routeCreationMode == .loadPreset {
+        if routeCreationMode == .savedRoute {
             guard placeField == .stop || placeField == .end else { return }
             let replacingDestination = placeField == .end
             let fallback = replacingDestination ? "Destination" : "Stop \(routeViewModel.waypoints.count - 1)"
@@ -553,15 +519,27 @@ struct WaypointMapView: View {
         return acceptedIDs
     }
 
+    @ViewBuilder
     private var routeModePicker: some View {
-        Picker("Route setup", selection: $routeCreationMode) {
-            ForEach(RouteCreationMode.allCases) { mode in
-                Text(mode.title).tag(mode)
+        if routeCreationMode == .savedRoute {
+            Menu("New Route", systemImage: "plus") {
+                Button("Manual") { resetPlanner(to: .manual) }
+                Button("Automatic") { resetPlanner(to: .automatic) }
             }
+            .font(.subheadline)
+            .disabled(isPreparingDrive || routeViewModel.isSavingRoute)
+        } else {
+            Picker("Route setup", selection: Binding(get: { routeCreationMode }, set: { mode in
+                if mode != routeCreationMode { resetPlanner(to: mode) }
+            })) {
+                Text("Manual").tag(RouteCreationMode.manual)
+                Text("Automatic").tag(RouteCreationMode.automatic)
+            }
+            .pickerStyle(.segmented)
+            .padding(8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .disabled(isPreparingDrive || routeViewModel.isSavingRoute)
         }
-        .pickerStyle(.segmented)
-        .padding(8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -576,9 +554,9 @@ struct WaypointMapView: View {
                 automaticRoutePanel
                     .zIndex(1)
             }
-        case .loadPreset:
+        case .savedRoute:
             VStack(spacing: 4) {
-                presetRoutePanel
+                savedRouteControls
                 if routeViewModel.loadedPreset != nil {
                     if placeField == .stop {
                         addressSearchPanel(isAutomatic: false, isPreset: true)
@@ -595,7 +573,7 @@ struct WaypointMapView: View {
     }
 
     private func routeModePanel(waypoints: [MapWaypoint], isCompact: Bool) -> some View {
-        VStack(spacing: routeViewModel.hasCompleteRoute ? 0 : (routeCreationMode == .loadPreset ? 8 : 2)) {
+        VStack(spacing: routeViewModel.hasCompleteRoute ? 0 : (routeCreationMode == .savedRoute ? 8 : 2)) {
             if routeCreationMode == .automatic && hasGeneratedAutomaticRoute {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -623,7 +601,7 @@ struct WaypointMapView: View {
                 && !routeViewModel.hasCompleteRoute {
                 statusPanel(waypoints: waypoints)
             }
-            if routeCreationMode != .automatic && (routeCreationMode != .loadPreset || routeViewModel.loadedPreset != nil)
+            if routeCreationMode != .automatic && (routeCreationMode != .savedRoute || routeViewModel.loadedPreset != nil)
                 || hasGeneratedAutomaticRoute {
                 waypointPanel(waypoints: waypoints)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -815,12 +793,8 @@ struct WaypointMapView: View {
         value.rounded() == value ? String(Int(value)) : String(value)
     }
 
-    private var presetRoutePanel: some View {
+    private var savedRouteControls: some View {
         HStack(spacing: 8) {
-            Button("Route Library") {
-                fullScreenPresentation = PlannerFullScreenPresentation(content: .routeLibrary)
-            }
-
             if routeViewModel.loadedPreset != nil {
                 Button("Add Stop") {
                     clearAddressSearch()
@@ -917,7 +891,7 @@ struct WaypointMapView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if let route = routeViewModel.savedRoute
-                ?? (routeCreationMode == .loadPreset ? routeViewModel.loadedPreset : nil) {
+                ?? (routeCreationMode == .savedRoute ? routeViewModel.loadedPreset : nil) {
                 HStack(spacing: 8) {
                     Text(route.routeNumber)
                         .font(.title3.bold())
@@ -935,7 +909,7 @@ struct WaypointMapView: View {
                 .padding(.top, 3)
                 .accessibilityElement(children: .combine)
             }
-            if routeCreationMode == .loadPreset, routeViewModel.hasCompleteRoute {
+            if routeCreationMode == .savedRoute, routeViewModel.hasCompleteRoute {
                 routeStatistics
                     .padding(.top, 2)
             }
@@ -1133,7 +1107,7 @@ struct WaypointMapView: View {
     private func waypointPanel(waypoints: [MapWaypoint]) -> some View {
         VStack(spacing: 0) {
             if !waypoints.isEmpty {
-                if routeViewModel.hasCompleteRoute && routeCreationMode != .loadPreset {
+                if routeViewModel.hasCompleteRoute && routeCreationMode != .savedRoute {
                     routeSummaryRow
                         .padding(.horizontal, 12)
                         .padding(.top, 2)
@@ -1169,8 +1143,8 @@ struct WaypointMapView: View {
                             .id(waypoint.id)
                             .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
                             .listRowBackground(Color.clear)
-                            .deleteDisabled(routeCreationMode == .loadPreset && (index == 0 || index == waypoints.count - 1))
-                            .moveDisabled(routeCreationMode == .loadPreset && (index == 0 || index == waypoints.count - 1))
+                            .deleteDisabled(routeCreationMode == .savedRoute && (index == 0 || index == waypoints.count - 1))
+                            .moveDisabled(routeCreationMode == .savedRoute && (index == 0 || index == waypoints.count - 1))
                     }
                     .onMove { source, destination in
                         routeViewModel.moveWaypoints(from: source, to: destination)
@@ -1269,7 +1243,7 @@ struct WaypointMapView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!routeViewModel.hasCompleteRoute)
 
-                    if routeCreationMode == .loadPreset, let savedRoute = routeViewModel.savedRoute {
+                    if routeCreationMode == .savedRoute, let savedRoute = routeViewModel.savedRoute {
                         Button {
                             placeField = nil
                             clearAddressSearch()
@@ -1282,12 +1256,7 @@ struct WaypointMapView: View {
                     }
 
                     Button("Clear", role: .destructive) {
-                        placeField = nil
-                        routeViewModel.resetDraft(defaultStart: locationManager.userCoordinate)
-                        clearAddressSearch()
-                        hasGeneratedAutomaticRoute = false
-                        editingWaypoint = nil
-                        isEditingWaypoints = false
+                        resetPlanner(to: routeCreationMode == .savedRoute ? .manual : routeCreationMode)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -1345,31 +1314,15 @@ struct WaypointMapView: View {
 
     private func startDrive() {
         guard !isPreparingDrive, !routeViewModel.isRefreshingRoute else { return }
-        isPreparingDrive = true
-
-        Task { @MainActor in
-            defer { isPreparingDrive = false }
-            do {
-                let session = DriveSessionModel()
-                ensureRouteSummaryColorForCurrentRoute()
-                let savedRoute = routeViewModel.savedRoute
-                let routeNumber = savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
-                let routeName = savedRoute?.name
-                    ?? (routeSummaryName == "Generating route name…" ? suggestedRouteName() : routeSummaryName ?? suggestedRouteName())
-                let routeColor = savedRoute?.color.swiftUIColor ?? routeSummaryColor
-                session.activityRouteColor = savedRouteColor(from: routeColor)
-                session.activityRouteID = savedRoute?.id
-                session.announcementContent.number = routeNumber
-                session.announcementContent.routeName = routeName
-                let snapshot = try await routeViewModel.prepareDrive(in: session)
-                fullScreenPresentation = PlannerFullScreenPresentation(
-                    content: .driver(snapshot, session, routeNumber: routeNumber,
-                                     routeName: routeName, routeColor: routeColor)
-                )
-            } catch {
-                drivePreparationError = error.localizedDescription
-            }
-        }
+        ensureRouteSummaryColorForCurrentRoute()
+        let savedRoute = routeViewModel.savedRoute
+        let number = savedRoute?.routeNumber ?? routeSummaryNumber ?? suggestedRouteNumber()
+        let name = savedRoute?.name
+            ?? (routeSummaryName == "Generating route name…" ? suggestedRouteName() : routeSummaryName ?? suggestedRouteName())
+        let color = savedRoute?.color ?? savedRouteColor(from: routeSummaryColor)
+        navigation.startDrive(from: routeViewModel,
+                              identity: DriveIdentity(routeID: savedRoute?.id ?? routeViewModel.loadedPreset?.id,
+                                                      number: number, name: name, color: color))
     }
 
     private var reorderRow: some View {
@@ -1684,20 +1637,15 @@ struct WaypointMapView: View {
         Task {
             await routeViewModel.saveRoute(routeNumber: number, name: name, color: color)
             isShowingSaveForm = false
+            navigation.reloadRoutes()
         }
     }
 
     private func configureRouteNumberFields(from fullNumber: String) {
-        let characters = Array(fullNumber)
-        let digitPositions = characters.indices.filter { characters[$0].isNumber }
-        routeNumberDigits = String(characters.filter(\.isNumber))
-        if let firstDigit = digitPositions.first, let lastDigit = digitPositions.last {
-            routeNumberPrefix = String(characters[..<firstDigit].filter(\.isLetter)).uppercased()
-            routeNumberSuffix = String(characters[(lastDigit + 1)...].filter(\.isLetter)).uppercased()
-        } else {
-            routeNumberPrefix = ""
-            routeNumberSuffix = ""
-        }
+        let parts = RouteNumberParts(fullNumber)
+        routeNumberDigits = parts.digits
+        routeNumberPrefix = parts.prefix
+        routeNumberSuffix = parts.suffix
         includesRoutePrefix = !routeNumberPrefix.isEmpty
         includesRouteSuffix = !routeNumberSuffix.isEmpty
     }
@@ -1818,22 +1766,12 @@ private struct AddressSearchResult: Identifiable {
     let item: MKMapItem
 }
 
-private enum RouteCreationMode: String, CaseIterable, Identifiable {
+private enum RouteCreationMode: Hashable {
     case manual
     case automatic
-    case loadPreset
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .manual: return "Manual"
-        case .automatic: return "Automatic"
-        case .loadPreset: return "Load Preset"
-        }
-    }
+    case savedRoute
 }
 
 #Preview {
-    WaypointMapView()
+    WaypointMapView(navigation: AppNavigation(), locationManager: LocationManager())
 }

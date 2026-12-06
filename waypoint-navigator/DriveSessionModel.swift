@@ -123,11 +123,11 @@ final class DriveSessionModel {
         let requestGeneration = announcementRequestGeneration
         Task { [weak self] in
             guard let self else { return }
-            let quebec = await self.resolveQuebecPreference()
+            let quebec = self.announcementContent.order == .automatic ? await self.resolveQuebecPreference() : false
             guard self.sessionGeneration == sessionID,
                   self.announcementRequestGeneration == requestGeneration,
                   self.isDriving, !self.announcementsMuted else { return }
-            self.announcementContent.voices = quebec ? ["fr-CA", "en-CA"] : ["en-CA", "fr-CA"]
+            self.announcementContent.voices = self.announcementContent.order.voices(inQuebec: quebec)
             self.scheduler.submit(Announcement(sessionID: sessionID, kinds: sequence, stop: stop,
                                                created: self.now(),
                                                parts: self.announcementContent.parts(for: sequence, snapshot: snapshot, stop: stop)))
