@@ -50,6 +50,21 @@ struct ContentView: View {
     }
 }
 
+struct AppPageTitle: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.largeTitle.bold())
+            .minimumScaleFactor(0.75)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 #Preview {
     ContentView()
 }

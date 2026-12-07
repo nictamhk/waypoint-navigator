@@ -285,6 +285,38 @@ struct DriveSessionTests {
         #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: target) < 1)
     }
 
+    @Test func movingLoadedStopCanRestoreSavedAlignment() async throws {
+        let fixture = Self.fixedGeometryFixture()
+        let route = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+                               waypoints: fixture.waypoints, polyline: fixture.polyline,
+                               manualRoadSnapping: false, drivingLegs: fixture.drivingLegs)
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            requests.append(LegKey(from: start.id, to: end.id))
+            return Self.leg(from: start, to: end)
+        }
+        planner.loadSavedRoute(route)
+        let original = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        let stop = planner.waypoints[1]
+        let target = Self.point(100).offset(eastMeters: 100, northMeters: 0)
+
+        #expect(planner.relocateManualWaypoint(id: stop.id, to: target.clCoordinate, snapToRoad: false))
+        #expect(planner.loadedPreset?.id == route.id)
+        #expect(planner.savedRoute == nil)
+        #expect(planner.waypointIDs == route.waypoints.map(\.id))
+        #expect(planner.waypoints[1].title == stop.title)
+
+        await planner.updateRoute()
+        #expect(requests == [LegKey(from: route.waypoints[0].id, to: stop.id),
+                             LegKey(from: stop.id, to: route.waypoints[2].id)])
+        #expect(GeoCoordinate(planner.waypoints[1].coordinate).distance(to: target) < 1)
+
+        planner.undoWaypointEdit()
+        let restored = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        #expect(restored.geometry == original.geometry)
+        #expect(planner.savedRoute?.id == route.id)
+    }
+
     @Test func manualMapSelectionsAppendInTapOrderUnlessExplicitlyEditing() {
         let planner = RouteViewModel()
         let origin = planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Origin")

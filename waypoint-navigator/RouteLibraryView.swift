@@ -22,7 +22,11 @@ struct RouteLibraryView: View {
     private var matchingRoutes: [SavedRoute] { navigation.routes.filter(query.matches) }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 8) {
+            AppPageTitle("Route Library")
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
             Group {
                 if let loadError = navigation.libraryError {
                     ContentUnavailableView("Library unavailable", systemImage: "exclamationmark.triangle", description: Text(loadError))
@@ -71,8 +75,7 @@ struct RouteLibraryView: View {
                     }
                 }
             }
-            .navigationTitle("Route Library")
-            .navigationBarTitleDisplayMode(.inline)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .alert("Delete Route", isPresented: $isConfirmingDelete, presenting: routePendingDeletion) { route in
                 Button("Delete", role: .destructive) { delete(route) }
                 Button("Cancel", role: .cancel) { routePendingDeletion = nil }
@@ -94,6 +97,7 @@ struct RouteLibraryView: View {
                 }
             }
         }
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var routeList: some View {

@@ -28,11 +28,7 @@ struct NetworkHomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Waypoint Navigator")
-                    .font(.largeTitle.bold())
-                    .minimumScaleFactor(0.75)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
+                AppPageTitle("Waypoint Navigator")
                 if let drive = navigation.activeDrive, drive.session.isDriving {
                     activeDriveCard(drive)
                 }
@@ -266,7 +262,7 @@ private struct StartHereRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(match.route.name)
                     .font(.subheadline.bold())
-                Text("\(Text("Destination:").bold()) \(direction.destination)")
+                Text("\(Text("→ ").bold()) \(direction.destination)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .truncationMode(.tail)
@@ -408,7 +404,7 @@ private struct HomeRouteActions: View {
     }
 }
 
-private struct RouteNumberChip: View {
+struct RouteNumberChip: View {
     let number: String
     let color: SavedRouteColor
     var compact = false
