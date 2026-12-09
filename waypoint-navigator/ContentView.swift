@@ -32,6 +32,9 @@ struct ContentView: View {
             navigation.reloadRoutes()
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
+        .sheet(item: $navigation.tripHistoryRequest) { request in
+            TripHistoryView(navigation: navigation, request: request)
+        }
         .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
             if let drive = navigation.activeDrive {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,

@@ -1,0 +1,536 @@
+import Foundation
+import MapKit
+import NavigationCore
+
+struct RouteDatabase: Sendable {
+    static let local = RouteDatabase(
+        databaseURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("waypoint-network.sqlite3"),
+        legacyRoutesURL: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("saved-routes.json"),
+        legacySnapshotURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("route-snapshot.json")
+    )
+
+    let databaseURL: URL
+    let legacyRoutesURL: URL
+    let legacySnapshotURL: URL
+
+    typealias Value = SQLiteDatabase.Value
+    private static let localAgency = Value.text("local")
+    private static let invalidRecord = SQLiteDatabase.Failure("A saved route contains invalid database records.")
+
+    func connection() throws -> SQLiteDatabase {
+        let db = try SQLiteDatabase(url: databaseURL)
+        try db.initialize(version: 3, schema: Self.schema) { version in
+            if version == 1 { try upgradeVersionOne(in: db) }
+            try db.script(Self.tripHistorySchema)
+        }
+        try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
+            let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
+            for record in try JSONDecoder().decode([LegacyRouteRecord].self, from: data) {
+                if reconciling {
+                    try reconcile(record, in: db)
+                } else {
+                    try write(record.route, to: db, importing: true)
+                }
+            }
+        }
+        return db
+    }
+
+    // Cutover and its marker commit together. A leftover source after an interruption is inert.
+    func importLegacyFile(at url: URL, marker: String, in db: SQLiteDatabase,
+                          importData: (Data) throws -> Void) throws {
+        let lookup = "SELECT 1 FROM migrations WHERE name = ?"
+        guard try db.query(lookup, [.text(marker)]).isEmpty else { return }
+        let imported = try db.transaction {
+            guard try db.query(lookup, [.text(marker)]).isEmpty else { return false }
+            let data: Data?
+            do { data = try Data(contentsOf: url) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                data = nil
+            }
+            if let data { try importData(data) }
+            try db.execute("INSERT INTO migrations VALUES (?)", [.text(marker)])
+            return data != nil
+        }
+        if imported {
+            // Keep a recovery copy. Failure to rename does not invalidate the committed import.
+            var backup = url.appendingPathExtension("migrated")
+            if FileManager.default.fileExists(atPath: backup.path) {
+                backup = url.appendingPathExtension(UUID().uuidString).appendingPathExtension("migrated")
+            }
+            try? FileManager.default.moveItem(at: url, to: backup)
+        }
+    }
+
+    private struct LegacyRouteRecord: Decodable {
+        let route: SavedRoute
+        let id: UUID?
+        let savedAt: Date?
+        enum Keys: String, CodingKey { case id, savedAt }
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: Keys.self)
+            id = try keys.decodeIfPresent(UUID.self, forKey: .id)
+            savedAt = try keys.decodeIfPresent(Date.self, forKey: .savedAt)
+            route = try SavedRoute(from: decoder)
+        }
+    }
+
+    private func reconcile(_ record: LegacyRouteRecord, in db: SQLiteDatabase) throws {
+        let route = record.route
+        if let id = record.id {
+            if let row = try db.query("SELECT archived, saved_at FROM routes WHERE id = ?", [.text(id.uuidString)]).first {
+                guard row[0].int == 0, let storedAt = row[1].double,
+                      let savedAt = record.savedAt, savedAt.timeIntervalSince1970 > storedAt else { return }
+            }
+        } else {
+            // The original importer generated IDs for these older records.
+            let matches = try db.query("SELECT 1 FROM routes WHERE number = ? AND name = ? LIMIT 1",
+                                       [.text(route.routeNumber), .text(route.name)])
+            if !matches.isEmpty { return }
+        }
+
+        // The legacy editor could replace a numbered route with a different UUID.
+        // Keep both identities for history and expose the most recently saved one.
+        let conflicts = route.routeNumber.isEmpty ? [] : try db.query("""
+            SELECT id, saved_at FROM routes WHERE number = ? COLLATE NOCASE AND id <> ? AND archived = 0
+            """, [.text(route.routeNumber), .text(route.id.uuidString)])
+        try write(route, to: db, importing: true)
+        if conflicts.isEmpty { return }
+        if let date = record.savedAt, conflicts.allSatisfy({ ($0[1].double ?? 0) < date.timeIntervalSince1970 }) {
+            for row in conflicts { try archive(row[0], in: db) }
+        } else {
+            try archive(.text(route.id.uuidString), in: db)
+        }
+    }
+
+    private func upgradeVersionOne(in db: SQLiteDatabase) throws {
+        try db.script(Self.versionTwoTables)
+        // Read one geometry or snapshot at a time, including retired versions and completed drives.
+        for key in try db.query("SELECT version_id, sequence FROM pattern_legs") {
+            guard let data = try db.query("SELECT projected_points FROM pattern_legs WHERE version_id = ? AND sequence = ?",
+                                          key).first?.first?.data else { throw Self.invalidRecord }
+            try writeLegPoints(JSONDecoder().decode([SavedMapPoint].self, from: data),
+                               version: key[0], sequence: key[1], in: db)
+        }
+        try db.script("ALTER TABLE pattern_legs DROP COLUMN projected_points")
+        for key in try db.query("SELECT id FROM navigation_plans") {
+            guard let data = try db.query("SELECT snapshot FROM navigation_plans WHERE id = ?", key).first?.first?.data
+            else { throw Self.invalidRecord }
+            let snapshot = try JSONDecoder().decode(RouteSnapshot.self, from: data)
+            try db.execute("UPDATE navigation_plans SET snapshot = ? WHERE id = ?",
+                           [.blob(try Self.encodePlan(snapshot)), key[0]])
+        }
+    }
+
+    func loadAll() throws -> [SavedRoute] {
+        let db = try connection()
+        // An old debug snapshot is independent of the route library. Keep the source
+        // file and allow the library to load even when that snapshot cannot decode.
+        try? SQLiteSnapshotStore(database: self).importLegacy(in: db)
+        return try db.transaction(writing: false) {
+            try db.query("""
+                SELECT r.id, r.number, r.name, r.saved_at, r.reverse_failure,
+                       COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
+                       COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+                FROM routes r JOIN route_families f ON f.id = r.family_id
+                WHERE r.archived = 0 ORDER BY r.rowid
+                """).map { row in
+                    guard let id = Self.uuid(row[0]), let number = row[1].string, let name = row[2].string,
+                          let date = row[3].double, let color = Self.color(row, at: 5) else { throw Self.invalidRecord }
+                    let patterns = try db.query("""
+                        SELECT p.pattern_key, v.id, v.manual_road_snapping, v.avoid_highways
+                        FROM patterns p JOIN pattern_versions v ON v.pattern_id = p.id AND v.is_current = 1
+                        WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
+                        """, [row[0]])
+                    guard let forward = patterns.first(where: { $0[0].string == "forward" }) else { throw Self.invalidRecord }
+                    let direction = try readDirection(forward[1], from: db)
+                    let reverse = try patterns.first(where: { $0[0].string == "reverse" })
+                        .map { try readDirection($0[1], from: db) }
+                    var names: [String: String] = [:]
+                    var spokenNames: [String: String] = [:]
+                    for translation in try db.query("""
+                        SELECT language_tag, display_name, spoken_name FROM route_names WHERE route_id = ?
+                        """, [row[0]]) {
+                        if let language = translation[0].string {
+                            names[language] = translation[1].string
+                            spokenNames[language] = translation[2].string
+                        }
+                    }
+                    return SavedRoute(id: id, routeNumber: number, name: name, color: color,
+                                      savedAt: Date(timeIntervalSince1970: date), waypoints: direction.waypoints,
+                                      polyline: direction.polyline, manualRoadSnapping: forward[2].int == 1,
+                                      drivingLegs: direction.drivingLegs, reverseDirection: reverse,
+                                      reverseFailure: row[4].string, avoidHighways: forward[3].int == 1,
+                                      names: names, spokenNames: spokenNames)
+                }
+        }
+    }
+
+    func save(_ route: SavedRoute) throws -> SavedRoute {
+        let db = try connection()
+        return try db.transaction {
+            var stored = route
+            stored.id = try existingID(for: route, in: db) ?? route.id
+            try write(stored, to: db, importing: false)
+            if let colors = try db.query("""
+                SELECT COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
+                       COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+                FROM routes r JOIN route_families f ON f.id = r.family_id WHERE r.id = ?
+                """, [.text(stored.id.uuidString)]).first {
+                stored.color = Self.color(colors, at: 0) ?? stored.color
+            }
+            return stored
+        }
+    }
+
+    private func existingID(for route: SavedRoute, in db: SQLiteDatabase) throws -> UUID? {
+        let routes = try db.query("SELECT id, number FROM routes WHERE archived = 0 ORDER BY rowid")
+        if routes.contains(where: { Self.uuid($0[0]) == route.id }) { return route.id }
+        return routes.first { $0[1].string?.caseInsensitiveCompare(route.routeNumber) == .orderedSame }
+            .flatMap { Self.uuid($0[0]) }
+    }
+
+    func archive(_ id: UUID) throws {
+        let db = try connection()
+        try db.transaction { try archive(.text(id.uuidString), in: db) }
+    }
+
+    private func archive(_ id: Value, in db: SQLiteDatabase) throws {
+        try db.execute("UPDATE routes SET archived = 1 WHERE id = ?", [id])
+        try db.execute("DELETE FROM recent_routes WHERE route_id = ?", [id])
+    }
+
+    func recentRouteIDs(defaults: UserDefaults = .standard) throws -> [UUID] {
+        let db = try connection()
+        try importRecentRoutes(defaults: defaults, in: db)
+        return try recentIDs(in: db)
+    }
+
+    private func importRecentRoutes(defaults: UserDefaults, in db: SQLiteDatabase) throws {
+        let marker = "SELECT 1 FROM migrations WHERE name = 'recent-route-activity-v1'"
+        if try db.query(marker).isEmpty {
+            try db.transaction {
+                guard try db.query(marker).isEmpty else { return }
+                let ids = defaults.stringArray(forKey: "recentRouteActivity") ?? []
+                for id in ids.prefix(24).reversed() {
+                    try insertActivity(id, in: db)
+                }
+                try db.execute("INSERT INTO migrations VALUES ('recent-route-activity-v1')")
+            }
+        }
+    }
+
+    func recordActivity(_ id: UUID) throws -> [UUID] {
+        // Import the old list before a drive or edit can change its order.
+        let db = try connection()
+        try importRecentRoutes(defaults: .standard, in: db)
+        return try db.transaction {
+            try insertActivity(id.uuidString, in: db)
+            try db.execute("""
+                DELETE FROM recent_routes WHERE position NOT IN
+                    (SELECT position FROM recent_routes ORDER BY position DESC LIMIT 24)
+                """)
+            return try recentIDs(in: db)
+        }
+    }
+
+    private func insertActivity(_ id: String, in db: SQLiteDatabase) throws {
+        try db.execute("""
+            INSERT OR REPLACE INTO recent_routes(route_id) SELECT id FROM routes WHERE id = ? AND archived = 0
+            """, [.text(id)])
+    }
+
+    private func recentIDs(in db: SQLiteDatabase) throws -> [UUID] {
+        try db.query("""
+            SELECT route_id FROM recent_routes JOIN routes ON routes.id = route_id
+            WHERE archived = 0 ORDER BY position DESC
+            """).compactMap { Self.uuid($0[0]) }
+    }
+
+    private func write(_ route: SavedRoute, to db: SQLiteDatabase, importing: Bool) throws {
+        let id = Value.text(route.id.uuidString)
+        let routes = try db.query("SELECT id, number FROM routes WHERE archived = 0")
+        if !importing {
+            for row in routes where row[0].string != id.string &&
+                row[1].string?.caseInsensitiveCompare(route.routeNumber) == .orderedSame {
+                try archive(row[0], in: db)
+            }
+        }
+
+        try db.execute("INSERT OR IGNORE INTO agencies VALUES (?, ?, NULL, ?)",
+                       [Self.localAgency, .text("Local routes"), .text(TimeZone.current.identifier)])
+        let number = RouteNumberParts(route.routeNumber)
+        let base = number.digits.isEmpty ? route.routeNumber.uppercased() : number.prefix + number.digits
+        let family = Value.text(base.isEmpty ? route.id.uuidString : base)
+        let color = [route.color.red, route.color.green, route.color.blue, route.color.alpha].map(Value.real)
+        try db.execute("INSERT OR IGNORE INTO route_families VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [family, Self.localAgency, .text(base.isEmpty ? route.id.uuidString : base)] + color)
+
+        let previous = try db.query("""
+            SELECT r.family_id, COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
+                   COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+            FROM routes r JOIN route_families f ON f.id = r.family_id WHERE r.id = ?
+            """, [id]).first
+        let shared = try db.query("SELECT red, green, blue, alpha FROM route_families WHERE id = ?", [family]).first
+        var legacyColor: [Value] = Array(repeating: .null, count: 4)
+        if let shared, Self.color(shared, at: 0) != route.color {
+            if importing || (previous?[0].string == family.string && previous.flatMap({ Self.color($0, at: 1) }) == route.color) {
+                legacyColor = color
+            } else if previous?[0].string == family.string {
+                try db.execute("UPDATE route_families SET red = ?, green = ?, blue = ?, alpha = ? WHERE id = ?", color + [family])
+                try db.execute("""
+                    UPDATE routes SET legacy_red = NULL, legacy_green = NULL, legacy_blue = NULL, legacy_alpha = NULL
+                    WHERE family_id = ?
+                    """, [family])
+            }
+        }
+        try db.execute("""
+            INSERT INTO routes (id, family_id, number, name, saved_at, reverse_failure,
+                                legacy_red, legacy_green, legacy_blue, legacy_alpha)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET family_id=excluded.family_id, number=excluded.number, name=excluded.name,
+                saved_at=excluded.saved_at, reverse_failure=excluded.reverse_failure, archived=0,
+                legacy_red=excluded.legacy_red, legacy_green=excluded.legacy_green,
+                legacy_blue=excluded.legacy_blue, legacy_alpha=excluded.legacy_alpha
+            """, [id, family, .text(route.routeNumber), .text(route.name), .real(route.savedAt.timeIntervalSince1970),
+                  Self.text(route.reverseFailure)] + legacyColor)
+
+        try db.execute("DELETE FROM route_names WHERE route_id = ?", [id])
+        try db.executeMany("INSERT OR REPLACE INTO route_names VALUES (?, ?, ?, ?)",
+                           Set(route.names.keys).union(route.spokenNames.keys).sorted().map { language in
+                               [id, .text(language), Self.text(route.names[language]), Self.text(route.spokenNames[language])]
+                           })
+
+        // Capture existing route-local identity before retiring the current versions.
+        var links: [UUID: Value] = [:]
+        for row in try db.query("""
+            SELECT s.editor_waypoint_id, l.waypoint_id
+            FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
+            JOIN pattern_versions v ON v.id = s.version_id AND v.is_current = 1
+            JOIN patterns p ON p.id = v.pattern_id WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
+            """, [id]) {
+            if let uuid = Self.uuid(row[0]) { links[uuid] = row[1] }
+        }
+        let originalLinks = links
+        for waypoint in route.waypoints + (route.reverseDirection?.waypoints ?? []) {
+            guard let managedID = waypoint.managedWaypointID else { continue }
+            let value = Value.text(managedID.uuidString)
+            if originalLinks[waypoint.id]?.string != value.string { links[waypoint.id] = value }
+        }
+        try writeDirection(route.forwardDirection, reversed: false, route: route, links: &links, to: db)
+        if let reverse = route.reverseDirection {
+            try writeDirection(reverse, reversed: true, route: route, links: &links, to: db)
+        } else {
+            try db.execute("""
+                UPDATE pattern_versions SET is_current = 0 WHERE is_current = 1 AND pattern_id IN
+                    (SELECT id FROM patterns WHERE route_id = ? AND pattern_key = 'reverse')
+                """, [id])
+        }
+    }
+
+    private func writeDirection(_ direction: SavedRouteDirection, reversed: Bool, route: SavedRoute,
+                                links: inout [UUID: Value], to db: SQLiteDatabase) throws {
+        let key = reversed ? "reverse" : "forward"
+        let pattern = Value.text("\(route.id.uuidString)/\(key)")
+        let version = Value.text(UUID().uuidString)
+        try db.execute("INSERT OR IGNORE INTO patterns VALUES (?, ?, ?, ?)",
+                       [pattern, .text(route.id.uuidString), .text(key), .integer(reversed ? 1 : 0)])
+        try db.execute("UPDATE pattern_versions SET is_current = 0 WHERE pattern_id = ? AND is_current = 1", [pattern])
+        try db.execute("""
+            INSERT INTO pattern_versions
+            VALUES (?, ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM pattern_versions WHERE pattern_id = ?), 1, ?, ?, ?)
+            """, [version, pattern, pattern, Self.text(direction.waypoints.last?.title),
+                  .integer(route.manualRoadSnapping ? 1 : 0), .integer(route.avoidHighways ? 1 : 0)])
+        if let terminal = direction.waypoints.last {
+            try db.executeMany("INSERT OR REPLACE INTO pattern_headsigns VALUES (?, ?, ?, NULL)",
+                               terminal.names.sorted(by: { $0.key < $1.key }).filter { $0.key != "default" }.map {
+                                   [version, .text($0.key), .text($0.value)]
+                               })
+        }
+        for (index, waypoint) in direction.waypoints.enumerated() {
+            let match = links[waypoint.id] ?? waypoint.managedWaypointID.map { Value.text($0.uuidString) }
+            let location = try location(for: waypoint, linkedTo: match, database: db)
+            // Preserve old editor IDs, including the forward/reverse pairing. Navigation
+            // still uses those IDs per route while the network uses the separate location.
+            links[waypoint.id] = location.waypoint
+            let sequence = Value.integer(Int64(index))
+            try db.execute("""
+                INSERT INTO pattern_stops (version_id, stop_sequence, visit_id, editor_waypoint_id, location_id,
+                                           latitude, longitude, title, leg_time, estimated_arrival, planned_dwell_s,
+                                           pin_latitude, pin_longitude)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [version, sequence, .text("\(pattern.string ?? key)/\(waypoint.id.uuidString)/\(index)"),
+                      .text(waypoint.id.uuidString), location.id, .real(waypoint.latitude), .real(waypoint.longitude),
+                      Self.text(waypoint.title), Self.real(waypoint.travelTimeFromPrevious),
+                      Self.real(waypoint.estimatedArrival?.timeIntervalSince1970),
+                      .integer(Int64(waypoint.plannedDwellSeconds)), Self.real(waypoint.requestedCoordinate?.latitude),
+                      Self.real(waypoint.requestedCoordinate?.longitude)])
+            try db.executeMany("INSERT OR REPLACE INTO pattern_stop_names VALUES (?, ?, ?, ?, NULL)",
+                               waypoint.names.sorted(by: { $0.key < $1.key }).map {
+                                   [version, sequence, .text($0.key), .text($0.value)]
+                               })
+        }
+        for (index, leg) in direction.drivingLegs.enumerated() {
+            let sequence = Value.integer(Int64(index))
+            try db.execute("INSERT INTO pattern_legs VALUES (?, ?, ?, ?, ?, ?)",
+                           [version, sequence, .text(leg.fromWaypointID.uuidString), .text(leg.toWaypointID.uuidString),
+                            .real(leg.distance), .real(leg.travelTime)])
+            try writeLegPoints(leg.points, version: version, sequence: sequence, in: db)
+        }
+        try db.executeMany("INSERT INTO shape_points VALUES (?, ?, ?, ?)",
+                           direction.polyline.enumerated().lazy.map { index, point in
+                               [version, .integer(Int64(index)), .real(point.latitude), .real(point.longitude)]
+                           })
+        try db.executeMany("INSERT INTO pattern_reviews VALUES (?, ?, ?)",
+                           direction.reviewStopIDs.enumerated().map { [version, .integer(Int64($0.offset)), .text($0.element.uuidString)] })
+    }
+
+    private func writeLegPoints(_ points: [SavedMapPoint], version: Value, sequence: Value, in db: SQLiteDatabase) throws {
+        try db.executeMany("INSERT INTO leg_points VALUES (?, ?, ?, ?, ?)", points.enumerated().lazy.map { index, point in
+            [version, sequence, .integer(Int64(index)), .real(point.x), .real(point.y)]
+        })
+    }
+
+    private func location(for waypoint: SavedWaypoint, linkedTo existing: Value?, database db: SQLiteDatabase) throws
+        -> (id: Value, waypoint: Value) {
+        let latitude = waypoint.requestedCoordinate?.latitude ?? waypoint.latitude
+        let longitude = waypoint.requestedCoordinate?.longitude ?? waypoint.longitude
+        let coordinate: [Value] = [.real(latitude), .real(longitude)]
+        let matches = try db.query("""
+            SELECT id, waypoint_id FROM waypoint_locations WHERE latitude = ? AND longitude = ? ORDER BY rowid
+            """, coordinate)
+        if let match = matches.first(where: { existing == nil || $0[1].string == existing?.string }) {
+            return (match[0], match[1])
+        }
+        if let existing {
+            let close = try nearbyLocations(latitude: latitude, longitude: longitude, radius: 5, in: db)
+            if let match = close.first(where: { $0.waypointID.uuidString == existing.string }) {
+                return (.text(match.locationID), existing)
+            }
+        }
+        let waypointID = existing ?? .text(UUID().uuidString)
+        if try db.query("SELECT 1 FROM waypoints WHERE id = ?", [waypointID]).isEmpty {
+            try db.execute("INSERT INTO waypoints (id, default_name) VALUES (?, ?)", [waypointID, Self.text(waypoint.title)])
+            try db.executeMany("INSERT OR REPLACE INTO waypoint_names VALUES (?, ?, ?, NULL)",
+                               waypoint.names.sorted(by: { $0.key < $1.key }).filter { $0.key != "default" }.map {
+                                   [waypointID, .text($0.key), .text($0.value)]
+                               })
+        }
+        let location = Value.text(UUID().uuidString)
+        try db.execute("INSERT INTO waypoint_locations (id, waypoint_id, latitude, longitude) VALUES (?, ?, ?, ?)",
+                       [location, waypointID] + coordinate)
+        return (location, waypointID)
+    }
+
+    private func readDirection(_ version: Value, from db: SQLiteDatabase) throws -> SavedRouteDirection {
+        let names = Dictionary(grouping: try db.query("""
+            SELECT stop_sequence, language_tag, display_name FROM pattern_stop_names WHERE version_id = ?
+            """, [version]), by: { $0[0].int })
+        let waypoints = try db.query("""
+            SELECT stop_sequence, editor_waypoint_id, s.latitude, s.longitude, title, leg_time, estimated_arrival,
+                   planned_dwell_s, pin_latitude, pin_longitude, l.waypoint_id
+            FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
+            WHERE version_id = ? ORDER BY stop_sequence
+            """, [version]).map { row in
+                guard let id = Self.uuid(row[1]), let lat = row[2].double, let lon = row[3].double else {
+                    throw Self.invalidRecord
+                }
+                var translations: [String: String] = [:]
+                for entry in names[row[0].int] ?? [] {
+                    if let language = entry[1].string, let name = entry[2].string { translations[language] = name }
+                }
+                let pin = row[8].double.flatMap { latitude in
+                    row[9].double.map { SavedCoordinate(CLLocationCoordinate2D(latitude: latitude, longitude: $0)) }
+                }
+                return SavedWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
+                                     title: row[4].string, travelTimeFromPrevious: row[5].double,
+                                     estimatedArrival: row[6].double.map(Date.init(timeIntervalSince1970:)), names: translations,
+                                     plannedDwellSeconds: Int(row[7].int ?? 0), requestedCoordinate: pin, managedWaypointID: Self.uuid(row[10]))
+            }
+        let points = try db.query("""
+            SELECT latitude, longitude FROM shape_points WHERE version_id = ? ORDER BY sequence
+            """, [version]).map { row in
+                guard let lat = row[0].double, let lon = row[1].double else { throw Self.invalidRecord }
+                return SavedCoordinate(CLLocationCoordinate2D(latitude: lat, longitude: lon))
+            }
+        let legs = try db.query("""
+            SELECT from_waypoint_id, to_waypoint_id, distance_m, travel_time_s, sequence
+            FROM pattern_legs WHERE version_id = ? ORDER BY sequence
+            """, [version]).map { row in
+                guard let from = Self.uuid(row[0]), let to = Self.uuid(row[1]), let distance = row[2].double,
+                      let travelTime = row[3].double else { throw Self.invalidRecord }
+                let points = try db.query("""
+                    SELECT x, y FROM leg_points WHERE version_id = ? AND leg_sequence = ? ORDER BY point_sequence
+                    """, [version, row[4]]).map { point in
+                        guard let x = point[0].double, let y = point[1].double else { throw Self.invalidRecord }
+                        return SavedMapPoint(MKMapPoint(x: x, y: y))
+                    }
+                return SavedDrivingLeg(fromWaypointID: from, toWaypointID: to,
+                                       points: points,
+                                       distance: distance, travelTime: travelTime)
+            }
+        let reviews = try db.query("""
+            SELECT editor_waypoint_id FROM pattern_reviews WHERE version_id = ? ORDER BY sequence
+            """, [version]).map { row in
+                guard let id = Self.uuid(row[0]) else { throw Self.invalidRecord }
+                return id
+            }
+        return SavedRouteDirection(waypoints: waypoints, polyline: points, drivingLegs: legs, reviewStopIDs: reviews)
+    }
+
+    private static func uuid(_ value: Value) -> UUID? { value.string.flatMap(UUID.init(uuidString:)) }
+    static func text(_ string: String?) -> Value { string.map(Value.text) ?? .null }
+    static func real(_ number: Double?) -> Value { number.map(Value.real) ?? .null }
+
+    private static func color(_ row: [Value], at index: Int) -> SavedRouteColor? {
+        guard let red = row[index].double, let green = row[index + 1].double,
+              let blue = row[index + 2].double, let alpha = row[index + 3].double else { return nil }
+        return SavedRouteColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+}
+
+/// A location can be suggested for grouping while the route keeps its own exact navigation point.
+struct NearbyWaypoint: Identifiable {
+    var id: UUID { waypointID }
+    let waypointID: UUID
+    let locationID: String
+    let name: String?
+    let distance: Double
+}
+
+extension RouteDatabase {
+    func nearbyWaypoints(at coordinate: CLLocationCoordinate2D) throws -> [NearbyWaypoint] {
+        var seen = Set<UUID>()
+        return try nearbyLocations(latitude: coordinate.latitude, longitude: coordinate.longitude,
+                                   radius: 50, in: connection()).filter { seen.insert($0.waypointID).inserted }
+    }
+
+    private func nearbyLocations(latitude: Double, longitude: Double, radius: Double, in db: SQLiteDatabase)
+        throws -> [NearbyWaypoint] {
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        guard CLLocationCoordinate2DIsValid(coordinate) else { return [] }
+        let latPadding = radius / 110_000
+        let lonPadding = min(180, latPadding / max(0.000001, cos(latitude * .pi / 180)))
+        let west = longitude - lonPadding
+        let east = longitude + lonPadding
+        let origin = CLLocation(latitude: latitude, longitude: longitude)
+        return try db.query("""
+            SELECT l.id, w.id, w.default_name, l.latitude, l.longitude
+            FROM waypoint_location_index i JOIN waypoint_locations l ON l.rowid = i.row_id
+            JOIN waypoints w ON w.id = l.waypoint_id
+            WHERE i.south <= ?1 AND i.north >= ?2
+              AND ((i.west <= ?3 AND i.east >= ?4) OR i.west <= ?3 - 360 OR i.east >= ?4 + 360)
+            """, [.real(latitude + latPadding), .real(latitude - latPadding), .real(east), .real(west)])
+            .compactMap { row -> NearbyWaypoint? in
+                guard let id = Self.uuid(row[1]), let location = row[0].string, let lat = row[3].double,
+                      let lon = row[4].double else { return nil }
+                let distance = origin.distance(from: CLLocation(latitude: lat, longitude: lon))
+                guard distance <= radius else { return nil }
+                return NearbyWaypoint(waypointID: id, locationID: location, name: row[2].string, distance: distance)
+            }
+            .sorted { ($0.distance, $0.locationID) < ($1.distance, $1.locationID) }
+    }
+}

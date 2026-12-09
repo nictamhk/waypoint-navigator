@@ -21,6 +21,9 @@ struct DriveActivityTests {
         changed.status = .offRoute
         #expect(changed.needsUpdate(after: initial))
         changed = initial
+        changed.destinationTimeZoneIdentifier = "America/Toronto"
+        #expect(changed.needsUpdate(after: initial))
+        changed = initial
         changed.updated.addTimeInterval(60)
         #expect(changed.needsUpdate(after: initial))
     }

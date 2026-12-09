@@ -27,6 +27,7 @@ struct WaypointMapView: View {
     @State private var includesRoutePrefix = false
     @State private var includesRouteSuffix = false
     @State private var routeNameInput = ""
+    @State private var localizedRouteNames: [String: String] = [:]
     @State private var selectedRouteColor: Color = .blue
     @State private var routeSummaryColor = Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
     @State private var routeCreationMode: RouteCreationMode = .manual
@@ -136,8 +137,10 @@ struct WaypointMapView: View {
         }
         .sheet(isPresented: $isShowingSaveForm) { saveRouteForm }
         .sheet(item: $editingWaypoint) { waypoint in
-            WaypointNameEditor(waypoint: waypoint) { title, overrides in
-                routeViewModel.updateWaypointNames(id: waypoint.id, title: title, overrides: overrides)
+            WaypointNameEditor(waypoint: waypoint, allowsDwell: routeViewModel.markerKind(for: waypoint).isIntermediate) {
+                title, overrides, dwell, sharedID in
+                routeViewModel.updateWaypointNames(id: waypoint.id, title: title, overrides: overrides,
+                                                   plannedDwellSeconds: dwell, managedWaypointID: sharedID)
                 editingWaypoint = nil
             }
         }
@@ -148,6 +151,14 @@ struct WaypointMapView: View {
             openRouteEditor()
             focusMap(onWaypoints: routeViewModel.waypoints)
             navigation.consumeEditRequest(request)
+        }
+        .onChange(of: navigation.plannerEntryRequest?.id, initial: true) { _, id in
+            guard let request = navigation.plannerEntryRequest, request.id == id else { return }
+            switch request.mode {
+            case .manual: resetPlanner(to: .manual)
+            case .automatic: resetPlanner(to: .automatic)
+            }
+            navigation.consumePlannerEntryRequest(request)
         }
         .alert("OSM Data Unavailable", isPresented: $isShowingOSMFailureAlert) {
             Button("Retry OSM Fetch") { generateAutomaticRoute() }
@@ -588,7 +599,9 @@ struct WaypointMapView: View {
             if !isSelected { resetPlanner(to: mode) }
         } label: {
             VStack(spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
+                Text(title)
+                    .font(.title3.weight(isSelected ? .bold : .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                 Text(subtitle)
                     .font(.caption2.smallCaps().weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -597,7 +610,12 @@ struct WaypointMapView: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 9).fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9)
+                                .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
+                        }
                 }
             }
             .contentShape(Rectangle())
@@ -1395,6 +1413,7 @@ struct WaypointMapView: View {
         isConfirmingRouteOverwrite = false
         configureRouteNumberFields(from: routeIdentity.number)
         routeNameInput = routeIdentity.name
+        localizedRouteNames = routeIdentity.names.values
         selectedRouteColor = routeIdentity.color.swiftUIColor
         isShowingSaveForm = true
     }
@@ -1493,7 +1512,7 @@ struct WaypointMapView: View {
                 Image(systemName: "pencil.circle").font(.title3)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Edit stop names")
+            .accessibilityLabel("Edit waypoint")
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text(index == 0 ? "Start" : routeViewModel.estimatedLegTime(at: index).map { "Leg · \(formattedDuration($0))" } ?? "Leg · pending")
@@ -1570,6 +1589,12 @@ struct WaypointMapView: View {
                 Section("Route Name") {
                     TextField("Name", text: $routeNameInput)
                         .textInputAutocapitalization(.words)
+                    TextField("English name (optional)", text: Binding(
+                        get: { localizedRouteNames["en"] ?? "" }, set: { localizedRouteNames["en"] = $0 }
+                    ))
+                    TextField("French name (optional)", text: Binding(
+                        get: { localizedRouteNames["fr"] ?? "" }, set: { localizedRouteNames["fr"] = $0 }
+                    ))
                     Button {
                         generateRouteNameSuggestion()
                     } label: {
@@ -1664,7 +1689,9 @@ struct WaypointMapView: View {
         let name = routeNameInput
         let color = savedRouteColor(from: selectedRouteColor)
         Task {
-            await routeViewModel.saveRoute(routeNumber: number, name: name, color: color)
+            let translations = localizedRouteNames.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.value.isEmpty }
+            await routeViewModel.saveRoute(routeNumber: number, name: name, color: color, localizedNames: translations)
             if let savedRoute = routeViewModel.savedRoute {
                 provisionalIdentity = DriveIdentity(route: savedRoute)
             }

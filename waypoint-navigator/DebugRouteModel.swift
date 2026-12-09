@@ -52,7 +52,7 @@ final class DebugRouteModel {
     init(acquisitionTimeout: TimeInterval = 20,
          sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)? = nil) {
         driveSession = DriveSessionModel(acquisitionTimeout: acquisitionTimeout, sourceFactory: sourceFactory)
-        let store = try? FileSnapshotStore.defaultStore()
+        let store = SQLiteSnapshotStore(database: .local)
         manager = RouteManager(provider: MapKitDirectionsProvider(), store: store)
     }
 

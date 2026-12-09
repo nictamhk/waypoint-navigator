@@ -102,46 +102,10 @@ public enum OSMCache {
 
     public static let retentionDays = 30
     public static let maximumAreaResponseBytes: Int64 = 16 * 1024 * 1024
-    private static let areaBudget: Int64 = 150 * 1024 * 1024
-    private static let lifetime = TimeInterval(retentionDays * 24 * 3600)
-    private static let lock = NSLock()
-
-    static var queryDirectory: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("overpass", isDirectory: true)
-    }
-
-    private static var areaDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OSMAreaCache-v1", isDirectory: true)
-    }
-
-    private struct Entry {
-        let url: URL
-        let size: Int64
-        let expiry: Date
-    }
-
-    private static func entries(in directory: URL) -> [Entry] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
-                                                                  options: [.skipsHiddenFiles])) ?? []
-        return files.compactMap { file in
-            guard file.pathExtension == "json", let values = try? file.resourceValues(forKeys: keys),
-                  values.isRegularFile == true, let date = values.contentModificationDate else { return nil }
-            return Entry(url: file, size: Int64(values.fileSize ?? 0), expiry: date.addingTimeInterval(lifetime))
-        }
-    }
+    private static let store = OSMCacheStore.local
 
     public static func usage(now: Date = .now) -> Usage {
-        lock.withLock {
-            let area = entries(in: areaDirectory)
-            let all = area + entries(in: queryDirectory)
-            return Usage(bytes: all.reduce(0) { $0 + $1.size }, responses: all.count,
-                         areaCells: area.filter { $0.expiry > now }.count,
-                         expiredResponses: all.filter { $0.expiry <= now }.count,
-                         nextExpiry: all.lazy.map(\.expiry).filter { $0 > now }.min())
-        }
+        (try? store.usage(now: now)) ?? Usage(bytes: 0, responses: 0, areaCells: 0, expiredResponses: 0, nextExpiry: nil)
     }
 
     public static func missingCells(near location: GeoCoordinate, now: Date = .now) -> [OSMAreaCell] {
@@ -153,77 +117,36 @@ public enum OSMCache {
     }
 
     public static func coverage(now: Date = .now) -> [Coverage] {
-        lock.withLock {
-            entries(in: areaDirectory).compactMap { entry in
-                guard entry.expiry > now,
-                      let cell = OSMAreaCell(identifier: entry.url.deletingPathExtension().lastPathComponent)
-                else { return nil }
-                return Coverage(cell: cell, bytes: entry.size, expiresAt: entry.expiry)
-            }
-            .sorted { $0.expiresAt > $1.expiresAt }
-        }
+        (try? store.coverage(now: now)) ?? []
     }
 
     static func availableCells(now: Date = .now) -> Set<OSMAreaCell> {
-        lock.withLock {
-            Set(entries(in: areaDirectory).compactMap { entry in
-                guard entry.expiry > now else { return nil }
-                return OSMAreaCell(identifier: entry.url.deletingPathExtension().lastPathComponent)
-            })
-        }
+        Set(coverage(now: now).map(\.cell))
     }
 
     static func response(in cell: OSMAreaCell) -> Data? {
-        lock.withLock { freshData(at: areaURL(cell)) }
+        try? store.response(key: cell.identifier, kind: .area, now: .now)
     }
 
     static func removeInvalidResponse(in cell: OSMAreaCell) {
-        lock.withLock {
-            let url = areaURL(cell)
-            if let current = freshData(at: url), (try? OSMFeatureProvider.responseElements(current)) == nil {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+        try? store.removeInvalidArea(key: cell.identifier, now: .now)
     }
 
-    static func freshData(at url: URL, now: Date = .now) -> Data? {
-        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
-              let date = values.contentModificationDate, date.addingTimeInterval(lifetime) > now else { return nil }
-        return try? Data(contentsOf: url)
+    static func queryResponse(key: String) -> Data? {
+        try? store.response(key: key, kind: .query, now: .now)
     }
 
-    private static func areaURL(_ cell: OSMAreaCell) -> URL {
-        areaDirectory.appendingPathComponent(cell.identifier + ".json")
+    static func storeQueryResponse(_ data: Data, key: String) {
+        try? store.put(data, key: key, kind: .query, fetchedAt: .now)
     }
 
     static func storeAreaData(_ data: Data, for cell: OSMAreaCell) throws {
-        guard Int64(data.count) <= maximumAreaResponseBytes else { throw OSMFeatureProviderError.invalidResponse }
+        guard data.count <= maximumAreaResponseBytes else { throw OSMFeatureProviderError.invalidResponse }
         _ = try OSMFeatureProvider.responseElements(data)
-        try lock.withLock {
-            var directory = areaDirectory
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var resource = URLResourceValues()
-            resource.isExcludedFromBackup = true
-            try directory.setResourceValues(resource)
-            try data.write(to: areaURL(cell), options: .atomic)
-            trimArea(now: .now)
-        }
+        try store.put(data, key: cell.identifier, kind: .area, fetchedAt: .now)
     }
 
     public static func prune(now: Date = .now) {
-        lock.withLock {
-            trimArea(now: now)
-            for entry in entries(in: queryDirectory) where entry.expiry <= now {
-                try? FileManager.default.removeItem(at: entry.url)
-            }
-        }
-    }
-
-    private static func trimArea(now: Date) {
-        let area = entries(in: areaDirectory).sorted { $0.expiry < $1.expiry }
-        var remaining = area.reduce(0) { $0 + $1.size }
-        for entry in area where entry.expiry <= now || remaining > areaBudget {
-            if (try? FileManager.default.removeItem(at: entry.url)) != nil { remaining -= entry.size }
-        }
+        try? store.prune(now: now)
     }
 }

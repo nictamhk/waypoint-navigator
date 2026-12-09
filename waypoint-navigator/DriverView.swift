@@ -227,6 +227,7 @@ struct DriverView: View {
     }
 
     private var nextStopHeading: String {
+        if session.activeStopover != nil && !offRoute { return "PLANNED STOPOVER" }
         guard offRoute else { return "NEXT STOP" }
         if provisionalProgress != nil { return "NEXT IF REJOINING HERE" }
         return session.lastReliableProgress == nil ? "NEXT STOP" : "LAST CONFIRMED NEXT STOP"
@@ -256,7 +257,12 @@ struct DriverView: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.72)
                 .fixedSize(horizontal: false, vertical: true)
-            if let nextTargetDistance {
+            if let stopover = session.activeStopover, !offRoute {
+                let resumeTime = session.calibratedArrival(stopover.baselineDeparture)
+                Text("Planned departure · \(resumeTime.formatted(date: .omitted, time: .shortened))")
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else if let nextTargetDistance {
                 Text("\(formattedDistance(nextTargetDistance)) | \(formattedMinutes(nextTargetTimeRemaining))")
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.secondary)

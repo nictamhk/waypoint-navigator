@@ -187,19 +187,25 @@ struct PassengerPanel: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if next || terminus {
+                    let scheduledTime = arrivalTime(baseline, atDestination: terminus)
                     if changed {
-                        Text("ETA \(baseline.formatted(date: .omitted, time: .shortened))")
+                        Text("ETA \(scheduledTime)")
                             .strikethrough().font(.subheadline).foregroundStyle(.secondary)
                     }
                     Text(deviation == nil
-                         ? "Scheduled \(baseline.formatted(date: .omitted, time: .shortened))"
-                         : "ETA \(adjusted.formatted(date: .omitted, time: .shortened))")
+                         ? "Scheduled \(scheduledTime)"
+                         : "ETA \(arrivalTime(adjusted, atDestination: terminus))")
                         .font(next ? .title2.bold() : .headline).foregroundStyle(tint)
                 }
             }
             .padding(.leading, 28)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func arrivalTime(_ date: Date, atDestination: Bool) -> String {
+        if atDestination { return DestinationETATime.format(date, in: session.destinationTimeZone) }
+        return date.formatted(date: .omitted, time: .shortened)
     }
 
     private func minutes(_ arrival: Date, from reference: Date) -> String {

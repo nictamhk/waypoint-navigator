@@ -150,7 +150,10 @@ final class RouteViewModel {
     }
 
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
-    var totalTravelTime: TimeInterval { legs.reduce(0) { $0 + $1.travelTime } }
+    var totalTravelTime: TimeInterval {
+        legs.reduce(0) { $0 + $1.travelTime }
+            + intermediateDwellDuration(in: waypoints, seconds: \.plannedDwellSeconds)
+    }
 
     /// Reuses the calculated timetable when the drive starts in its departure minute.
     func prepareDrive(in session: DriveSessionModel, liveGPS: Bool = true,
@@ -246,6 +249,7 @@ final class RouteViewModel {
         // A reversed preset has valid original waypoint IDs but its original schedule no longer
         // applies. Only carry its stored ETAs forward when the current order matches the saved one.
         let isOriginalPresetOrder = activeSavedWaypoints?.map(\.id) == waypoints.map(\.id)
+            && activeSavedWaypoints?.map(\.plannedDwellSeconds) == waypoints.map(\.plannedDwellSeconds)
         let departure = requestedDeparture
             ?? (isOriginalPresetOrder ? waypoints.first.flatMap { savedWaypointByID[$0.id]?.estimatedArrival } : nil)
             ?? .now
@@ -286,9 +290,12 @@ final class RouteViewModel {
                 ? savedWaypointByID[navigationWaypoints[index].id]?.estimatedArrival
                 : nil
             let arrival = savedArrival ?? departure.addingTimeInterval(offset)
+            let dwell = index > 0 && index < waypoints.count - 1 ? waypoints[index].plannedDwellSeconds : 0
+            let leave = arrival.addingTimeInterval(TimeInterval(dwell))
             stops.append(StopPlan(waypointID: navigationWaypoints[index].id, index: index,
                                   chainage: chainage, baselineOffset: arrival.timeIntervalSince(departure),
-                                  baselineArrival: arrival))
+                                  baselineArrival: arrival, baselineDeparture: leave))
+            offset += TimeInterval(dwell)
         }
 
         var warnings: [RouteWarning] = []
@@ -326,7 +333,7 @@ final class RouteViewModel {
         if index > 0 {
             for legIndex in 1...index {
                 guard let legTime = estimatedLegTime(at: legIndex) else { return nil }
-                elapsed += legTime
+                elapsed += legTime + (legIndex > 1 ? TimeInterval(waypoints[legIndex - 1].plannedDwellSeconds) : 0)
             }
         }
         return (departure ?? calculatedStartETA ?? .now).addingTimeInterval(elapsed)
@@ -486,7 +493,8 @@ final class RouteViewModel {
         }
         if manualRoadSnappingEnabled { manualPins[id] = coordinate }
         waypoints[index] = MapWaypoint(id: id, coordinate: coordinate,
-                                       title: waypoint.title, names: waypoint.names)
+                                       title: waypoint.title, names: waypoint.names,
+                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID)
         legCache = legCache.filter { $0.key.from != id && $0.key.to != id }
         // The prefix algorithm identifies changes by ID. Truncate its
         // reusable prefix at the changed coordinate as well.
@@ -511,7 +519,8 @@ final class RouteViewModel {
         guard currentPin.latitude == requestedCoordinate.latitude,
               currentPin.longitude == requestedCoordinate.longitude else { return }
         waypoints[index] = MapWaypoint(id: id, coordinate: current.coordinate,
-                                        title: resolved?.title ?? fallback, names: resolved?.names ?? [:])
+                                        title: resolved?.title ?? fallback, names: resolved?.names ?? [:],
+                                        plannedDwellSeconds: current.plannedDwellSeconds, managedWaypointID: current.managedWaypointID)
     }
 
     /// Used by manual map pins and Regular automatic endpoints.
@@ -613,7 +622,8 @@ final class RouteViewModel {
 
     /// Empty override values remove only that language. The default title remains
     /// available as a fallback; untouched languages, identity and geometry are preserved.
-    func updateWaypointNames(id: UUID, title: String, overrides: [String: String]) {
+    func updateWaypointNames(id: UUID, title: String, overrides: [String: String],
+                             plannedDwellSeconds: Int? = nil, managedWaypointID: UUID? = nil) {
         guard let index = waypoints.firstIndex(where: { $0.id == id }) else { return }
         let waypoint = waypoints[index]
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -627,14 +637,17 @@ final class RouteViewModel {
             names[key] = cleaned.isEmpty ? nil : cleaned
         }
         names["default"] = displayTitle
-        guard displayTitle != waypoint.title || names != waypoint.names else { return }
+        let dwell = max(0, plannedDwellSeconds ?? waypoint.plannedDwellSeconds)
+        let sharedID = managedWaypointID ?? waypoint.managedWaypointID
+        guard displayTitle != waypoint.title || names != waypoint.names || dwell != waypoint.plannedDwellSeconds ||
+                sharedID != waypoint.managedWaypointID else { return }
         recordWaypointEdit()
         if savedRoute != nil || loadedPreset != nil {
             savedRoute = nil
             saveMessage = nil
         }
         waypoints[index] = MapWaypoint(id: waypoint.id, coordinate: waypoint.coordinate,
-                                        title: displayTitle, names: names)
+                                        title: displayTitle, names: names, plannedDwellSeconds: dwell, managedWaypointID: sharedID)
     }
 
     func moveWaypoints(from source: IndexSet, to destination: Int) {
@@ -1140,11 +1153,16 @@ final class RouteViewModel {
                 id: $0.id,
                 coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
                 title: $0.title,
-                names: $0.names
+                names: $0.names,
+                plannedDwellSeconds: $0.plannedDwellSeconds, managedWaypointID: $0.managedWaypointID
             )
         }
         manualRoadSnappingEnabled = route.manualRoadSnapping || (reversed && direction == nil)
-        manualPins = manualRoadSnappingEnabled ? Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0.coordinate) }) : [:]
+        manualPins = manualRoadSnappingEnabled ? Dictionary(uniqueKeysWithValues: savedWaypoints.map { waypoint in
+            let pin = waypoint.requestedCoordinate
+            return (waypoint.id, CLLocationCoordinate2D(latitude: pin?.latitude ?? waypoint.latitude,
+                                                        longitude: pin?.longitude ?? waypoint.longitude))
+        }) : [:]
         manualCalculatedRouteID = nil
         manualCalculatedWaypointIDs.removeAll()
         routingRevision += 1
@@ -1196,7 +1214,8 @@ final class RouteViewModel {
         return true
     }
 
-    func saveRoute(routeNumber: String, name: String, color: SavedRouteColor) async {
+    func saveRoute(routeNumber: String, name: String, color: SavedRouteColor,
+                   localizedNames: [String: String]? = nil) async {
         guard !isSavingRoute, !isRefreshingRoute else { return }
         let trimmedNumber = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1213,7 +1232,7 @@ final class RouteViewModel {
         let generation = cacheGeneration
         let sourceWaypoints = waypoints
         let sourceLegs = legs
-        let previousRoute = savedRoute
+        let previousRoute = savedRoute ?? loadedPreset
         let wasReverse = isLoadedReverse && previousRoute != nil
         let departure = calculatedStartETA ?? Date()
         var elapsed: TimeInterval = 0
@@ -1233,8 +1252,11 @@ final class RouteViewModel {
                 title: waypoint.title,
                 travelTimeFromPrevious: legTime,
                 estimatedArrival: departure.addingTimeInterval(elapsed),
-                names: waypoint.names
+                names: waypoint.names, plannedDwellSeconds: waypoint.plannedDwellSeconds,
+                requestedCoordinate: manualPins[waypoint.id].map(SavedCoordinate.init),
+                managedWaypointID: waypoint.managedWaypointID
             ))
+            if index > 0 { elapsed += TimeInterval(waypoint.plannedDwellSeconds) }
         }
 
         var routeCoordinates: [SavedCoordinate] = []
@@ -1263,21 +1285,26 @@ final class RouteViewModel {
         var forward = current
         var reverse: SavedRouteDirection?
         var reverseFailure: String?
-        if wasReverse, let previousRoute, !previousRoute.drivingLegs.isEmpty,
-           sourceWaypoints.map(\.id) == Array(previousRoute.waypoints.map(\.id).reversed()) {
+        if wasReverse, let previousRoute {
             // Saving an existing reverse direction must not replace the canonical forward alignment.
             forward = previousRoute.forwardDirection
             reverse = current
         } else {
             saveMessage = "Calculating reverse alignment and matching stops…"
             do {
-                reverse = try await buildReverseDirection(from: sourceWaypoints, forwardLegs: sourceLegs)
+                reverse = try await buildReverseDirection(
+                    from: sourceWaypoints, forwardLegs: sourceLegs,
+                    previousWaypoints: previousRoute?.reverseDirection?.waypoints ?? [])
             } catch {
                 if Task.isCancelled { return }
                 reverseFailure = error.localizedDescription
             }
         }
-        guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else {
+        guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration,
+              zip(sourceWaypoints, waypoints).allSatisfy({ old, current in
+                  old.title == current.title && old.names == current.names &&
+                      old.plannedDwellSeconds == current.plannedDwellSeconds && old.managedWaypointID == current.managedWaypointID
+              }) else {
             saveMessage = "Route changed during saving. Save again."
             return
         }
@@ -1293,10 +1320,12 @@ final class RouteViewModel {
             drivingLegs: forward.drivingLegs,
             reverseDirection: reverse,
             reverseFailure: reverseFailure,
-            avoidHighways: avoidHighwaysForCurrentRoute
+            avoidHighways: avoidHighwaysForCurrentRoute,
+            names: localizedNames ?? previousRoute?.names ?? [:],
+            spokenNames: previousRoute?.spokenNames ?? [:]
         )
         do {
-            try SavedRouteStore.append(route)
+            let route = try SavedRouteStore.append(route)
             fixedGeometryRouteID = routeTaskID
             savedRoute = route
             if loadedPreset != nil {
@@ -1401,7 +1430,8 @@ final class RouteViewModel {
                     if manualBuild {
                         let inputs = waypoints.map { waypoint in
                             MapWaypoint(id: waypoint.id, coordinate: manualPins[waypoint.id] ?? waypoint.coordinate,
-                                        title: waypoint.title, names: waypoint.names)
+                                        title: waypoint.title, names: waypoint.names,
+                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID)
                         }
                         let result = try await buildIncrementalManualRoute(inputs, reusePrefix: !refreshAllLegs)
                         guard !Task.isCancelled, generation == cacheGeneration,
@@ -1411,7 +1441,8 @@ final class RouteViewModel {
                         waypoints = waypoints.map { waypoint in
                             MapWaypoint(id: waypoint.id,
                                         coordinate: result.snapped[waypoint.id] ?? originalCoordinates[waypoint.id] ?? waypoint.coordinate,
-                                        title: waypoint.title, names: waypoint.names)
+                                        title: waypoint.title, names: waypoint.names,
+                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID)
                         }
                         legCache = Dictionary(uniqueKeysWithValues: result.legs.map { ($0.key, $0) })
                         manualCalculatedRouteID = calculatingRouteID
@@ -1516,7 +1547,8 @@ final class RouteViewModel {
 
     /// Independently route the opposite direction, using the forward stops as logical
     /// reference points, not mandatory destinations unless no reliable projection exists.
-    func buildReverseDirection(from forward: [MapWaypoint], forwardLegs: [DrivingLeg]) async throws -> SavedRouteDirection {
+    func buildReverseDirection(from forward: [MapWaypoint], forwardLegs: [DrivingLeg],
+                               previousWaypoints: [SavedWaypoint] = []) async throws -> SavedRouteDirection {
         guard forward.count >= 2, forwardLegs.count == forward.count - 1 else {
             throw ReverseRoutePlanner.PlanningError.invalidCorridor
         }
@@ -1608,12 +1640,17 @@ final class RouteViewModel {
         }
         let departure = Date()
         var elapsed = 0.0
+        let previousDwells = Dictionary(previousWaypoints.map { ($0.id, $0.plannedDwellSeconds) },
+                                        uniquingKeysWith: { first, _ in first })
         let savedStops = reversed.enumerated().map { index, stop in
             let time = index == 0 ? nil : built[index - 1].travelTime
             elapsed += time ?? 0
+            let dwell = previousDwells[stop.id] ?? 0
+            let arrival = departure.addingTimeInterval(elapsed)
+            if index > 0 { elapsed += TimeInterval(dwell) }
             return SavedWaypoint(id: stop.id, coordinate: coordinates[index], title: stop.title,
-                                 travelTimeFromPrevious: time, estimatedArrival: departure.addingTimeInterval(elapsed),
-                                 names: stop.names)
+                                 travelTimeFromPrevious: time, estimatedArrival: arrival,
+                                 names: stop.names, plannedDwellSeconds: dwell, managedWaypointID: stop.managedWaypointID)
         }
         let savedLegs = built.map { SavedDrivingLeg($0) }
         let result = SavedRouteDirection(waypoints: savedStops,
@@ -1682,7 +1719,7 @@ final class RouteViewModel {
                 built.append(contentsOf: corrected.legs)
                 effective[effective.count - 1] = MapWaypoint(
                     id: b.id, coordinate: corrected.snapped[b.id] ?? b.coordinate,
-                    title: b.title, names: b.names
+                    title: b.title, names: b.names, plannedDwellSeconds: b.plannedDwellSeconds, managedWaypointID: b.managedWaypointID
                 )
             } else {
                 // Keep the existing A → B preview and fetch only the missing B → C leg.

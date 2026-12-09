@@ -1,0 +1,131 @@
+import Foundation
+import MapKit
+import NavigationCore
+import Testing
+@testable import waypoint_navigator
+
+@MainActor
+struct RoutePersistenceTests {
+    private func withLibrary(_ test: (RouteDatabase) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try test(RouteDatabase(databaseURL: dir.appendingPathComponent("network.sqlite3"),
+                               legacyRoutesURL: dir.appendingPathComponent("saved-routes.json"),
+                               legacySnapshotURL: dir.appendingPathComponent("route-snapshot.json")))
+    }
+
+    private func route(_ number: String, id: UUID = UUID(), name: String = "Terminal", time: Double = 100) -> SavedRoute {
+        let start = SavedWaypoint(id: UUID(), coordinate: .init(latitude: 45, longitude: -75), title: "Start",
+                                  travelTimeFromPrevious: nil, estimatedArrival: nil)
+        let end = SavedWaypoint(id: UUID(), coordinate: .init(latitude: 45.01, longitude: -75), title: "Shop",
+                                travelTimeFromPrevious: 120, estimatedArrival: nil, names: ["fr": "Magasin"],
+                                plannedDwellSeconds: 900)
+        let leg = SavedDrivingLeg(fromWaypointID: start.id, toWaypointID: end.id,
+                                  points: [SavedMapPoint(MKMapPoint(x: 1.25, y: 2)), SavedMapPoint(MKMapPoint(x: 3, y: 4.5))],
+                                  distance: 1000, travelTime: 120)
+        return SavedRoute(id: id, routeNumber: number, name: name, color: .blue, savedAt: Date(timeIntervalSince1970: time),
+                          waypoints: [start, end], polyline: [], drivingLegs: [leg],
+                          reverseDirection: .init(waypoints: [end, start], polyline: [], drivingLegs: [], reviewStopIDs: [end.id]))
+    }
+
+    @Test func importsOnceThenSavesEditsAndDeletesWithoutJSON() throws {
+        try withLibrary { db in
+            let old = route("19")
+            let source = try JSONEncoder().encode([old])
+            try source.write(to: db.legacyRoutesURL)
+            let loaded = try #require(db.loadAll().first)
+            #expect(loaded.id == old.id && loaded.drivingLegs == old.drivingLegs)
+            #expect(loaded.reverseDirection?.reviewStopIDs == old.reverseDirection?.reviewStopIDs)
+            #expect(loaded.waypoints.last?.plannedDwellSeconds == 900 && loaded.waypoints.last?.names["fr"] == "Magasin")
+            let backup = db.legacyRoutesURL.appendingPathExtension("migrated")
+            #expect(try Data(contentsOf: backup) == source)
+            try FileManager.default.removeItem(at: backup)
+
+            var edit = loaded
+            edit.name = "Edited"
+            _ = try db.save(edit)
+            let added = try db.save(route("19A"))
+            #expect(try db.loadAll().map(\.name) == ["Edited", added.name])
+            try db.archive(old.id)
+            #expect(!FileManager.default.fileExists(atPath: db.legacyRoutesURL.path))
+            try source.write(to: db.legacyRoutesURL) // A restored/stale file cannot bring back a deleted route.
+            #expect(try db.loadAll().map(\.id) == [added.id])
+            #expect(try Data(contentsOf: db.legacyRoutesURL) == source)
+        }
+    }
+
+    @Test func versionOneUpgradePreservesPlansGeometryAndRecoversLaterLegacyWrites() throws {
+        try withLibrary { db in
+            let current = try db.save(route("19", name: "New SQLite name", time: 250))
+            let edited = try db.save(route("20"))
+            let archived = try db.save(route("21"))
+            try db.archive(archived.id)
+            let new = route("22")
+            let snapshot = RouteSnapshot(plannedDeparture: Date(timeIntervalSince1970: 123.125), waypoints: [], legs: [],
+                                         geometry: RouteGeometry(vertices: [], legEndVertexIndices: []), stops: [], warnings: [])
+            let sql = try SQLiteDatabase(url: db.databaseURL)
+            // Reproduce the installed v1 storage and its completed first import.
+            try sql.script("""
+                DROP TABLE leg_points;
+                DROP TABLE recent_routes;
+                DROP TABLE run_route_identity;
+                DROP INDEX runs_history_order;
+                ALTER TABLE pattern_legs ADD COLUMN projected_points BLOB NOT NULL DEFAULT X'';
+                DELETE FROM migrations;
+                INSERT INTO migrations VALUES ('legacy-json-v1'), ('legacy-snapshot-v1');
+                PRAGMA user_version = 1;
+                """)
+            try sql.execute("UPDATE pattern_legs SET projected_points = ?", [.blob(try JSONEncoder().encode(current.drivingLegs[0].points))])
+            try sql.execute("INSERT INTO navigation_plans VALUES (?, NULL, ?, ?)",
+                            [.text(snapshot.id.uuidString), .real(123.125), .blob(try JSONEncoder().encode(snapshot))])
+            try sql.execute("INSERT INTO latest_navigation_plan VALUES (1, ?)", [.text(snapshot.id.uuidString)])
+            try JSONEncoder().encode([route("19", id: current.id, time: 100), route("20", id: edited.id, name: "Updated", time: 300),
+                                      archived, new]).write(to: db.legacyRoutesURL)
+
+            let routes = try db.loadAll()
+            #expect(routes.map(\.id) == [current.id, edited.id, new.id])
+            #expect(routes.map(\.name) == [current.name, "Updated", new.name])
+            #expect(routes[0].drivingLegs == current.drivingLegs)
+            #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 3)
+            #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
+            #expect(try sql.query("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    @Test func failedImportKeepsSourceAndRetriesWithoutPartialRows() throws {
+        try withLibrary { db in
+            let good = route("1")
+            var invalid = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(route("2"))) as? [String: Any])
+            var stops = try #require(invalid["waypoints"] as? [[String: Any]])
+            stops[0]["plannedDwellSeconds"] = -1
+            invalid["waypoints"] = stops
+            let data = try JSONSerialization.data(withJSONObject: [JSONSerialization.jsonObject(with: JSONEncoder().encode(good)), invalid])
+            try data.write(to: db.legacyRoutesURL)
+            #expect(throws: (any Error).self) { try db.loadAll() }
+            #expect(try Data(contentsOf: db.legacyRoutesURL) == data)
+            let sql = try SQLiteDatabase(url: db.databaseURL)
+            #expect(try sql.query("SELECT id FROM routes").isEmpty)
+            try JSONEncoder().encode([good]).write(to: db.legacyRoutesURL)
+            #expect(try db.loadAll().map(\.id) == [good.id])
+        }
+    }
+
+    @Test func migratesRecentActivityAndKeepsItsOrderInSQLite() throws {
+        try withLibrary { db in
+            let first = try db.save(route("1"))
+            let second = try db.save(route("2"))
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set([second.id.uuidString, first.id.uuidString], forKey: "recentRouteActivity")
+            #expect(try db.recentRouteIDs(defaults: defaults) == [second.id, first.id])
+            defaults.removeObject(forKey: "recentRouteActivity")
+            #expect(try db.recordActivity(first.id) == [first.id, second.id])
+            try db.archive(first.id)
+            #expect(try db.recentRouteIDs(defaults: defaults) == [second.id])
+            #expect(!FileManager.default.fileExists(atPath: db.legacyRoutesURL.path))
+        }
+    }
+}

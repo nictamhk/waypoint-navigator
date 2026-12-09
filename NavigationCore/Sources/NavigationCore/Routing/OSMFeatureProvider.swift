@@ -337,18 +337,16 @@ public struct OSMFeatureProvider: Sendable {
         return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
     }
 
-    private static func cacheURL(for query: String) -> URL {
-        let digest = SHA256.hash(data: Data(query.utf8)).map { String(format: "%02x", $0) }.joined()
-        return OSMCache.queryDirectory.appendingPathComponent(digest + ".json")
+    private static func cacheKey(for query: String) -> String {
+        SHA256.hash(data: Data(query.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func cachedResponse(for query: String) -> Data? {
-        OSMCache.freshData(at: cacheURL(for: query))
+        OSMCache.queryResponse(key: cacheKey(for: query))
     }
 
     private static func storeResponse(_ data: Data, for query: String) {
-        try? FileManager.default.createDirectory(at: OSMCache.queryDirectory, withIntermediateDirectories: true)
-        try? data.write(to: cacheURL(for: query), options: .atomic)
+        OSMCache.storeQueryResponse(data, key: cacheKey(for: query))
     }
 
     // MARK: - Area cache

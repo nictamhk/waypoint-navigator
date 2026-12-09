@@ -31,14 +31,18 @@ public struct StopPlan: Identifiable, Codable, Sendable, Equatable {
     /// Seconds after the planned departure (baseline schedule).
     public let baselineOffset: TimeInterval
     public let baselineArrival: Date
+    private let scheduledDeparture: Date?
+    public var baselineDeparture: Date { scheduledDeparture ?? baselineArrival }
+    public var plannedDwell: TimeInterval { baselineDeparture.timeIntervalSince(baselineArrival) }
 
     public init(waypointID: UUID, index: Int, chainage: Double,
-                baselineOffset: TimeInterval, baselineArrival: Date) {
+                baselineOffset: TimeInterval, baselineArrival: Date, baselineDeparture: Date? = nil) {
         self.waypointID = waypointID
         self.index = index
         self.chainage = chainage
         self.baselineOffset = baselineOffset
         self.baselineArrival = baselineArrival
+        self.scheduledDeparture = baselineDeparture == baselineArrival ? nil : baselineDeparture
     }
 }
 

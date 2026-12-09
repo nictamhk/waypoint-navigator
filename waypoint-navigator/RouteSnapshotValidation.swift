@@ -85,7 +85,9 @@ extension RouteSnapshot {
                   (0...geometry.totalLength).contains(stop.chainage),
                   abs(stop.chainage - expectedChainage) <= 0.01,
                   stop.baselineOffset.isFinite,
-                  stop.baselineArrival.timeIntervalSince1970.isFinite else {
+                  stop.baselineArrival.timeIntervalSince1970.isFinite,
+                  stop.baselineDeparture.timeIntervalSince1970.isFinite,
+                  stop.baselineDeparture >= stop.baselineArrival else {
                 throw RouteSnapshotConversionError.invalidStopPlan(index: index)
             }
         }

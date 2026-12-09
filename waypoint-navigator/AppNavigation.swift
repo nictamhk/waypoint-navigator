@@ -6,6 +6,16 @@ enum MainTab: Hashable {
     case home, planner, library, settings
 }
 
+enum PlannerEntryMode: Hashable {
+    case manual
+    case automatic
+}
+
+struct PlannerEntryRequest: Identifiable {
+    let id = UUID()
+    let mode: PlannerEntryMode
+}
+
 struct RouteEditRequest: Identifiable {
     let id = UUID()
     let route: SavedRoute
@@ -17,16 +27,22 @@ struct DriveIdentity {
     let number: String
     let name: String
     let color: SavedRouteColor
+    let names: LocalizedText
+    let spokenNames: LocalizedText
 
-    init(routeID: UUID?, number: String, name: String, color: SavedRouteColor) {
+    init(routeID: UUID?, number: String, name: String, color: SavedRouteColor,
+         names: LocalizedText = LocalizedText(), spokenNames: LocalizedText = LocalizedText()) {
         self.routeID = routeID
         self.number = number
         self.name = name
         self.color = color
+        self.names = names
+        self.spokenNames = spokenNames
     }
 
     init(route: SavedRoute) {
-        self.init(routeID: route.id, number: route.routeNumber, name: route.name, color: route.color)
+        self.init(routeID: route.id, number: route.routeNumber, name: route.name, color: route.color,
+                  names: LocalizedText(route.names), spokenNames: LocalizedText(route.spokenNames))
     }
 }
 
@@ -52,20 +68,22 @@ struct ActiveDrive {
 final class AppNavigation {
     var tab: MainTab = .home
     var showsDrive = false
+    var tripHistoryRequest: TripHistoryRequest?
     var driveError: String?
     private(set) var activeDrive: ActiveDrive?
     private(set) var isPreparingDrive = false
     private(set) var editRequest: RouteEditRequest?
+    private(set) var plannerEntryRequest: PlannerEntryRequest?
+    private(set) var routeSearchRequestID: UUID?
     private(set) var routes: [SavedRoute] = []
     private(set) var libraryRevision = 0
     private(set) var libraryError: String?
-    private(set) var recentRouteIDs: [UUID]
+    private(set) var recentRouteIDs: [UUID] = []
 
-    private static let recentKey = "recentRouteActivity"
+    var activeHistoryTripID: UUID? { activeDrive?.session.activeHistoryTripID }
 
-    init() {
-        recentRouteIDs = (UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [])
-            .compactMap(UUID.init(uuidString:))
+    func openTripHistory(for route: SavedRoute? = nil) {
+        tripHistoryRequest = TripHistoryRequest(route: route.map(TripHistoryRoute.init))
     }
 
     var recentRoutes: [SavedRoute] {
@@ -76,6 +94,7 @@ final class AppNavigation {
     func reloadRoutes() {
         do {
             routes = SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll())
+            recentRouteIDs = try RouteDatabase.local.recentRouteIDs()
             libraryError = nil
             libraryRevision += 1
         } catch {
@@ -93,17 +112,30 @@ final class AppNavigation {
         if editRequest?.id == request.id { editRequest = nil }
     }
 
+    func openPlanner(mode: PlannerEntryMode) {
+        plannerEntryRequest = PlannerEntryRequest(mode: mode)
+        tab = .planner
+    }
+
+    func consumePlannerEntryRequest(_ request: PlannerEntryRequest) {
+        if plannerEntryRequest?.id == request.id { plannerEntryRequest = nil }
+    }
+
+    func openRouteSearch() {
+        routeSearchRequestID = UUID()
+        tab = .library
+    }
+
     func delete(_ route: SavedRoute) throws {
         try SavedRouteStore.delete(id: route.id)
         routes.removeAll { $0.id == route.id }
         libraryRevision += 1
         recentRouteIDs.removeAll { $0 == route.id }
-        storeRecentRoutes()
     }
 
     func startDrive(_ route: SavedRoute, reversed: Bool) {
         let identity = DriveIdentity(route: route)
-        beginDrive(identity) { session in
+        beginDrive(identity, patternKey: reversed ? "reverse" : "forward") { session in
             let planner = RouteViewModel()
             planner.loadSavedRoute(route, reversed: reversed)
             if !planner.hasCompleteRoute { await planner.updateRoute() }
@@ -113,10 +145,11 @@ final class AppNavigation {
     }
 
     func startDrive(from planner: RouteViewModel, identity: DriveIdentity) {
-        beginDrive(identity) { session in try await planner.prepareDrive(in: session) }
+        let patternKey = planner.isLoadedReverse ? "reverse" : "forward"
+        beginDrive(identity, patternKey: patternKey) { session in try await planner.prepareDrive(in: session) }
     }
 
-    private func beginDrive(_ identity: DriveIdentity,
+    private func beginDrive(_ identity: DriveIdentity, patternKey: String? = nil,
                             prepare: @escaping (DriveSessionModel) async throws -> RouteSnapshot) {
         guard !isPreparingDrive else { return }
         if activeDrive?.session.isDriving == true {
@@ -126,12 +159,14 @@ final class AppNavigation {
         isPreparingDrive = true
         Task {
             defer { isPreparingDrive = false }
-            let session = DriveSessionModel()
+            let session = DriveSessionModel(history: DriveHistoryStore(database: .local), historyPatternKey: patternKey)
             session.activityRouteID = identity.routeID
             session.activityRouteColor = identity.color
             DrivePreferences.apply(to: &session.announcementContent)
             session.announcementContent.number = identity.number
             session.announcementContent.routeName = identity.name
+            session.announcementContent.routeNames = identity.names
+            session.announcementContent.spokenRouteNames = identity.spokenNames
             do {
                 let snapshot = try await prepare(session)
                 activeDrive = ActiveDrive(identity: identity, snapshot: snapshot, session: session)
@@ -162,13 +197,10 @@ final class AppNavigation {
     }
 
     private func recordRouteActivity(_ id: UUID) {
-        recentRouteIDs.removeAll { $0 == id }
-        recentRouteIDs.insert(id, at: 0)
-        recentRouteIDs = Array(recentRouteIDs.prefix(24))
-        storeRecentRoutes()
-    }
-
-    private func storeRecentRoutes() {
-        UserDefaults.standard.set(recentRouteIDs.map(\.uuidString), forKey: Self.recentKey)
+        do {
+            recentRouteIDs = try RouteDatabase.local.recordActivity(id)
+        } catch {
+            libraryError = "Could not save recent route activity: \(error.localizedDescription)"
+        }
     }
 }

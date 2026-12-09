@@ -1,5 +1,11 @@
 import MapKit
 
+func intermediateDwellDuration<Waypoint>(in waypoints: [Waypoint], seconds: KeyPath<Waypoint, Int>) -> TimeInterval {
+    waypoints.dropFirst().dropLast().reduce(0) { total, waypoint in
+        total + TimeInterval(max(0, waypoint[keyPath: seconds]))
+    }
+}
+
 /// The locally saved form of a route being assembled in the map editor.
 struct SavedWaypoint: Codable {
     let id: UUID
@@ -9,24 +15,31 @@ struct SavedWaypoint: Codable {
     /// Estimated drive time from the previous waypoint; nil for the route origin.
     let travelTimeFromPrevious: TimeInterval?
     let estimatedArrival: Date?
+    let plannedDwellSeconds: Int
+    let managedWaypointID: UUID?
+    let requestedCoordinate: SavedCoordinate?
     /// Language code -> stop name, for bilingual announcements. "default" is the untagged name.
     /// Empty for routes saved before this field existed, and for stops the user renamed.
     let names: [String: String]
 
     init(id: UUID, coordinate: CLLocationCoordinate2D, title: String?,
          travelTimeFromPrevious: TimeInterval?, estimatedArrival: Date?,
-         names: [String: String] = [:]) {
+         names: [String: String] = [:], plannedDwellSeconds: Int = 0,
+         requestedCoordinate: SavedCoordinate? = nil, managedWaypointID: UUID? = nil) {
         self.id = id
         latitude = coordinate.latitude
         longitude = coordinate.longitude
         self.title = title
         self.travelTimeFromPrevious = travelTimeFromPrevious
         self.estimatedArrival = estimatedArrival
+        self.plannedDwellSeconds = plannedDwellSeconds
+        self.requestedCoordinate = requestedCoordinate
+        self.managedWaypointID = managedWaypointID
         self.names = names
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, latitude, longitude, title, travelTimeFromPrevious, estimatedArrival, names
+        case id, latitude, longitude, title, travelTimeFromPrevious, estimatedArrival, names, plannedDwellSeconds, requestedCoordinate, managedWaypointID
     }
 
     init(from decoder: Decoder) throws {
@@ -38,6 +51,9 @@ struct SavedWaypoint: Codable {
         travelTimeFromPrevious = try values.decodeIfPresent(TimeInterval.self, forKey: .travelTimeFromPrevious)
         estimatedArrival = try values.decodeIfPresent(Date.self, forKey: .estimatedArrival)
         names = try values.decodeIfPresent([String: String].self, forKey: .names) ?? [:]
+        plannedDwellSeconds = try values.decodeIfPresent(Int.self, forKey: .plannedDwellSeconds) ?? 0
+        requestedCoordinate = try values.decodeIfPresent(SavedCoordinate.self, forKey: .requestedCoordinate)
+        managedWaypointID = try values.decodeIfPresent(UUID.self, forKey: .managedWaypointID)
     }
 }
 
@@ -70,6 +86,15 @@ struct SavedDrivingLeg: Codable, Equatable {
     let points: [SavedMapPoint]
     let distance: CLLocationDistance
     let travelTime: TimeInterval
+
+    init(fromWaypointID: UUID, toWaypointID: UUID, points: [SavedMapPoint],
+         distance: CLLocationDistance, travelTime: TimeInterval) {
+        self.fromWaypointID = fromWaypointID
+        self.toWaypointID = toWaypointID
+        self.points = points
+        self.distance = distance
+        self.travelTime = travelTime
+    }
 
     init(_ leg: DrivingLeg) {
         fromWaypointID = leg.key.from
@@ -107,12 +132,27 @@ struct SavedRouteDirection: Codable {
     let drivingLegs: [SavedDrivingLeg]
     /// Stops that required mandatory routing rather than an unambiguous corridor projection.
     let reviewStopIDs: [UUID]
+
+    var plannedDuration: TimeInterval? {
+        let legCount = waypoints.count - 1
+        guard legCount > 0 else { return nil }
+        func total(_ times: [TimeInterval]) -> TimeInterval? {
+            guard times.count == legCount, times.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
+            let sum = times.reduce(0, +)
+            return sum.isFinite && sum > 0 ? sum : nil
+        }
+        guard let driveTime = total(drivingLegs.map(\.travelTime))
+            ?? total(waypoints.dropFirst().compactMap(\.travelTimeFromPrevious)) else { return nil }
+        return driveTime + intermediateDwellDuration(in: waypoints, seconds: \.plannedDwellSeconds)
+    }
 }
 
 struct SavedRoute: Codable, Identifiable {
-    let id: UUID
+    var id: UUID
     var routeNumber: String
     var name: String
+    var names: [String: String]
+    var spokenNames: [String: String]
     var color: SavedRouteColor
     let savedAt: Date
     let waypoints: [SavedWaypoint]
@@ -133,10 +173,12 @@ struct SavedRoute: Codable, Identifiable {
          savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate],
          manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = [],
          reverseDirection: SavedRouteDirection? = nil, reverseFailure: String? = nil,
-         avoidHighways: Bool = false) {
+         avoidHighways: Bool = false, names: [String: String] = [:], spokenNames: [String: String] = [:]) {
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
+        self.names = names
+        self.spokenNames = spokenNames
         self.color = color
         self.savedAt = savedAt
         self.waypoints = waypoints
@@ -150,7 +192,7 @@ struct SavedRoute: Codable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping, drivingLegs
-        case reverseDirection, reverseFailure, avoidHighways
+        case reverseDirection, reverseFailure, avoidHighways, names, spokenNames
     }
 
     init(from decoder: Decoder) throws {
@@ -158,6 +200,8 @@ struct SavedRoute: Codable, Identifiable {
         id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         routeNumber = try values.decodeIfPresent(String.self, forKey: .routeNumber) ?? ""
         name = try values.decode(String.self, forKey: .name)
+        names = try values.decodeIfPresent([String: String].self, forKey: .names) ?? [:]
+        spokenNames = try values.decodeIfPresent([String: String].self, forKey: .spokenNames) ?? [:]
         color = try values.decodeIfPresent(SavedRouteColor.self, forKey: .color) ?? .blue
         savedAt = try values.decodeIfPresent(Date.self, forKey: .savedAt) ?? .now
         waypoints = try values.decode([SavedWaypoint].self, forKey: .waypoints)
@@ -170,30 +214,32 @@ struct SavedRoute: Codable, Identifiable {
     }
 }
 
-/// Small local JSON store for routes finalized in the current prototype.
+nonisolated struct RouteNumberParts {
+    let prefix: String
+    let digits: String
+    let suffix: String
+
+    init(_ value: String) {
+        let characters = Array(value)
+        digits = String(characters.filter(\.isNumber))
+        if let first = characters.firstIndex(where: \.isNumber),
+           let last = characters.lastIndex(where: \.isNumber) {
+            prefix = String(characters[..<first].filter(\.isLetter)).uppercased()
+            suffix = String(characters[(last + 1)...].filter(\.isLetter)).uppercased()
+        } else {
+            prefix = ""
+            suffix = ""
+        }
+    }
+}
+
 enum SavedRouteStore {
-    private static var fileURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("saved-routes.json")
-    }
+    static func loadAll() throws -> [SavedRoute] { try RouteDatabase.local.loadAll() }
 
-    static func loadAll() throws -> [SavedRoute] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
-        return try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: fileURL))
-    }
+    @discardableResult
+    static func append(_ route: SavedRoute) throws -> SavedRoute { try RouteDatabase.local.save(route) }
 
-    static func append(_ route: SavedRoute) throws {
-        let routes = try loadAll().filter { $0.routeNumber.caseInsensitiveCompare(route.routeNumber) != .orderedSame }
-        let updatedRoutes = routes + [route]
-        let data = try JSONEncoder().encode(updatedRoutes)
-        try data.write(to: fileURL, options: .atomic)
-    }
-
-    static func delete(id: UUID) throws {
-        let updatedRoutes = try loadAll().filter { $0.id != id }
-        let data = try JSONEncoder().encode(updatedRoutes)
-        try data.write(to: fileURL, options: .atomic)
-    }
+    static func delete(id: UUID) throws { try RouteDatabase.local.archive(id) }
 
     static func sortedByRouteNumber(_ routes: [SavedRoute]) -> [SavedRoute] {
         routes.sorted { lhs, rhs in
@@ -216,13 +262,17 @@ struct MapWaypoint: Identifiable {
     /// Language code -> stop name ("default" = untagged name), filled for automatically generated stops.
     /// Renaming a stop by hand clears it, because the typed title then replaces every language.
     let names: [String: String]
+    let plannedDwellSeconds: Int
+    let managedWaypointID: UUID?
 
     init(id: UUID = UUID(), coordinate: CLLocationCoordinate2D, title: String? = nil,
-         names: [String: String] = [:]) {
+         names: [String: String] = [:], plannedDwellSeconds: Int = 0, managedWaypointID: UUID? = nil) {
         self.id = id
         self.coordinate = coordinate
         self.title = title
         self.names = names
+        self.plannedDwellSeconds = plannedDwellSeconds
+        self.managedWaypointID = managedWaypointID
     }
 }
 
@@ -247,4 +297,9 @@ enum MarkerKind {
     case start
     case stop(Int)
     case end
+
+    var isIntermediate: Bool {
+        if case .stop = self { return true }
+        return false
+    }
 }

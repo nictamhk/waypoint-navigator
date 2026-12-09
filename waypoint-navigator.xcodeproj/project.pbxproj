@@ -54,10 +54,12 @@
 		9504DECF30B1EE2D00E18C1C /* waypoint-navigatorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "waypoint-navigatorTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9504DED930B1EE2D00E18C1C /* waypoint-navigatorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "waypoint-navigatorUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9504DF3930B92E0500E18C1C /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
+		950C8B2330C7CD1100A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D1530BE7FAF0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427DFD30C123CD0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427F3330C278B20064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
+		95427FE330C73F920064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		AC7100000000000000000001 /* DriveWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = DriveWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -143,6 +145,11 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		950C8B2630C7CD1100A8ED13 /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
 		95427D1730BE7FAF0064D169 /* Products */ = {
 			isa = PBXGroup;
 			name = Products;
@@ -159,6 +166,11 @@
 			sourceTree = "<group>";
 		};
 		95427F3630C278B20064D169 /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
+		95427FE630C73F920064D169 /* Products */ = {
 			isa = PBXGroup;
 			name = Products;
 			sourceTree = "<group>";
@@ -310,8 +322,16 @@
 					ProjectRef = 95427D1530BE7FAF0064D169 /* waypoint-navigator.xcodeproj */;
 				},
 				{
+					ProductGroup = 950C8B2630C7CD1100A8ED13 /* Products */;
+					ProjectRef = 950C8B2330C7CD1100A8ED13 /* waypoint-navigator.xcodeproj */;
+				},
+				{
 					ProductGroup = 95427F3630C278B20064D169 /* Products */;
 					ProjectRef = 95427F3330C278B20064D169 /* waypoint-navigator.xcodeproj */;
+				},
+				{
+					ProductGroup = 95427FE630C73F920064D169 /* Products */;
+					ProjectRef = 95427FE330C73F920064D169 /* waypoint-navigator.xcodeproj */;
 				},
 				{
 					ProductGroup = 95427D8F30C0B3760064D169 /* Products */;

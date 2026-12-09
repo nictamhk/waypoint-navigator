@@ -14,6 +14,9 @@ struct NetworkHomeView: View {
     @State private var mapSize: CGSize = .zero
     @State private var mapUserLocation: GeoCoordinate?
     @State private var mapPreview = HomeNetwork.Preview()
+    @State private var showsAllStarts = false
+
+    private let startsPreviewLimit = 3
 
     private var userLocation: GeoCoordinate? {
         guard locationManager.isAuthorized, let location = locationManager.userCoordinate else { return nil }
@@ -27,34 +30,22 @@ struct NetworkHomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 AppPageTitle("Waypoint Navigator")
                 if let drive = navigation.activeDrive, drive.session.isDriving {
                     activeDriveCard(drive)
                 }
                 networkCard
+                homeActions
                 if let error = navigation.libraryError {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                } else if navigation.routes.isEmpty {
-                    emptyCard
-                } else {
-                    HomeCard("Starts Here") {
-                        if matches.starts.isEmpty {
-                            Text(userLocation == nil ? "Current location unavailable." : "No routes start near your location.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(matches.starts) { start in
-                                StartHereRow(match: start, navigation: navigation)
-                                if start.id != matches.starts.last?.id { Divider() }
-                            }
-                        }
-                    }
-                    routeChips("Nearby", routes: matches.nearby)
-                    routeChips("Recent", routes: navigation.recentRoutes)
                 }
+                startsHereCard
+                routeChips("Nearby", routes: matches.nearby,
+                           emptyMessage: userLocation == nil ? "Current location unavailable." : "No routes pass within 1 km.")
+                routeChips("Recent", routes: navigation.recentRoutes, emptyMessage: "No recent routes.", showsHistory: true)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -94,6 +85,11 @@ struct NetworkHomeView: View {
                 Button("Resume", action: navigation.resumeDrive)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
+                Button("End", systemImage: "stop.fill", role: .destructive) {
+                    navigation.endDrive()
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.bordered)
             }
         }
         .padding(12)
@@ -105,12 +101,13 @@ struct NetworkHomeView: View {
         VStack(spacing: 0) {
             let clearance = mapRect.flatMap { HomeNetwork.MarkerClearance(around: blueDotLocation, in: $0, size: mapSize) }
             let markers = mapPreview.markers.filter { clearance?.allows($0.point) ?? (blueDotLocation == nil) }
+            let visibleStops = stopsNotCoveredByRouteChips(markers)
             Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 ForEach(network.lines) { line in
                     MapPolyline(coordinates: line.points.map(\.coordinate))
                         .stroke(line.color.swiftUIColor, lineWidth: 3)
                 }
-                ForEach(mapPreview.stops) { stop in
+                ForEach(visibleStops) { stop in
                     Annotation("", coordinate: stop.coordinate) {
                         NetworkStopDot(color: stop.color)
                     }
@@ -152,7 +149,7 @@ struct NetworkHomeView: View {
                     .allowsHitTesting(false)
             }
             let routes = mapPreview.routeCount == 1 ? "1 route" : "\(mapPreview.routeCount) routes"
-            let stops = mapPreview.stops.count == 1 ? "1 stop" : "\(mapPreview.stops.count) stops"
+            let stops = visibleStops.count == 1 ? "1 stop" : "\(visibleStops.count) stops"
             Text("\(routes) • \(stops) in view")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .frame(maxWidth: .infinity)
@@ -162,41 +159,125 @@ struct NetworkHomeView: View {
         .clipShape(RoundedRectangle(cornerRadius: 15))
     }
 
+    private var homeActions: some View {
+        HStack(spacing: 8) {
+            Button(action: navigation.openRouteSearch) {
+                homeActionLabel("Find a Route", icon: "magnifyingglass", prominent: true)
+            }
+            .accessibilityHint("Opens route search with the route number pad and prefix and suffix filters")
+
+            Menu {
+                Button("Manual", systemImage: "hand.draw") {
+                    navigation.openPlanner(mode: .manual)
+                }
+                Button("Automatic", systemImage: "wand.and.rays") {
+                    navigation.openPlanner(mode: .automatic)
+                }
+            } label: {
+                homeActionLabel("Build a Route", icon: "point.topleft.down.to.point.bottomright.curvepath", prominent: false)
+            }
+            .accessibilityHint("Choose Manual or Automatic route building")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func homeActionLabel(_ title: LocalizedStringKey, icon: String, prominent: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .modifier(HomeRouteActionSurface(prominent: prominent))
+    }
+
+    private var startsHereCard: some View {
+        let starts = matches.starts
+        let visibleStarts = showsAllStarts ? starts[...] : starts.prefix(startsPreviewLimit)
+        return HomeCard("Starts Here", accessory: {
+            if starts.count > startsPreviewLimit {
+                Button {
+                    showsAllStarts.toggle()
+                } label: {
+                    Label {
+                        if showsAllStarts {
+                            Text("Show less")
+                        } else {
+                            Text("Show \(starts.count - startsPreviewLimit) more")
+                        }
+                    } icon: {
+                        Image(systemName: showsAllStarts ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            }
+        }) {
+            if navigation.routes.isEmpty && navigation.libraryError == nil {
+                emptyRouteMessage("No routes start near your location. Create one now!")
+                Button("Build a Route") {
+                    navigation.openPlanner(mode: .manual)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+            } else if starts.isEmpty {
+                emptyRouteMessage(userLocation == nil ? "Current location unavailable." : "No routes start near your location.")
+            } else {
+                ForEach(visibleStarts) { start in
+                    StartHereRow(match: start, navigation: navigation)
+                    if start.id != visibleStarts.last?.id { Divider() }
+                }
+            }
+        }
+    }
+
     private func refreshMapPreview() {
         guard let mapRect else { return }
         let clearance = HomeNetwork.MarkerClearance(around: blueDotLocation, in: mapRect, size: mapSize)
         mapPreview = network.preview(in: mapRect, clearance: clearance)
     }
 
-    private var emptyCard: some View {
-        Button {
-            navigation.tab = .planner
-        } label: {
-            VStack(spacing: 9) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 52))
-                    .foregroundStyle(Color.accentColor)
-                Text("Plan a Route").font(.title3.bold()).foregroundStyle(.primary)
+    private func stopsNotCoveredByRouteChips(_ markers: [HomeNetwork.RouteMarker]) -> [NetworkMapStop] {
+        guard let mapRect, mapSize.width > 0, mapSize.height > 0 else { return mapPreview.stops }
+        return mapPreview.stops.filter { stop in
+            let stopPoint = MKMapPoint(stop.coordinate)
+            return !markers.contains { marker in
+                let horizontalDistance = abs(marker.point.x - stopPoint.x) / mapRect.width * mapSize.width
+                let verticalDistance = abs(marker.point.y - stopPoint.y) / mapRect.height * mapSize.height
+                return horizontalDistance < 36 && verticalDistance < 18
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
         }
-        .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private func routeChips(_ title: String, routes: [SavedRoute]) -> some View {
-        if !routes.isEmpty {
-            HomeCard(title) {
+    private func routeChips(_ title: String, routes: [SavedRoute], emptyMessage: LocalizedStringKey,
+                            showsHistory: Bool = false) -> some View {
+        HomeCard(title, accessory: {
+            if showsHistory {
+                Button { navigation.openTripHistory() } label: {
+                    Label("Trip History", systemImage: "clock.arrow.circlepath")
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+        }) {
+            if routes.isEmpty {
+                emptyRouteMessage(emptyMessage)
+            } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        ForEach(routes) { HomeRouteChip(route: $0, navigation: navigation) }
+                        ForEach(routes) { HomeRouteChip(route: $0, navigation: navigation, showsHistory: showsHistory) }
                     }
                 }
                 .scrollIndicators(.hidden)
             }
         }
+    }
+
+    private func emptyRouteMessage(_ message: LocalizedStringKey) -> some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
     }
 
     private func updateLocation() {
@@ -207,7 +288,7 @@ struct NetworkHomeView: View {
         matches = network.near(userLocation.clCoordinate)
         if !hasCentredOnUser && !camera.positionedByUser {
             camera = .region(MKCoordinateRegion(center: userLocation.clCoordinate,
-                                               latitudinalMeters: 2_400, longitudinalMeters: 2_400))
+                                               latitudinalMeters: 2_000, longitudinalMeters: 2_000))
             hasCentredOnUser = true
         }
     }
@@ -229,24 +310,49 @@ private struct HomeBlueDot: View {
     }
 }
 
-private struct HomeCard<Content: View>: View {
+private struct HomeCard<Accessory: View, Content: View>: View {
     let title: String
-    @ViewBuilder let content: Content
+    let accessory: Accessory
+    let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.accessory = accessory()
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            HStack {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                accessory
+            }
             content
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+    }
+}
+
+private extension HomeCard where Accessory == EmptyView {
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.init(title, accessory: { EmptyView() }, content: content)
+    }
+}
+
+private struct HomeRouteActionSurface: ViewModifier {
+    let prominent: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: 44, minHeight: 44)
+            .background(prominent ? Color.accentColor : Color.accentColor.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .contentShape(Rectangle())
     }
 }
 
@@ -257,34 +363,65 @@ private struct StartHereRow: View {
 
     var body: some View {
         let direction = match.directions[0]
-        HStack(spacing: 7) {
-            RouteNumberChip(number: match.route.routeNumber, color: match.route.color)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(match.route.name)
-                    .font(.subheadline.bold())
-                Text("\(Text("→ ").bold()) \(direction.destination)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .truncationMode(.tail)
-                Text(direction.stats.summary)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            ViewThatFits(in: .horizontal) {
-                actions(labels: true).fixedSize(horizontal: true, vertical: false)
-                actions(labels: false).fixedSize(horizontal: true, vertical: false)
-            }
-            .layoutPriority(1)
-        }
+        routeRow(direction)
         .popover(isPresented: $showsDirections) {
             HomeRouteActions(route: match.route, directions: match.directions, navigation: navigation)
                 .presentationCompactAdaptation(.popover)
         }
     }
 
-    private func actions(labels: Bool) -> some View {
+    private func routeRow(_ direction: HomeNetwork.Direction) -> some View {
+        HStack(spacing: 7) {
+            RouteNumberChip(number: match.route.routeNumber, color: match.route.color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(match.route.name)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                Text("\(Text("→ ").bold()) \(direction.destination)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                routeFacts(direction.stats)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            actions
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func routeFacts(_ stats: HomeNetwork.RouteStats) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) { factLabels(stats) }
+            VStack(alignment: .leading, spacing: 2) { factLabels(stats) }
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func factLabels(_ stats: HomeNetwork.RouteStats) -> some View {
+        if let distance = stats.distanceText {
+            routeFact(distance, icon: "ruler", name: "Distance")
+        }
+        if let duration = stats.travelTimeText {
+            routeFact(duration, icon: "clock", name: "Planned duration")
+        }
+        let stops = stats.intermediateStops
+        routeFact(stops.formatted(), icon: "mappin.circle", name: "Intermediate stops")
+    }
+
+    private func routeFact(_ value: String, icon: String, name: LocalizedStringKey) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+            Text(value)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text(value))
+    }
+
+    private var actions: some View {
         HStack(spacing: 4) {
             Button {
                 if match.directions.count == 1 {
@@ -294,10 +431,8 @@ private struct StartHereRow: View {
                 }
             } label: {
                 Label("Start", systemImage: "car.fill")
-                    .labelStyle(RouteActionLabelStyle(showsTitle: labels))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8))
-                    .foregroundStyle(.white)
+                    .labelStyle(.iconOnly)
+                    .modifier(HomeRouteActionSurface(prominent: true))
             }
             .accessibilityLabel("Start Drive")
             .disabled(navigation.isPreparingDrive)
@@ -305,26 +440,13 @@ private struct StartHereRow: View {
                 navigation.edit(match.route, reversed: match.directions[0].reversed)
             } label: {
                 Label("Edit", systemImage: "pencil")
-                    .labelStyle(RouteActionLabelStyle(showsTitle: labels))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .labelStyle(.iconOnly)
+                    .modifier(HomeRouteActionSurface(prominent: false))
             }
+            .accessibilityLabel("Edit Route")
         }
         .buttonStyle(.plain)
         .font(.caption.weight(.semibold))
-    }
-}
-
-private struct RouteActionLabelStyle: LabelStyle {
-    let showsTitle: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            configuration.icon
-            if showsTitle { configuration.title }
-        }
-        .padding(.horizontal, 5)
-        .lineLimit(1)
     }
 }
 
@@ -332,6 +454,7 @@ private struct HomeRouteChip: View {
     let route: SavedRoute
     let navigation: AppNavigation
     var compact = false
+    var showsHistory = false
     @State private var showsActions = false
 
     var body: some View {
@@ -345,7 +468,8 @@ private struct HomeRouteChip: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Route \(route.routeNumber), \(route.name)")
         .popover(isPresented: $showsActions) {
-            HomeRouteActions(route: route, directions: HomeNetwork.directions(for: route), navigation: navigation)
+            HomeRouteActions(route: route, directions: HomeNetwork.directions(for: route), navigation: navigation,
+                             showsHistory: showsHistory)
                 .presentationCompactAdaptation(.popover)
         }
     }
@@ -355,6 +479,7 @@ private struct HomeRouteActions: View {
     let route: SavedRoute
     let directions: [HomeNetwork.Direction]
     let navigation: AppNavigation
+    var showsHistory = false
     @Environment(\.dismiss) private var dismiss
     @State private var selectedAction: (() -> Void)?
 
@@ -381,6 +506,15 @@ private struct HomeRouteActions: View {
                 dismiss()
             } label: {
                 action("Edit Route", icon: "pencil")
+            }
+            if showsHistory {
+                Divider()
+                Button {
+                    selectedAction = { navigation.openTripHistory(for: route) }
+                    dismiss()
+                } label: {
+                    action("Trip History", icon: "clock.arrow.circlepath")
+                }
             }
         }
         .buttonStyle(.plain)
@@ -460,18 +594,17 @@ struct HomeNetwork {
         let travelTime: TimeInterval?
         let intermediateStops: Int
 
-        var summary: String {
-            var items: [String] = []
-            if distance.isFinite, distance > 0 {
-                items.append(distance < 1_000 ? "\(Int(distance.rounded())) m"
-                             : "\((distance / 1_000).formatted(.number.precision(.fractionLength(1)))) km")
-            }
-            if let travelTime, travelTime > 0, let roundedMinutes = Int(exactly: (travelTime / 60).rounded()) {
-                let minutes = max(1, roundedMinutes)
-                items.append(minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min")
-            }
-            items.append(intermediateStops == 1 ? "1 stop" : "\(intermediateStops) stops")
-            return items.joined(separator: "  ·  ")
+        var distanceText: String? {
+            guard distance.isFinite, distance > 0 else { return nil }
+            return distance < 1_000 ? "\(Int(distance.rounded())) m"
+                : "\((distance / 1_000).formatted(.number.precision(.fractionLength(1)))) km"
+        }
+
+        var travelTimeText: String? {
+            guard let travelTime, travelTime > 0,
+                  let roundedMinutes = Int(exactly: (travelTime / 60).rounded()) else { return nil }
+            let minutes = max(1, roundedMinutes)
+            return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
         }
     }
 
@@ -565,9 +698,7 @@ struct HomeNetwork {
             let legCount = direction.waypoints.count - 1
             let savedDistance = Self.completeTotal(direction.drivingLegs.map(\.distance), expected: legCount)
             let distance = savedDistance ?? zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
-            let travelTime = Self.completeTotal(direction.drivingLegs.map(\.travelTime), expected: legCount)
-                ?? Self.completeTotal(direction.waypoints.dropFirst().compactMap(\.travelTimeFromPrevious), expected: legCount)
-            let stats = RouteStats(distance: distance, travelTime: travelTime, intermediateStops: max(0, legCount - 1))
+            let stats = RouteStats(distance: distance, travelTime: direction.plannedDuration, intermediateStops: max(0, legCount - 1))
             return Direction(reversed: reversed, destination: direction.waypoints.last?.title ?? "Destination",
                              origin: origin, points: points, stops: stops, stats: stats)
         }

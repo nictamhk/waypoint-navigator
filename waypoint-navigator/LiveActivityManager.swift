@@ -81,14 +81,26 @@ final class LiveActivityManager {
         held = State(status: .gpsUnavailable, updated: date, totalStops: held.totalStops,
                      stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName,
                      nextNameFrench: held.nextNameFrench,
-                     lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival)
+                     lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival,
+                     destinationTimeZoneIdentifier: held.destinationTimeZoneIdentifier)
         previous = held
         input?.yield(held)
+    }
+
+    func setDestinationTimeZone(_ timeZone: TimeZone, session id: UUID) {
+        guard sessionID == id, var state = previous,
+              state.destinationTimeZoneIdentifier != timeZone.identifier else { return }
+        // A presentation update leaves the original fix timestamp and signal status intact.
+        state.destinationTimeZoneIdentifier = timeZone.identifier
+        lastFixState?.destinationTimeZoneIdentifier = timeZone.identifier
+        previous = state
+        input?.yield(state)
     }
 
     func publish(_ state: State, session id: UUID) {
         guard sessionID == id else { return }
         var state = state
+        state.destinationTimeZoneIdentifier = state.destinationTimeZoneIdentifier ?? previous?.destinationTimeZoneIdentifier
         if state.destinationArrival == nil {
             state.lastDestinationArrival = previous?.destinationArrival ?? previous?.lastDestinationArrival
         }

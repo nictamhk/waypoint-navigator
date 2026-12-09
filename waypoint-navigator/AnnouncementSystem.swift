@@ -120,14 +120,19 @@ struct AnnouncementContent {
     var order: AnnouncementOrder = .automatic
     var number = ""
     var routeName = ""
+    var routeNames = LocalizedText()
+    var spokenRouteNames = LocalizedText()
     var templates: [String: String] = [:]
     var presetLabels: [AnnouncementMessage: String] = [:]
     var presets: [String] { AnnouncementMessage.presets.map { presetLabels[$0] ?? $0.title } }
 
     func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?) -> [SpeechPart] {
-        let route = [number, routeName.contains("→") ? "" : routeName].filter { !$0.isEmpty }.joined(separator: " ")
-        return voices.flatMap { voice -> [SpeechPart] in
+        voices.flatMap { voice -> [SpeechPart] in
             let language = String(voice.prefix(2))
+            let preferred = [voice, language]
+            let localized = spokenRouteNames.resolved(preferring: preferred)
+                ?? routeNames.resolved(preferring: preferred) ?? routeName
+            let route = [number, localized.contains("→") ? "" : localized].filter { !$0.isEmpty }.joined(separator: " ")
             func phrase(_ key: String) -> String { AnnouncementMessage.localized(key, language: language) }
             func name(_ index: Int) -> String {
                 let waypoint = snapshot.waypoints[index]

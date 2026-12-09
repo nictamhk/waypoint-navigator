@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import MapKit
 import NavigationCore
 
 enum ReverseGeocodingOrder {
@@ -13,6 +14,7 @@ struct PlaceInfo {
     let sublocality: String?
     let locality: String?
     let subAdministrativeArea: String?
+    let timeZone: TimeZone?
 
     var neighbourhood: String? { sublocality }
 }
@@ -21,7 +23,10 @@ struct PlaceInfo {
 /// at least 1.2 s apart, and successful placemark components are remembered for the life of the app.
 /// Callers choose the naming order so Regular and Road Trip stops can share the same cache.
 actor AddressResolver {
+    static let driveDestinations = AddressResolver()
+
     private var cache: [String: PlaceInfo] = [:]
+    private var destinationTimeZones: [GeoCoordinate: TimeZone] = [:]
     private var nextSlot = Date.distantPast
     private let minimumGap: TimeInterval = 1.2
 
@@ -58,6 +63,29 @@ actor AddressResolver {
         await placeInfo(at: coordinate)?.neighbourhood
     }
 
+    func destinationTimeZone(at coordinate: GeoCoordinate) async -> TimeZone? {
+        if let zone = destinationTimeZones[coordinate] { return zone }
+        guard CLLocationCoordinate2DIsValid(coordinate.clCoordinate), !Task.isCancelled else { return nil }
+        let zone: TimeZone?
+        if let mapZone = await Self.mapTimeZone(at: coordinate) {
+            zone = mapZone
+        } else if !Task.isCancelled {
+            zone = await placeInfo(at: coordinate.clCoordinate)?.timeZone
+        } else {
+            return nil
+        }
+        destinationTimeZones[coordinate] = zone
+        return zone
+    }
+
+    @MainActor
+    private static func mapTimeZone(at coordinate: GeoCoordinate) async -> TimeZone? {
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        guard let request = MKReverseGeocodingRequest(location: location),
+              let items = try? await request.mapItems else { return nil }
+        return items.lazy.compactMap(\.timeZone).first
+    }
+
     func placeInfo(at coordinate: CLLocationCoordinate2D, locale: Locale? = nil) async -> PlaceInfo? {
         let key = String(format: "%.5f,%.5f", coordinate.latitude, coordinate.longitude)
             + "|" + (locale?.identifier ?? Locale.current.identifier)
@@ -83,7 +111,8 @@ actor AddressResolver {
                 genericName: Self.cleaned(placemark.name),
                 sublocality: Self.cleaned(placemark.subLocality),
                 locality: Self.cleaned(placemark.locality),
-                subAdministrativeArea: Self.cleaned(placemark.subAdministrativeArea)
+                subAdministrativeArea: Self.cleaned(placemark.subAdministrativeArea),
+                timeZone: placemark.timeZone
             )
             cache[key] = info
             return info

@@ -35,11 +35,16 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var arrival: Date?
         var destinationArrival: Date?
         var lastDestinationArrival: Date?
+        var destinationTimeZoneIdentifier: String?
         var meters: Double?
         var deviation: Double?
         var progress: Double?
         var speedKPH: Double?
         var estimated: Bool { status != .onRoute && status != .arrived }
+
+        func destinationETATime(_ date: Date) -> String {
+            DestinationETATime.format(date, in: destinationTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)))
+        }
 
         var compactNextName: String? {
             showsFrenchNextName == true ? nextNameFrench ?? nextName : nextName
@@ -70,7 +75,8 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         }
 
         func needsUpdate(after old: Self) -> Bool {
-            if status != old.status || stopID != old.stopID || occurrence != old.occurrence { return true }
+            if status != old.status || stopID != old.stopID || occurrence != old.occurrence
+                || destinationTimeZoneIdentifier != old.destinationTimeZoneIdentifier { return true }
             func changed(_ lhs: Double?, _ rhs: Double?, by threshold: Double) -> Bool {
                 if let lhs, let rhs { return abs(lhs - rhs) >= threshold }
                 return (lhs == nil) != (rhs == nil)

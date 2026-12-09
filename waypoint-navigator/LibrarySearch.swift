@@ -17,7 +17,8 @@ struct LibraryRouteQuery: Equatable {
         switch mode {
         case .name:
             let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return query.isEmpty || route.name.localizedStandardContains(query)
+            return query.isEmpty || route.name.localizedStandardContains(query) ||
+                route.names.values.contains { $0.localizedStandardContains(query) }
         case .number:
             let number = RouteNumberParts(route.routeNumber)
             return (prefix == nil || prefix == number.prefix) &&
@@ -32,25 +33,6 @@ struct LibraryRouteQuery: Equatable {
         digits = ""
         prefix = nil
         suffix = nil
-    }
-}
-
-struct RouteNumberParts {
-    let prefix: String
-    let digits: String
-    let suffix: String
-
-    init(_ value: String) {
-        let characters = Array(value)
-        digits = String(characters.filter(\.isNumber))
-        if let first = characters.firstIndex(where: \.isNumber),
-           let last = characters.lastIndex(where: \.isNumber) {
-            prefix = String(characters[..<first].filter(\.isLetter)).uppercased()
-            suffix = String(characters[(last + 1)...].filter(\.isLetter)).uppercased()
-        } else {
-            prefix = ""
-            suffix = ""
-        }
     }
 }
 
@@ -135,7 +117,7 @@ struct LibraryNumberPad: View {
         let suffixes = Set(parts.map(\.suffix).filter { !$0.isEmpty }).sorted()
         VStack(spacing: 4) {
             if !prefixes.isEmpty { affixes("Prefix", choices: prefixes, selection: $query.prefix) }
-            if !suffixes.isEmpty { affixes("Suffix", choices: suffixes, selection: $query.suffix) }
+            if !suffixes.isEmpty { affixes(nil, choices: suffixes, selection: $query.suffix) }
             Grid(horizontalSpacing: 7, verticalSpacing: 4) {
                 ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
                     GridRow {
@@ -154,12 +136,15 @@ struct LibraryNumberPad: View {
                     .disabled(query.digits.isEmpty)
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
         }
-        .font(.subheadline)
-        .padding(8)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .font(.body)
+        .padding(10)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1)
+        }
     }
 
     private func digitButton(_ digit: String) -> some View {
@@ -167,19 +152,23 @@ struct LibraryNumberPad: View {
             if query.digits.count < 16 { query.digits += digit }
         } label: {
             Text(digit)
-                .font(.headline.monospacedDigit())
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .font(.title2.weight(.semibold).monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 
-    private func affixes(_ title: String, choices: [String], selection: Binding<String?>) -> some View {
+    private func affixes(_ title: String?, choices: [String], selection: Binding<String?>) -> some View {
         HStack(spacing: 8) {
-            Text(title).foregroundStyle(.secondary)
+            if let title {
+                Text(title).foregroundStyle(.secondary)
+            }
             ScrollView(.horizontal) {
                 HStack(spacing: 5) {
                     ForEach(choices, id: \.self) { choice in
                         Button(choice) { selection.wrappedValue = selection.wrappedValue == choice ? nil : choice }
                             .tint(selection.wrappedValue == choice ? Color.accentColor : .secondary)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 36)
                             .accessibilityAddTraits(selection.wrappedValue == choice ? .isSelected : [])
                     }
                 }

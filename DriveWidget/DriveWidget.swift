@@ -119,9 +119,9 @@ private struct JourneyCard: View {
             Group {
                 if let eta = state.destinationArrival ?? state.lastDestinationArrival {
                     if context.isStale || state.status == .held || state.destinationArrival == nil {
-                        Text("Last ETA \(eta, style: .time)")
+                        Text("Last ETA \(state.destinationETATime(eta))")
                     } else {
-                        Text("ETA \(eta, style: .time)").bold()
+                        Text("ETA \(state.destinationETATime(eta))").bold()
                     }
                 } else {
                     Text("ETA —").accessibilityLabel("Destination ETA unavailable")
@@ -193,10 +193,10 @@ private struct JourneyCard: View {
                 if !context.isStale, let eta = state.destinationArrival {
                     VStack(alignment: .trailing, spacing: 0) {
                         if let deviation = state.deviation, abs(deviation) >= 30 {
-                            Text("ETA \(eta.addingTimeInterval(-deviation), style: .time)")
+                            Text("ETA \(state.destinationETATime(eta.addingTimeInterval(-deviation)))")
                                 .strikethrough().font(.caption2)
                         }
-                        Text("ETA \(eta, style: .time)")
+                        Text("ETA \(state.destinationETATime(eta))")
                             .font((state.deviation.map { abs($0) >= 30 } ?? false) ? .caption.bold() : .caption2)
                     }.fixedSize()
                 }
@@ -364,7 +364,9 @@ struct DriveWidget: Widget {
                         HStack {
                             Text(context.attributes.destination)
                             Spacer()
-                            if !context.isStale, let eta = context.state.destinationArrival { Text("ETA \(eta, style: .time)") }
+                            if !context.isStale, let eta = context.state.destinationArrival {
+                                Text("ETA \(context.state.destinationETATime(eta))")
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
