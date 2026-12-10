@@ -26,6 +26,13 @@ extension RouteDatabase {
         ALTER TABLE pattern_versions ADD COLUMN trip_interval_h REAL;
         """
 
+    static let branchSchema = """
+        CREATE TABLE IF NOT EXISTS branch_names (
+            route_id TEXT PRIMARY KEY REFERENCES routes(id), base_name TEXT NOT NULL,
+            forward_qualifier TEXT NOT NULL, reverse_qualifier TEXT NOT NULL
+        );
+        """
+
     static let schema = """
         CREATE TABLE migrations (name TEXT PRIMARY KEY NOT NULL);
         CREATE TABLE agencies (
@@ -180,6 +187,7 @@ extension RouteDatabase {
         );
         CREATE INDEX runs_route_start ON runs(route_id, started_at);
         \(tripHistorySchema)
+        \(branchSchema)
         CREATE TABLE run_visits (
             run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL, visit_id TEXT NOT NULL,
             location_id TEXT REFERENCES waypoint_locations(id),

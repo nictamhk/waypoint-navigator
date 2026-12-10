@@ -184,6 +184,7 @@ struct SavedRoute: Codable, Identifiable {
     var routeNumber: String
     var name: String
     var names: [String: String]
+    var branchNames: BranchNames?
     var spokenNames: [String: String]
     var color: SavedRouteColor
     let savedAt: Date
@@ -208,7 +209,8 @@ struct SavedRoute: Codable, Identifiable {
          manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = [],
          reverseDirection: SavedRouteDirection? = nil, reverseFailure: String? = nil,
          avoidHighways: Bool = false, names: [String: String] = [:], spokenNames: [String: String] = [:],
-         automaticOptions: AutomaticRouteOptions? = nil) {
+         automaticOptions: AutomaticRouteOptions? = nil, branchNames: BranchNames? = nil) {
+        self.branchNames = branchNames
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
@@ -228,12 +230,13 @@ struct SavedRoute: Codable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping, drivingLegs
-        case reverseDirection, reverseFailure, avoidHighways, names, spokenNames, automaticOptions
+        case branchNames, reverseDirection, reverseFailure, avoidHighways, names, spokenNames, automaticOptions
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        branchNames = try values.decodeIfPresent(BranchNames.self, forKey: .branchNames)
         routeNumber = try values.decodeIfPresent(String.self, forKey: .routeNumber) ?? ""
         name = try values.decode(String.self, forKey: .name)
         names = try values.decodeIfPresent([String: String].self, forKey: .names) ?? [:]

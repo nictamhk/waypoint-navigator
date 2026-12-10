@@ -157,7 +157,7 @@ struct NetworkHomeView: View {
                 }
                 ForEach(markers) { marker in
                     Annotation("", coordinate: marker.point.coordinate) {
-                        HomeRouteChip(route: marker.route, navigation: navigation, compact: true)
+                        HomeRouteChip(route: marker.route, navigation: navigation, compact: true, mapNumber: marker.number)
                             .dynamicTypeSize(...DynamicTypeSize.large)
                     }
                 }
@@ -603,6 +603,7 @@ private struct HomeRouteChip: View {
     let route: SavedRoute
     let navigation: AppNavigation
     var compact = false
+    var mapNumber: String?
     var showsHistory = false
     var chipWidth: CGFloat?
     var minimumHeight: CGFloat?
@@ -615,7 +616,7 @@ private struct HomeRouteChip: View {
             showsActions = true
         } label: {
             HStack(spacing: 8) {
-                RouteNumberChip(number: route.routeNumber, color: route.color, compact: compact)
+                RouteNumberChip(number: mapNumber ?? route.routeNumber, color: route.color, compact: compact)
                 if showsName {
                     Text(route.name).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
@@ -814,7 +815,8 @@ struct HomeNetwork {
     struct RouteMarker: Identifiable {
         let route: SavedRoute
         let point: MKMapPoint
-        var id: UUID { route.id }
+        var number: String?
+        var id: String { "\(route.id)-\(point.x)-\(point.y)" }
     }
 
     struct MarkerClearance {
@@ -845,11 +847,13 @@ struct HomeNetwork {
         var markers: [RouteMarker] = []
     }
 
+    private let familyMembers: [SavedRoute]
     private let routes: [(route: SavedRoute, directions: [Direction])]
     let lines: [Line]
 
     init(routes: [SavedRoute]) {
         let indexed = routes.map { (route: $0, directions: Self.directions(for: $0)) }
+        familyMembers = Dictionary(grouping: routes, by: \.familyKey).values.filter { $0.count > 1 }.flatMap { $0 }
         self.routes = indexed
         lines = indexed.flatMap { entry in
             entry.directions.filter { $0.points.count >= 2 }.map {
@@ -919,6 +923,22 @@ struct HomeNetwork {
                     })
             }) {
                 result.markers.append(RouteMarker(route: entry.route, point: point))
+            }
+        }
+        if !familyMembers.isEmpty {
+            let ids = Set(familyMembers.map(\.id))
+            result.markers.removeAll { ids.contains($0.route.id) }
+            let layout = LibraryMapLayout.make(routes: familyMembers, visibleRect: rect, width: 400, selectedID: nil)
+            for line in layout {
+                for shield in line.labels where markerArea.contains(shield.point) && clearance?.allows(shield.point) != false {
+                    let point = shield.point
+                    guard !(point.x < rect.minX + rect.width * 0.38 && point.y < rect.minY + rect.height * 0.24),
+                          !result.markers.contains(where: {
+                              abs($0.point.x - point.x) < rect.width * 0.16 &&
+                              abs($0.point.y - point.y) < rect.height * 0.24
+                          }) else { continue }
+                    result.markers.append(RouteMarker(route: line.route, point: point, number: shield.number))
+                }
             }
         }
         return result

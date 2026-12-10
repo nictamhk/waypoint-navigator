@@ -27,6 +27,10 @@ struct WaypointMapView: View {
     @State private var routeNumberSuffix = ""
     @State private var includesRoutePrefix = false
     @State private var includesRouteSuffix = false
+    @State private var qualifier = ""
+    @State private var returnQualifier = ""
+    @State private var qualifierEdited = false
+    @State private var returnQualifierEdited = false
     @State private var routeNameInput = ""
     @State private var localizedRouteNames: [String: String] = [:]
     @State private var selectedRouteColor: Color = .blue
@@ -83,7 +87,7 @@ struct WaypointMapView: View {
     }
     private var routeIdentity: DriveIdentity? {
         if let savedRoute = routeViewModel.savedRoute ?? routeViewModel.loadedPreset {
-            return DriveIdentity(route: savedRoute)
+            return DriveIdentity(route: savedRoute, reversed: routeViewModel.isLoadedReverse)
         }
         return provisionalIdentity
     }
@@ -111,6 +115,14 @@ struct WaypointMapView: View {
                     routeEditor(waypoints: waypoints)
                 } else {
                     routeModePicker
+                    if !familyBases.isEmpty {
+                        Menu("Branch from Existing Route", systemImage: "arrow.triangle.branch") {
+                            ForEach(familyBases) { base in
+                                Button("\(base.routeNumber) · \(base.name)") { navigation.createBranch(of: base) }
+                            }
+                        }
+                        .font(.subheadline)
+                    }
                     if routeCreationMode == .automatic {
                         if showsAutomaticWaypoints { automaticWaypointsCard }
                         else { automaticBuilder(waypoints: waypoints, legs: legs, availableHeight: geometry.size.height) }
@@ -167,7 +179,13 @@ struct WaypointMapView: View {
             guard let request = navigation.editRequest, request.id == id else { return }
             resetPlanner(to: .savedRoute)
             let calculateReverse = request.reversed && request.route.reverseDirection == nil
-            routeViewModel.loadSavedRoute(request.route, reversed: request.reversed && !calculateReverse)
+            if request.newBranch {
+                routeViewModel.beginBranch(from: request.route)
+                provisionalIdentity = DriveIdentity(routeID: nil, number: request.route.nextBranchNumber(in: navigation.routes),
+                                                     name: request.route.name, color: request.route.color)
+            } else {
+                routeViewModel.loadSavedRoute(request.route, reversed: request.reversed && !calculateReverse)
+            }
             openRouteEditor()
             focusMap(onWaypoints: routeViewModel.waypoints)
             navigation.consumeEditRequest(request)
@@ -449,7 +467,7 @@ struct WaypointMapView: View {
 
         let waypointID: UUID?
         if isRouteEditor {
-            guard placeField == .stop else { return }
+            guard placeField == .stop || (placeField == .end && routeCreationMode == .savedRoute) else { return }
             switch routeCreationMode {
             case .manual:
                 guard canAddManualStop else { return }
@@ -459,7 +477,7 @@ struct WaypointMapView: View {
                 waypointID = routeViewModel.insertGeneratedRouteStop(at: coordinate, title: title)
             case .savedRoute:
                 waypointID = routeViewModel.editLoadedPreset(at: coordinate, title: title,
-                                                              replacingDestination: false)
+                                                              replacingDestination: placeField == .end)
             }
         } else if routeCreationMode == .automatic {
             // Keep an unnamed pin separate from the generator's eventual stop name.
@@ -1143,10 +1161,49 @@ struct WaypointMapView: View {
                 }
 
                 routeStatistics
+                if let member = routeViewModel.branchSource ?? routeViewModel.loadedPreset {
+                    familyControls(member)
+                        .disabled(editorIsBusy)
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 6)
+    }
+
+    private var familyBases: [SavedRoute] {
+        navigation.routes.filter { $0.branchSuffix.isEmpty && !RouteNumberParts($0.routeNumber).digits.isEmpty }
+    }
+
+    private var branchBase: SavedRoute? {
+        if let source = routeViewModel.branchSource { return source }
+        guard let member = routeViewModel.loadedPreset, !member.branchSuffix.isEmpty else { return nil }
+        return familyBases.first { $0.familyKey == member.familyKey }
+    }
+
+    private func familyControls(_ member: SavedRoute) -> some View {
+        HStack {
+            Menu {
+                ForEach(navigation.routes.filter { $0.familyKey == member.familyKey }) { route in
+                    Button("\(route.routeNumber) · \(route.name)") { navigation.edit(route) }
+                }
+                if let base = familyBases.first(where: { $0.familyKey == member.familyKey }) {
+                    Button("New Branch", systemImage: "plus") { navigation.createBranch(of: base) }
+                }
+            } label: { Label(routeIdentity?.number ?? member.routeNumber, systemImage: "arrow.triangle.branch") }
+            Menu {
+                if routeViewModel.branchSource == nil {
+                    Button("→ \(member.forwardDirection.destinationName ?? "Destination")") { navigation.edit(member) }
+                    if let reverse = member.reverseDirection {
+                        Button("→ \(reverse.destinationName ?? "Origin")") { navigation.edit(member, reversed: true) }
+                    }
+                } else {
+                    Button("Reverse direction") { Task { await routeViewModel.reverseEditedRoute() } }
+                }
+                Button("Change destination", systemImage: "mappin") { clearAddressSearch(); placeField = .end }
+            } label: { Text("→ \(routeViewModel.waypoints.last?.title ?? "Destination")") }
+        }
+        .font(.caption.weight(.semibold))
     }
 
     private func assignProvisionalIdentity(name: String) {
@@ -1600,12 +1657,42 @@ struct WaypointMapView: View {
         guard let routeIdentity else { return }
         pendingRouteOverwriteNumber = ""
         isConfirmingRouteOverwrite = false
-        savesReverseDirection = true
-        configureRouteNumberFields(from: routeIdentity.number)
+        savesReverseDirection = isNewRoute || routeViewModel.loadedPreset?.reverseDirection != nil
+        let number = routeViewModel.branchSource?.nextBranchNumber(in: navigation.routes) ?? routeIdentity.number
+        configureRouteNumberFields(from: number)
         routeNameInput = routeIdentity.name
         localizedRouteNames = routeIdentity.names.values
         selectedRouteColor = routeIdentity.color.swiftUIColor
+        if let base = branchBase {
+            let suffix = RouteNumberParts(number).suffix
+            let current = routeViewModel.waypoints
+            let reversed = routeViewModel.isLoadedReverse
+            let saved = routeViewModel.loadedPreset?.branchNames
+            qualifier = (reversed ? saved?.reverse : saved?.forward) ??
+                suggestedQualifier(current.last?.title, base: base, reversed: reversed, suffix: suffix)
+            returnQualifier = (reversed ? saved?.forward : saved?.reverse) ??
+                suggestedQualifier(current.first?.title, base: base, reversed: !reversed, suffix: suffix)
+            qualifierEdited = saved != nil
+            returnQualifierEdited = saved != nil
+            routeNameInput = base.name
+        }
         isShowingSaveForm = true
+    }
+
+    private func suggestedQualifier(_ destination: String?, base: SavedRoute, reversed: Bool, suffix: String) -> String {
+        let reference = reversed ? base.reverseDirection?.destinationName ?? base.waypoints.first?.title : base.forwardDirection.destinationName
+        if let destination, !destination.isEmpty, destination.localizedCaseInsensitiveCompare(reference ?? "") != .orderedSame {
+            return "to " + destination
+        }
+        return suffix
+    }
+
+    private func suggestBranchRoad() async {
+        guard let base = branchBase, !qualifierEdited, qualifier == routeNumberSuffix else { return }
+        let reference = routeViewModel.isLoadedReverse ? base.reverseDirection ?? base.forwardDirection : base.forwardDirection
+        if let road = await routeViewModel.currentBranchRoad(relativeTo: reference), !Task.isCancelled, !qualifierEdited {
+            qualifier = "via " + road
+        }
     }
 
     private func startDrive() {
@@ -1742,13 +1829,12 @@ struct WaypointMapView: View {
     private var saveRouteForm: some View {
         NavigationStack {
             Form {
-                if isNewRoute {
-                    Section("Directions") {
-                        Toggle("Save Reverse Direction", isOn: $savesReverseDirection)
+                Section("Directions") {
+                        Toggle("Save Both Directions", isOn: $savesReverseDirection)
                             .disabled(routeViewModel.isSavingRoute)
-                    }
                 }
                 Section("Route Number") {
+                    if branchBase == nil {
                     TextField("Number", text: $routeNumberDigits)
                         .keyboardType(.numberPad)
                         .focused($focusedSaveField, equals: .number)
@@ -1781,13 +1867,23 @@ struct WaypointMapView: View {
                             }
                     }
 
+                    }
                     LabeledContent("Complete Route Number", value: completeRouteNumber.isEmpty ? "—" : completeRouteNumber)
                 }
 
                 Section("Route Name") {
+                    if let base = branchBase {
+                        Text(base.name)
+                        TextField("Branch qualifier", text: Binding(get: { qualifier }, set: { qualifier = $0; qualifierEdited = true }))
+                        Text(base.name + " " + qualifier).font(.caption).foregroundStyle(.secondary)
+                        if savesReverseDirection {
+                            TextField("Return branch qualifier", text: Binding(get: { returnQualifier }, set: { returnQualifier = $0; returnQualifierEdited = true }))
+                        }
+                    } else {
                     TextField("Name", text: $routeNameInput)
                         .focused($focusedSaveField, equals: .name)
                         .textInputAutocapitalization(.words)
+                    }
                     TextField("English name (optional)", text: Binding(
                         get: { localizedRouteNames["en"] ?? "" }, set: { localizedRouteNames["en"] = $0 }
                     ))
@@ -1796,6 +1892,7 @@ struct WaypointMapView: View {
                         get: { localizedRouteNames["fr"] ?? "" }, set: { localizedRouteNames["fr"] = $0 }
                     ))
                     .focused($focusedSaveField, equals: .frenchName)
+                    if branchBase == nil {
                     Button {
                         generateRouteNameSuggestion()
                     } label: {
@@ -1806,10 +1903,11 @@ struct WaypointMapView: View {
                         }
                     }
                     .disabled(isGeneratingRouteName || routeViewModel.waypoints.count < 2)
+                    }
                 }
 
                 Section("Route Colour") {
-                    ColorPicker("Route colour", selection: $selectedRouteColor, supportsOpacity: false)
+                    ColorPicker("Route colour", selection: $selectedRouteColor, supportsOpacity: false).disabled(branchBase != nil)
                 }
 
                 if routeViewModel.isSavingRoute {
@@ -1820,6 +1918,7 @@ struct WaypointMapView: View {
             }
             .submitLabel(.done)
             .onSubmit(dismissSaveKeyboard)
+            .task { await suggestBranchRoad() }
             .navigationTitle("Save Line")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1860,7 +1959,7 @@ struct WaypointMapView: View {
     }
 
     private func suggestedRouteNumber() -> String {
-        let routes = (try? SavedRouteStore.loadAll()) ?? []
+        let routes = navigation.routes
         let usedNumbers = Set(routes.map(\.routeNumber))
         var nextNumber = (routes.compactMap { Int(String($0.routeNumber.filter(\.isNumber))) }.max() ?? 0) + 1
         while usedNumbers.contains(String(nextNumber)) { nextNumber += 1 }
@@ -1885,24 +1984,28 @@ struct WaypointMapView: View {
     private func saveRouteWithOverwriteCheck() {
         pendingRouteOverwriteNumber = compileRouteNumber()
         let currentID = (routeViewModel.savedRoute ?? routeViewModel.loadedPreset)?.id
-        let duplicateExists = ((try? SavedRouteStore.loadAll()) ?? []).contains {
+        let duplicateExists = navigation.routes.contains {
             $0.id != currentID && $0.routeNumber.caseInsensitiveCompare(pendingRouteOverwriteNumber) == .orderedSame
         }
-        if duplicateExists { isConfirmingRouteOverwrite = true }
+        if duplicateExists && routeViewModel.branchSource == nil { isConfirmingRouteOverwrite = true }
         else { persistRoute() }
     }
 
     private func persistRoute() {
         let number = pendingRouteOverwriteNumber.isEmpty ? compileRouteNumber() : pendingRouteOverwriteNumber
-        let name = routeNameInput
+        let reversesOrder = routeViewModel.isLoadedReverse && !isNewRoute && savesReverseDirection
+        let branch = branchBase.map { BranchNames(base: $0.name, forward: reversesOrder ? returnQualifier : qualifier,
+                                                   reverse: reversesOrder ? qualifier : returnQualifier) }
+        let name = branch?.name(reversed: false) ?? routeNameInput
         let color = savedRouteColor(from: selectedRouteColor)
         let includesReverse = savesReverseDirection
         Task {
             let translations = localizedRouteNames.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.value.isEmpty }
             await routeViewModel.saveRoute(routeNumber: number, name: name, color: color, localizedNames: translations,
-                                           includesReverse: includesReverse)
-            isShowingSaveForm = false
+                                           includesReverse: includesReverse, branchNames: branch,
+                                           returnBase: returnQualifierEdited ? nil : branchBase, returnFallback: routeNumberSuffix)
+            if routeViewModel.branchSource == nil { isShowingSaveForm = false }
             finishRouteSave()
         }
     }

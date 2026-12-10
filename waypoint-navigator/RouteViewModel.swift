@@ -690,7 +690,7 @@ final class RouteViewModel {
     @discardableResult
     func editLoadedPreset(at coordinate: CLLocationCoordinate2D, title: String?,
                           replacingDestination: Bool) -> UUID? {
-        guard loadedPreset != nil, waypoints.count >= 2 else { return nil }
+        guard loadedPreset != nil || branchSource != nil, waypoints.count >= 2 else { return nil }
         recordWaypointEdit()
         let id = UUID()
         let index = waypoints.count - 1
@@ -1225,9 +1225,47 @@ final class RouteViewModel {
         meters >= 1_000 ? String(format: "%.1f km", meters / 1_000) : "\(Int(meters.rounded())) m"
     }
 
+    private(set) var branchSource: SavedRoute?
+
+    func beginBranch(from base: SavedRoute) {
+        loadSavedRoute(base)
+        branchSource = base
+        savedRoute = nil
+        loadedPreset = nil
+        saveMessage = nil
+    }
+
+    func branchRoad(for branch: [GeoCoordinate], relativeTo base: SavedRouteDirection, cachedOnly: Bool = false) async -> String? {
+        let original = base.polyline.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
+        guard branch.count > 1, original.count > 1, branch != original, branch != Array(original.reversed()) else { return nil }
+        let geometry = RouteGeometry(vertices: branch, legEndVertexIndices: [])
+        let reference = RouteGeometry(vertices: original, legEndVertexIndices: [])
+        do {
+            let features = try await osmFeatureProvider.features(for: geometry, cachedOnly: cachedOnly)
+            guard features.degradedRanges.isEmpty, !Task.isCancelled else { return nil }
+            // Compare both paths against the same road features, including disconnected sections of a named road.
+            let baseFeatures = try await osmFeatureProvider.features(for: reference, cachedOnly: cachedOnly)
+            guard baseFeatures.degradedRanges.isEmpty, !Task.isCancelled else { return nil }
+            return await Task.detached(priority: .utility) {
+                var roadsByID = Dictionary(uniqueKeysWithValues: features.roads.map { ($0.id, $0) })
+                for road in baseFeatures.roads { roadsByID[road.id] = road }
+                let roads = Array(roadsByID.values)
+                let old = Set(RouteNamer.roadCoverage(geometry: reference, roads: roads).stretches.map { $0.name.lowercased() })
+                return RouteNamer.roadCoverage(geometry: geometry, roads: roads).stretches
+                    .first { !old.contains($0.name.lowercased()) }?.name
+            }.value
+        } catch { return nil }
+    }
+
+    func currentBranchRoad(relativeTo base: SavedRouteDirection) async -> String? {
+        guard let geometry = currentRouteGeometry() else { return nil }
+        return await branchRoad(for: geometry.vertices, relativeTo: base)
+    }
+
     func loadSavedRoute(_ route: SavedRoute, reversed: Bool = false) {
         waypointUndoStack.removeAll()
         protectsRouteEndpoints = true
+        branchSource = nil
         loadedPreset = route
         avoidHighwaysForCurrentRoute = route.avoidHighways
         let reversed = reversed && route.reverseDirection != nil
@@ -1300,6 +1338,7 @@ final class RouteViewModel {
 
     func saveRoute(routeNumber: String, name: String, color: SavedRouteColor,
                    localizedNames: [String: String]? = nil, includesReverse: Bool = true,
+                   branchNames: BranchNames? = nil, returnBase: SavedRoute? = nil, returnFallback: String = "",
                    keepsDetails: Bool = false) async {
         guard !Task.isCancelled, !isSavingRoute, !isRefreshingRoute, hasCompleteRoute else { return }
         let trimmedNumber = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1324,10 +1363,14 @@ final class RouteViewModel {
                 return
             }
 
-            let forward = wasReverse ? previousRoute?.forwardDirection ?? current : current
+            let forward = wasReverse && includesReverse ? previousRoute?.forwardDirection ?? current : current
             var reverse = wasReverse ? current : previousRoute?.reverseDirection
             var reverseFailure = wasReverse ? nil : previousRoute?.reverseFailure
-            if previousRoute == nil, includesReverse {
+            if !includesReverse {
+                reverse = nil
+                reverseFailure = nil
+            } else if reverse == nil {
+                reverseFailure = nil
                 saveMessage = "Calculating the reverse direction…"
                 do {
                     reverse = try await buildReverseDirection(from: sourceWaypoints, automaticOptions: current.automaticOptions)
@@ -1345,15 +1388,27 @@ final class RouteViewModel {
                 return
             }
 
-            let route = try SavedRouteStore.append(SavedRoute(
+            var branchNames = branchNames
+            if var names = branchNames, let reverse, let returnBase, !wasReverse, names.reverse == returnFallback {
+                let base = isLoadedReverse ? returnBase.forwardDirection : returnBase.reverseDirection ?? returnBase.forwardDirection
+                if let road = await branchRoad(for: reverse.polyline.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) },
+                                               relativeTo: base, cachedOnly: true) {
+                    names.reverse = "via " + road
+                }
+                guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return }
+                branchNames = names
+            }
+            let route = try RouteDatabase.local.save(SavedRoute(
                 id: previousRoute?.id ?? UUID(), routeNumber: trimmedNumber, name: trimmedName, color: color,
                 waypoints: forward.waypoints, polyline: forward.polyline,
                 manualRoadSnapping: wasReverse ? previousRoute?.manualRoadSnapping ?? false : manualRoadSnappingEnabled,
                 drivingLegs: forward.drivingLegs, reverseDirection: reverse, reverseFailure: reverseFailure,
                 avoidHighways: avoidHighwaysForCurrentRoute, names: localizedNames ?? previousRoute?.names ?? [:],
-                spokenNames: previousRoute?.spokenNames ?? [:], automaticOptions: forward.automaticOptions
-            ))
-            finishSaving(route, reversed: wasReverse)
+                spokenNames: previousRoute?.spokenNames ?? [:], automaticOptions: forward.automaticOptions,
+                branchNames: branchNames
+            ), newBranch: branchSource != nil)
+            branchSource = nil
+            finishSaving(route, reversed: wasReverse && includesReverse)
             if reverse != nil {
                 saveMessage = "Saved both directions of route \(trimmedNumber)."
             } else if let reverseFailure {
@@ -1417,6 +1472,7 @@ final class RouteViewModel {
         manualCalculatedRouteID = nil
         manualCalculatedWaypointIDs.removeAll()
         waypoints.removeAll()
+        branchSource = nil
         loadedPreset = nil
         isLoadedReverse = false
         legCache.removeAll()

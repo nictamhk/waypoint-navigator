@@ -20,6 +20,7 @@ struct RouteEditRequest: Identifiable {
     let id = UUID()
     let route: SavedRoute
     let reversed: Bool
+    var newBranch = false
 }
 
 struct GeneratedRouteRequest: Identifiable {
@@ -51,8 +52,8 @@ struct DriveIdentity {
         self.spokenNames = spokenNames
     }
 
-    init(route: SavedRoute) {
-        self.init(routeID: route.id, number: route.routeNumber, name: route.name, color: route.color,
+    init(route: SavedRoute, reversed: Bool = false) {
+        self.init(routeID: route.id, number: route.routeNumber, name: route.displayName(reversed: reversed), color: route.color,
                   names: LocalizedText(route.names), spokenNames: LocalizedText(route.spokenNames))
     }
 }
@@ -126,6 +127,11 @@ final class AppNavigation {
         tab = .planner
     }
 
+    func createBranch(of base: SavedRoute) {
+        editRequest = RouteEditRequest(route: base, reversed: false, newBranch: true)
+        tab = .planner
+    }
+
     func consumeEditRequest(_ request: RouteEditRequest) {
         if editRequest?.id == request.id { editRequest = nil }
     }
@@ -184,7 +190,7 @@ final class AppNavigation {
     }
 
     func startDrive(_ route: SavedRoute, reversed: Bool) {
-        let identity = DriveIdentity(route: route)
+        let identity = DriveIdentity(route: route, reversed: reversed)
         beginDrive(identity, patternKey: reversed ? "reverse" : "forward") { session in
             let planner = RouteViewModel()
             planner.loadSavedRoute(route, reversed: reversed)

@@ -90,7 +90,7 @@ public struct OSMFeatureProvider: Sendable {
     /// `corridorRadius` nil (the default) uses the automatic per-kind radii and names intersections by their
     /// cross street. A value is used for every kind and is meant for `stopName(near:)`, where there is no
     /// real route.
-    public func features(for geometry: RouteGeometry, corridorRadius: Double? = nil,
+    public func features(for geometry: RouteGeometry, corridorRadius: Double? = nil, cachedOnly: Bool = false,
                          progress: ProgressHandler? = nil) async throws
         -> (features: [StopFeature], highwayWays: [HighwayWay], degradedRanges: [ClosedRange<Double>], roads: [NamedRoad]) {
         guard geometry.vertices.count >= 2 else { return ([], [], [], []) }
@@ -115,6 +115,12 @@ public struct OSMFeatureProvider: Sendable {
                 var fromNetwork = false
                 if let elements = area.elements(for: work, radii: radii) {
                     parsed = Self.parse(elements, chunk: chunk, geometry: geometry, routeAware: routeAware)
+                } else if cachedOnly {
+                    guard let data = Self.cachedResponse(for: query) else {
+                        degraded.append(chunk.startChainage...chunk.endChainage)
+                        continue
+                    }
+                    parsed = try Self.parse(data, chunk: chunk, geometry: geometry, routeAware: routeAware)
                 } else {
                     let response = try await responseData(for: query, progress: progress)
                     fromNetwork = response.fromNetwork

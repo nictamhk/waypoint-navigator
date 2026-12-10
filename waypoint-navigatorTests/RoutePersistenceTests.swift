@@ -92,7 +92,7 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 4)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 5)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)

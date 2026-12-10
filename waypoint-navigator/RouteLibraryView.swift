@@ -17,6 +17,7 @@ struct RouteLibraryView: View {
     @State private var mapWidth: CGFloat = 0
     @State private var mapLayout: [LibraryMapLayout.Line] = []
     @State private var mapStops: [NetworkMapStop] = []
+    @State private var expandedFamilies = Set<String>()
     @State private var query = LibraryRouteQuery()
     @State private var showsNumberPad = false
     @State private var travelStatistics: [UUID: RouteTravelStatistics] = [:]
@@ -62,6 +63,7 @@ struct RouteLibraryView: View {
                                     if isMapVisible {
                                         MapReader { map in
                                                 routeMap(using: map, onSelect: { route in
+                                                    if !route.branchSuffix.isEmpty { expandedFamilies.insert(route.familyKey) }
                                                     pendingMapScrollID = route.id
                                                     selectRoute(route)
                                                     withAnimation(.easeInOut(duration: 0.25)) {
@@ -157,7 +159,12 @@ struct RouteLibraryView: View {
         let matching = matchingRoutes
         let outside = matching.filter { !inView.contains($0.id) }
         let ordered = matching.filter { inView.contains($0.id) } + outside
-        let firstOutside = visibleMapRect == nil ? nil : outside.first?.id
+        let families = Dictionary(grouping: navigation.routes, by: \.familyKey)
+        var seen = Set<String>()
+        let keys = ordered.map(\.familyKey).filter { seen.insert($0).inserted }
+        let firstOutside = visibleMapRect == nil ? nil : keys.first { key in
+            !(families[key] ?? []).contains { inView.contains($0.id) }
+        }
 
         return ScrollView {
             LazyVStack(spacing: 8) {
@@ -167,34 +174,71 @@ struct RouteLibraryView: View {
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                ForEach(ordered) { route in
-                    if route.id == firstOutside {
+                ForEach(keys, id: \.self) { key in
+                    if key == firstOutside {
                         Text("Not in view")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityAddTraits(.isHeader)
                     }
-                    SavedRouteCard(route: route, isSelected: selectedMapRouteID == route.id,
-                                   travelStatistics: travelStatistics[route.id],
-                                   travelStatisticsUnavailable: travelStatisticsUnavailable,
-                                   onHistory: { navigation.openTripHistory(for: route) },
-                                   onSelect: { selectRoute(route) },
-                                   onEdit: {
-                        navigation.edit(route)
-                    }, onReverse: {
-                        navigation.edit(route, reversed: true)
-                    }, onDelete: {
-                        routePendingDeletion = route
-                        isConfirmingDelete = true
-                    })
-                    .id(route.id)
+                    if let members = families[key], let first = members.first {
+                        let base = members.first { $0.branchSuffix.isEmpty }
+                        let head = base ?? first
+                        let branches = members.filter { !$0.branchSuffix.isEmpty }
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !branches.isEmpty {
+                                HStack {
+                                    RouteNumberChip(number: key, color: head.color)
+                                    Text(base?.name ?? key).font(.headline)
+                                    Spacer()
+                                    if let base { newBranchButton(base) }
+                                }
+                                Button {
+                                    if expandedFamilies.contains(key) { expandedFamilies.remove(key) }
+                                    else { expandedFamilies.insert(key) }
+                                } label: {
+                                    Label(branches.count == 1 ? "1 branch" : "\(branches.count) branches",
+                                          systemImage: expandedFamilies.contains(key) ? "chevron.down" : "chevron.right")
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            if let base, query.matches(base) {
+                                row(for: base, canBranch: branches.isEmpty)
+                            }
+                            if expandedFamilies.contains(key) || base == nil || !query.matches(head) {
+                                ForEach(branches.filter(query.matches)) { row(for: $0, canBranch: false) }
+                            }
+                        }
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    }
                 }
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func newBranchButton(_ base: SavedRoute) -> some View {
+        Button("New Branch", systemImage: "plus") { navigation.createBranch(of: base) }
+            .labelStyle(.iconOnly)
+            .disabled(RouteNumberParts(base.routeNumber).digits.isEmpty)
+    }
+
+    private func row(for route: SavedRoute, canBranch: Bool) -> some View {
+        SavedRouteCard(route: route, isSelected: selectedMapRouteID == route.id,
+                       travelStatistics: travelStatistics[route.id],
+                       travelStatisticsUnavailable: travelStatisticsUnavailable,
+                       onHistory: { navigation.openTripHistory(for: route) },
+                       onSelect: { selectRoute(route) },
+                       onEdit: { navigation.edit(route) },
+                       onReverse: { navigation.edit(route, reversed: true) },
+                       onDrive: { navigation.startDrive(route, reversed: $0) },
+                       onBranch: canBranch && !RouteNumberParts(route.routeNumber).digits.isEmpty ? { navigation.createBranch(of: route) } : nil,
+                       onDelete: { routePendingDeletion = route; isConfirmingDelete = true })
+            .id(route.id)
     }
 
     private func routeMap(using map: MapProxy, onSelect: @escaping (SavedRoute) -> Void,
@@ -223,11 +267,11 @@ struct RouteLibraryView: View {
                     }
                     ForEach(orderedMapLines) { line in
                         ForEach(Array(line.labels.enumerated()), id: \.offset) { _, point in
-                            Annotation("", coordinate: point.coordinate, anchor: .center) {
+                            Annotation("", coordinate: point.point.coordinate, anchor: .center) {
                                 Button {
                                     onSelect(line.route)
                                 } label: {
-                                    Text(line.route.routeNumber.isEmpty ? "—" : line.route.routeNumber)
+                                    Text(point.number)
                                         .font(.caption.bold())
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 7)
@@ -290,7 +334,7 @@ struct RouteLibraryView: View {
         guard isMapVisible, mapWidth > 0, let visibleMapRect else { return }
         let routes = matchingRoutes
         mapLayout = LibraryMapLayout.make(routes: routes, visibleRect: visibleMapRect,
-                                           width: Double(mapWidth), selectedID: selectedMapRouteID)
+                                           width: Double(mapWidth), selectedID: selectedMapRouteID, familyRoutes: navigation.routes)
         mapStops = LibraryMapLayout.stops(in: visibleMapRect, lines: orderedMapLines)
     }
 
@@ -346,11 +390,13 @@ struct RouteLibraryView: View {
 
 /// Display-only schematic layout. Saved coordinates are never modified.
 enum LibraryMapLayout {
+    struct Shield { let point: MKMapPoint; let number: String }
+
     struct Line: Identifiable {
         let route: SavedRoute
         let segments: [[MKMapPoint]]
         let polylines: [MKPolyline]
-        var labels: [MKMapPoint] = []
+        var labels: [Shield] = []
         var id: UUID { route.id }
 
         init(route: SavedRoute, segments: [[MKMapPoint]]) {
@@ -366,7 +412,7 @@ enum LibraryMapLayout {
         var dots: [NetworkMapStop] = []
         // The selected route is drawn last and supplies the colour at shared stops.
         for line in lines.reversed() {
-            for waypoint in line.route.waypoints {
+            for waypoint in line.route.waypoints + (line.route.reverseDirection?.waypoints ?? []) {
                 let coordinate = CLLocationCoordinate2D(latitude: waypoint.latitude, longitude: waypoint.longitude)
                 guard CLLocationCoordinate2DIsValid(coordinate), rect.contains(MKMapPoint(coordinate)) else { continue }
                 let dot = NetworkMapStop(coordinate: coordinate, color: line.route.color)
@@ -455,7 +501,11 @@ enum LibraryMapLayout {
     }
 
     private static func validPoints(_ route: SavedRoute) -> [MKMapPoint] {
-        route.polyline.compactMap {
+        validPoints(route.polyline) + validPoints(route.reverseDirection?.polyline ?? [])
+    }
+
+    private static func validPoints(_ polyline: [SavedCoordinate]) -> [MKMapPoint] {
+        polyline.compactMap {
             let coordinate = CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
             guard CLLocationCoordinate2DIsValid(coordinate),
                   abs(coordinate.latitude) < 85 else { return nil }
@@ -496,7 +546,7 @@ enum LibraryMapLayout {
     }
 
     static func make(routes: [SavedRoute], visibleRect rect: MKMapRect, width: Double,
-                     selectedID: UUID?) -> [Line] {
+                     selectedID: UUID?, familyRoutes: [SavedRoute]? = nil) -> [Line] {
         guard !routes.isEmpty,
               rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0 else { return [] }
         let latitude = MKMapPoint(x: rect.midX, y: rect.midY).coordinate.latitude
@@ -514,7 +564,7 @@ enum LibraryMapLayout {
         let margin = tolerance + gap * Double(routes.count - 1) / 2
         let padded = rect.insetBy(dx: -margin, dy: -margin)
         let candidates = routes.compactMap { route -> (route: SavedRoute, paths: [[MKMapPoint]])? in
-            let paths = clippedSegments(validPoints(route), to: padded)
+            let paths = [route.polyline, route.reverseDirection?.polyline ?? []].flatMap { clippedSegments(validPoints($0), to: padded) }
             return paths.isEmpty ? nil : (route, paths)
         }
         let all = candidates.map { candidate in
@@ -523,14 +573,20 @@ enum LibraryMapLayout {
         var grid: [Cell: [Reference]] = [:]
         for (index, paths) in all.enumerated() {
             for items in paths {
-                for sample in items {
+                let route = candidates[index].route
+            var runs: [(number: String, points: [MKMapPoint])] = []
+            for sample in items {
                     grid[cell(sample.point), default: []].append(Reference(route: index, sample: sample))
                 }
             }
         }
 
+        let families = Dictionary(grouping: familyRoutes ?? routes, by: \.familyKey).mapValues { Set($0.map(\.branchSuffix)) }
+        var shieldCandidates: [UUID: [Shield]] = [:]
         func offsetPath(_ items: [Sample], for index: Int) -> [MKMapPoint] {
             var offsets: [(Double, Double)] = []
+            let route = candidates[index].route
+            var runs: [(number: String, points: [MKMapPoint])] = []
             for sample in items {
                 let key = cell(sample.point)
                 var matches: [Int: Reference] = [index: Reference(route: index, sample: sample)]
@@ -545,8 +601,17 @@ enum LibraryMapLayout {
                         }
                     }
                 }
-                let order = matches.keys.sorted()
-                guard order.count > 1, let rank = order.firstIndex(of: index),
+                let matched = matches.keys.sorted()
+                let same = matched.filter { candidates[$0].route.familyKey == route.familyKey }
+                let suffixes = Set(same.map { candidates[$0].route.branchSuffix })
+                let number = SavedRoute.segmentNumber(family: route.familyKey, suffixes: suffixes, members: families[route.familyKey] ?? suffixes)
+                if same.first == index {
+                    if runs.last?.number != number { runs.append((number, [])) }
+                    runs[runs.count - 1].points.append(sample.point)
+                } else if runs.last?.number != "" { runs.append(("", [])) }
+                var seen = Set<String>()
+                let order = matched.filter { seen.insert(candidates[$0].route.familyKey).inserted }
+                guard order.count > 1, let rank = order.firstIndex(where: { candidates[$0].route.familyKey == route.familyKey }),
                       let reference = matches[order[0]] else {
                     offsets.append((0, 0))
                     continue
@@ -557,6 +622,11 @@ enum LibraryMapLayout {
                 let sign = dot < 0 ? -1.0 : 1.0
                 let shift = (Double(rank) - Double(order.count - 1) / 2) * gap
                 offsets.append((-sample.dy * sign * shift, sample.dx * sign * shift))
+            }
+            let phase = (0.5 + Double(index % 4) * 0.25).truncatingRemainder(dividingBy: 1)
+            for run in runs where !run.number.isEmpty {
+                let points = labelCandidates(run.points, rect: rect, spacing: unit * 185, phase: phase)
+                shieldCandidates[route.id, default: []] += points.map { Shield(point: $0, number: run.number) }
             }
             return items.indices.map { i -> MKMapPoint in
                 // Feather short join/leave transitions instead of drawing sudden jumps.
@@ -580,18 +650,13 @@ enum LibraryMapLayout {
         }
         var occupied: [MKMapPoint] = []
         for index in labelOrder {
-            // Stagger shield positions on coincident routes, so one route does not
-            // claim every candidate position along a shared corridor.
-            let phase = (0.5 + Double(index % 4) * 0.25).truncatingRemainder(dividingBy: 1)
-            let candidates = lines[index].segments.flatMap {
-                labelCandidates($0, rect: rect, spacing: unit * 185, phase: phase)
-            }
-            var labels: [MKMapPoint] = []
-            for point in candidates {
+            var labels: [Shield] = []
+            for shield in shieldCandidates[lines[index].id] ?? [] {
+                let point = shield.point
                 guard !occupied.contains(where: {
                     abs($0.x - point.x) < 55 * unit && abs($0.y - point.y) < 30 * unit
                 }) else { continue }
-                labels.append(point)
+                labels.append(shield)
                 occupied.append(point)
                 if labels.count >= 40 { break }
             }
@@ -683,6 +748,8 @@ struct SavedRouteCard: View {
     var onSelect: () -> Void = {}
     let onEdit: () -> Void
     let onReverse: () -> Void
+    let onDrive: (Bool) -> Void
+    let onBranch: (() -> Void)?
     let onDelete: () -> Void
 
     @State private var isWaypointListExpanded = false
@@ -703,15 +770,19 @@ struct SavedRouteCard: View {
                     .font(.headline)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Edit", systemImage: "pencil", action: onEdit)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel("Edit route \(route.routeNumber)")
+                if let onBranch { Button("New Branch", systemImage: "plus", action: onBranch).labelStyle(.iconOnly) }
+            }
+            HStack(spacing: 16) {
+                directionMenu(drive: false)
+                directionMenu(drive: true)
+                Button("Trip History", systemImage: "clock.arrow.circlepath", action: onHistory)
+                    .labelStyle(.iconOnly)
+                Spacer()
                 routeActions
             }
 
             HStack(spacing: 5) {
-                Text(origin).lineLimit(1)
+                Text(route.reverseDirection?.destinationName ?? origin).lineLimit(1)
                 Text(isOneWay ? "→" : "↔").foregroundStyle(.secondary)
                     .accessibilityLabel(isOneWay ? "toward" : "to and from")
                 Text(destination).lineLimit(1)
@@ -737,7 +808,7 @@ struct SavedRouteCard: View {
                 }
                 .padding(.top, 4)
             } label: {
-                Text("\(route.waypoints.count) waypoints · \(plannedDurationLabel)")
+                Text("\(route.drivingLegs.reduce(0) { $0 + $1.distance } / 1000, specifier: "%.1f") km · \(plannedDurationLabel) · \(route.waypoints.count) waypoints")
             }
             .font(.caption)
 
@@ -757,7 +828,6 @@ struct SavedRouteCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(isSelected ? route.color.swiftUIColor : Color.clear, lineWidth: 2)
@@ -778,18 +848,21 @@ struct SavedRouteCard: View {
         return "\(countLabel) · Last travelled \(date)"
     }
 
+    private func directionMenu(drive: Bool) -> some View {
+        Menu {
+            Button("→ \(destination)") { if drive { onDrive(false) } else { onEdit() } }
+            if let reverse = route.reverseDirection {
+                Button("→ \(reverse.destinationName ?? origin)") { if drive { onDrive(true) } else { onReverse() } }
+            }
+        } label: {
+            Label(drive ? "Drive" : "Edit", systemImage: drive ? "car.fill" : "pencil")
+                .labelStyle(.iconOnly).frame(minWidth: 32, minHeight: 32)
+        }
+    }
+
     private var routeActions: some View {
         Menu {
-            Button("→ \(destination)", action: onEdit)
-                .accessibilityLabel("Edit route to \(destination)")
-            if let reverse = route.reverseDirection {
-                let reverseDestination = reverse.destinationName ?? origin
-                Button("→ \(reverseDestination)", action: onReverse)
-                    .accessibilityLabel("Edit route to \(reverseDestination)")
-            } else {
-                Button("Calculate Reverse", action: onReverse)
-            }
-            Divider()
+            if isOneWay { Button("Calculate Reverse", action: onReverse) }
             Button("Delete Route", systemImage: "trash", role: .destructive, action: onDelete)
         } label: {
             Image(systemName: "ellipsis")

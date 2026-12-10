@@ -22,10 +22,11 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 4, schema: Self.schema) { version in
+        try db.initialize(version: 5, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
             if version < 3 { try db.script(Self.tripHistorySchema) }
-            try db.script(Self.directionOptionsUpgrade)
+            if version < 4 { try db.script(Self.directionOptionsUpgrade) }
+            try db.script(Self.branchSchema)
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
@@ -138,8 +139,12 @@ struct RouteDatabase: Sendable {
         try db.query("""
             SELECT r.id, r.number, r.name, r.saved_at, r.reverse_failure,
                    COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
-                   COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+                   COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha),
+                   COALESCE(base.name, b.base_name), b.forward_qualifier, b.reverse_qualifier
             FROM routes r JOIN route_families f ON f.id = r.family_id
+            LEFT JOIN branch_names b ON b.route_id = r.id
+            LEFT JOIN routes base ON base.id = (SELECT id FROM routes
+                WHERE family_id = r.family_id AND number = f.base_number COLLATE NOCASE AND archived = 0 LIMIT 1)
             WHERE r.archived = 0 AND (?1 IS NULL OR r.id = ?1) ORDER BY r.rowid
             """, [id]).map { row in
                 guard let id = Self.uuid(row[0]), let number = row[1].string, let name = row[2].string,
@@ -163,19 +168,24 @@ struct RouteDatabase: Sendable {
                         spokenNames[language] = translation[2].string
                     }
                 }
-                return SavedRoute(id: id, routeNumber: number, name: name, color: color,
+                let branch = row[10].string.map { BranchNames(base: row[9].string ?? name, forward: $0, reverse: row[11].string ?? "") }
+                return SavedRoute(id: id, routeNumber: number, name: branch?.name(reversed: false) ?? name, color: color,
                                   savedAt: Date(timeIntervalSince1970: date), waypoints: direction.waypoints,
                                   polyline: direction.polyline, manualRoadSnapping: forward[2].int == 1,
                                   drivingLegs: direction.drivingLegs, reverseDirection: reverse,
                                   reverseFailure: row[4].string, avoidHighways: forward[3].int == 1,
-                                  names: names, spokenNames: spokenNames, automaticOptions: direction.automaticOptions)
+                                  names: names, spokenNames: spokenNames, automaticOptions: direction.automaticOptions, branchNames: branch)
             }
     }
 
-    func save(_ route: SavedRoute) throws -> SavedRoute {
+    func save(_ route: SavedRoute, newBranch: Bool = false) throws -> SavedRoute {
         let db = try connection()
         return try db.transaction {
             var stored = route
+            if newBranch, try !db.query("SELECT 1 FROM routes WHERE number = ? COLLATE NOCASE AND archived = 0",
+                                        [.text(route.routeNumber)]).isEmpty {
+                throw SQLiteDatabase.Failure("This branch number has just been used. Reopen Save Line for the next available letter.")
+            }
             stored.id = try existingID(for: route, in: db) ?? route.id
             try write(stored, to: db, importing: false)
             if let colors = try db.query("""
@@ -320,6 +330,12 @@ struct RouteDatabase: Sendable {
             """, [id, family, .text(route.routeNumber), .text(route.name), .real(route.savedAt.timeIntervalSince1970),
                   Self.text(route.reverseFailure)] + legacyColor)
 
+        if let names = route.branchNames {
+            try db.execute("INSERT OR REPLACE INTO branch_names VALUES (?, ?, ?, ?)",
+                           [id, .text(names.base), .text(names.forward), .text(names.reverse)])
+        } else {
+            try db.execute("DELETE FROM branch_names WHERE route_id = ?", [id])
+        }
         try db.execute("DELETE FROM route_names WHERE route_id = ?", [id])
         try db.executeMany("INSERT OR REPLACE INTO route_names VALUES (?, ?, ?, ?)",
                            Set(route.names.keys).union(route.spokenNames.keys).sorted().map { language in

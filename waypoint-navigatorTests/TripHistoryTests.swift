@@ -90,7 +90,7 @@ struct TripHistoryTests {
                                                 activeTripID: nil, after: nil).first)
             #expect(trip.id == id && trip.number == "4" && trip.name == "Downtown")
             #expect(try reader.detail(id: id).waypoints.isEmpty)
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 4)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 5)
             #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
         }
     }
