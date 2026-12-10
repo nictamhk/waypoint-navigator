@@ -85,11 +85,30 @@ struct OSMBounds {
 }
 
 public enum OSMCache {
+    enum AreaProfile: Sendable {
+        case regular, roadTrip
+
+        private static let roadTripPrefix = "road-trip-v1/"
+
+        func key(for cell: OSMAreaCell) -> String {
+            self == .roadTrip ? Self.roadTripPrefix + cell.identifier : cell.identifier
+        }
+
+        static func cell(for key: String) -> (OSMAreaCell, AreaProfile)? {
+            if key.hasPrefix(roadTripPrefix) {
+                return OSMAreaCell(identifier: String(key.dropFirst(roadTripPrefix.count))).map { ($0, .roadTrip) }
+            }
+            return OSMAreaCell(identifier: key).map { ($0, .regular) }
+        }
+    }
+
     public struct Coverage: Identifiable, Sendable {
         public let cell: OSMAreaCell
         public let bytes: Int64
         public let expiresAt: Date
-        public var id: String { cell.identifier }
+        let profile: AreaProfile
+        public var isRoadTrip: Bool { profile == .roadTrip }
+        public var id: String { profile.key(for: cell) }
     }
 
     public struct Usage: Sendable {
@@ -120,16 +139,16 @@ public enum OSMCache {
         (try? store.coverage(now: now)) ?? []
     }
 
-    static func availableCells(now: Date = .now) -> Set<OSMAreaCell> {
-        Set(coverage(now: now).map(\.cell))
+    static func availableCells(profile: AreaProfile = .regular, now: Date = .now) -> Set<OSMAreaCell> {
+        Set(coverage(now: now).lazy.filter { $0.profile == profile }.map(\.cell))
     }
 
-    static func response(in cell: OSMAreaCell) -> Data? {
-        try? store.response(key: cell.identifier, kind: .area, now: .now)
+    static func response(in cell: OSMAreaCell, profile: AreaProfile) -> Data? {
+        try? store.response(key: profile.key(for: cell), kind: .area, now: .now)
     }
 
-    static func removeInvalidResponse(in cell: OSMAreaCell) {
-        try? store.removeInvalidArea(key: cell.identifier, now: .now)
+    static func removeInvalidResponse(in cell: OSMAreaCell, profile: AreaProfile) {
+        try? store.removeInvalidArea(key: profile.key(for: cell), now: .now)
     }
 
     static func queryResponse(key: String) -> Data? {
@@ -140,10 +159,10 @@ public enum OSMCache {
         try? store.put(data, key: key, kind: .query, fetchedAt: .now)
     }
 
-    static func storeAreaData(_ data: Data, for cell: OSMAreaCell) throws {
+    static func storeAreaData(_ data: Data, for cell: OSMAreaCell, profile: AreaProfile = .regular) throws {
         guard data.count <= maximumAreaResponseBytes else { throw OSMFeatureProviderError.invalidResponse }
         _ = try OSMFeatureProvider.responseElements(data)
-        try store.put(data, key: cell.identifier, kind: .area, fetchedAt: .now)
+        try store.put(data, key: profile.key(for: cell), kind: .area, fetchedAt: .now)
     }
 
     public static func prune(now: Date = .now) {

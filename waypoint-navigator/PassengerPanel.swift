@@ -16,12 +16,35 @@ struct PassengerPanel: View {
     @State private var weather: PassengerWeather?
 
     var body: some View {
+        if session.state == .arrived {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(isFrench ? "Terminus atteint" : "Destination reached", systemImage: "flag.checkered")
+                    .font(.title.bold())
+                if let name = snapshot.waypoints.last?.name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"]) {
+                    Text(name).font(.title2)
+                }
+                if let arrivedAt = session.arrivedAt {
+                    Text(arrivalTime(arrivedAt, atDestination: true))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            tripTimeline
+        }
+    }
+
+    private var tripTimeline: some View {
         let upcoming = snapshot.stops.filter {
-            $0.index > 0 && $0.chainage > (progress ?? 0) + 1 && !session.skippedStopIDs.contains($0.id)
+            let ahead = $0.chainage > (progress ?? 0) + 1
+            let awaitingArrival = $0.index == snapshot.waypoints.count - 1 && session.isDriving
+            return $0.index > 0 && (ahead || awaitingArrival) && !session.skippedStopIDs.contains($0.id)
         }
         let firstThree = Array(upcoming.prefix(3))
         let visible = upcoming.count > 3 ? firstThree + upcoming.suffix(1) : firstThree
-        GeometryReader { viewport in
+        return GeometryReader { viewport in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     TimelineView(.periodic(from: .now, by: 1)) { clock in
@@ -204,7 +227,9 @@ struct PassengerPanel: View {
     }
 
     private func arrivalTime(_ date: Date, atDestination: Bool) -> String {
-        if atDestination { return DestinationETATime.format(date, in: session.destinationTimeZone) }
+        if atDestination {
+            return DestinationETATime.format(date, in: session.destinationTimeZone, relativeTo: session.originTimeZone)
+        }
         return date.formatted(date: .omitted, time: .shortened)
     }
 

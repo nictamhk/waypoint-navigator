@@ -22,6 +22,17 @@ struct RouteEditRequest: Identifiable {
     let reversed: Bool
 }
 
+struct GeneratedRouteRequest: Identifiable {
+    let id = UUID()
+    let route: RouteViewModel
+}
+
+enum RouteGenerationStatus {
+    case building(RouteViewModel)
+    case ready(RouteViewModel, message: String)
+    case failed(String)
+}
+
 struct DriveIdentity {
     let routeID: UUID?
     let number: String
@@ -70,6 +81,9 @@ final class AppNavigation {
     var showsDrive = false
     var tripHistoryRequest: TripHistoryRequest?
     var driveError: String?
+    private(set) var routeGenerationStatus: RouteGenerationStatus?
+    @ObservationIgnored private var routeGenerationTask: Task<Void, Never>?
+    private(set) var generatedRouteRequest: GeneratedRouteRequest?
     private(set) var activeDrive: ActiveDrive?
     private(set) var isPreparingDrive = false
     private(set) var editRequest: RouteEditRequest?
@@ -81,6 +95,10 @@ final class AppNavigation {
     private(set) var recentRouteIDs: [UUID] = []
 
     var activeHistoryTripID: UUID? { activeDrive?.session.activeHistoryTripID }
+    var isGeneratingRoute: Bool {
+        if case .building = routeGenerationStatus { return true }
+        return false
+    }
 
     func openTripHistory(for route: SavedRoute? = nil) {
         tripHistoryRequest = TripHistoryRequest(route: route.map(TripHistoryRoute.init))
@@ -121,6 +139,38 @@ final class AppNavigation {
         if plannerEntryRequest?.id == request.id { plannerEntryRequest = nil }
     }
 
+    func startRouteGeneration(using worker: RouteViewModel,
+                              operation: @escaping @MainActor () async -> RouteGenerationStatus?) {
+        guard !isGeneratingRoute else { return }
+        routeGenerationStatus = .building(worker)
+        routeGenerationTask = Task {
+            guard !Task.isCancelled else { return }
+            let status = await operation()
+            guard !Task.isCancelled else { return }
+            routeGenerationTask = nil
+            routeGenerationStatus = status
+        }
+    }
+
+    func clearRouteGeneration() {
+        routeGenerationTask?.cancel()
+        routeGenerationTask = nil
+        routeGenerationStatus = nil
+    }
+
+    func openGeneratedRoute(_ route: RouteViewModel) {
+        guard !isPreparingDrive else { return }
+        generatedRouteRequest = GeneratedRouteRequest(route: route)
+        routeGenerationStatus = nil
+        tripHistoryRequest = nil
+        tab = .planner
+        showsDrive = false
+    }
+
+    func consumeGeneratedRouteRequest(_ request: GeneratedRouteRequest) {
+        if generatedRouteRequest?.id == request.id { generatedRouteRequest = nil }
+    }
+
     func openRouteSearch() {
         routeSearchRequestID = UUID()
         tab = .library
@@ -138,6 +188,12 @@ final class AppNavigation {
         beginDrive(identity, patternKey: reversed ? "reverse" : "forward") { session in
             let planner = RouteViewModel()
             planner.loadSavedRoute(route, reversed: reversed)
+            if reversed, route.reverseDirection == nil {
+                await planner.reverseEditedRoute()
+                guard planner.isLoadedReverse else {
+                    throw DrivePreparationError.refreshFailed(planner.saveMessage ?? "Could not calculate the reverse direction.")
+                }
+            }
             if !planner.hasCompleteRoute { await planner.updateRoute() }
             if let error = planner.errorMessage { throw DrivePreparationError.refreshFailed(error) }
             return try await planner.prepareDrive(in: session)
@@ -183,6 +239,7 @@ final class AppNavigation {
     }
 
     func showHomeDuringDrive() {
+        if activeDrive?.session.state == .arrived { activeDrive?.session.stopDrive() }
         tab = .home
         showsDrive = false
     }

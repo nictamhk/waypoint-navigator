@@ -11,6 +11,7 @@ struct RouteLibraryView: View {
     @State private var mapCamera: MapCameraPosition = .automatic
     @State private var selectedMapRouteID: UUID?
     @State private var pendingMapScrollID: UUID?
+    @State private var didFrameInitialMap = false
     @State private var didCentreOnLocation = false
     @State private var visibleMapRect: MKMapRect?
     @State private var mapWidth: CGFloat = 0
@@ -60,24 +61,24 @@ struct RouteLibraryView: View {
                                 Group {
                                     if isMapVisible {
                                         MapReader { map in
-                                            routeMap(using: map, onSelect: { route in
-                                                pendingMapScrollID = route.id
-                                                selectRoute(route)
-                                                withAnimation(.easeInOut(duration: 0.25)) {
-                                                    list.scrollTo(route.id, anchor: .top)
-                                                }
-                                            }, onMapSettled: {
-                                                let id = pendingMapScrollID
-                                                pendingMapScrollID = nil
-                                                if let id, !mapCamera.positionedByUser, selectedMapRouteID == id {
-                                                    // The new camera can change the ordering of the list.
-                                                    Task { @MainActor in
-                                                        await Task.yield()
-                                                        guard selectedMapRouteID == id else { return }
-                                                        list.scrollTo(id, anchor: .top)
+                                                routeMap(using: map, onSelect: { route in
+                                                    pendingMapScrollID = route.id
+                                                    selectRoute(route)
+                                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                                        list.scrollTo(route.id, anchor: .top)
                                                     }
-                                                }
-                                            })
+                                                }, onMapSettled: {
+                                                    let id = pendingMapScrollID
+                                                    pendingMapScrollID = nil
+                                                    if let id, !mapCamera.positionedByUser, selectedMapRouteID == id {
+                                                        // The new camera can change the ordering of the list.
+                                                        Task { @MainActor in
+                                                            await Task.yield()
+                                                            guard selectedMapRouteID == id else { return }
+                                                            list.scrollTo(id, anchor: .top)
+                                                        }
+                                                    }
+                                                })
                                             }
                                     } else {
                                         Color.clear
@@ -89,9 +90,11 @@ struct RouteLibraryView: View {
                             }
                         }
                         if query.mode == .number, showsNumberPad {
-                            LibraryNumberPad(routes: navigation.routes, query: $query)
-                                .padding(.horizontal)
-                                .padding(.bottom, 4)
+                            LibraryNumberPad(routes: navigation.routes, query: $query) {
+                                showsNumberPad = false
+                            }
+                            .padding(.horizontal)
+                            .padding(.bottom, 4)
                         }
                     }
                 }
@@ -105,9 +108,7 @@ struct RouteLibraryView: View {
             }
             .onChange(of: navigation.libraryRevision, initial: true) { _, _ in
                 updateVisibleRoutes()
-                if isMapVisible && selectedMapRouteID == nil && !mapCamera.positionedByUser && !didCentreOnLocation {
-                    frameInitialMap()
-                }
+                frameInitialMapIfNeeded()
             }
             .onChange(of: navigation.routeSearchRequestID, initial: true) { _, requestID in
                 guard requestID != nil else { return }
@@ -117,16 +118,21 @@ struct RouteLibraryView: View {
             .onChange(of: query) { _, _ in
                 updateVisibleRoutes()
             }
-            .onChange(of: locationManager.hasFix) { _, hasFix in
-                if isMapVisible && hasFix && !didCentreOnLocation && selectedMapRouteID == nil && !mapCamera.positionedByUser {
-                    frameInitialMap()
-                }
+            .onChange(of: locationManager.hasFix && locationManager.isAuthorized) { _, _ in
+                frameInitialMapIfNeeded()
+            }
+            .onChange(of: navigation.tab) { _, tab in
+                guard tab == .library else { return }
+                didFrameInitialMap = false
+                didCentreOnLocation = false
+                selectedMapRouteID = nil
+                visibleMapRect = nil
+                mapCamera = .automatic
+                frameInitialMapIfNeeded()
             }
             .onChange(of: isMapVisible, initial: true) { _, visible in
                 if visible {
-                    if visibleMapRect == nil && selectedMapRouteID == nil && !mapCamera.positionedByUser && !didCentreOnLocation {
-                        frameInitialMap()
-                    }
+                    frameInitialMapIfNeeded()
                 } else {
                     pendingMapScrollID = nil
                     mapLayout = []
@@ -147,14 +153,14 @@ struct RouteLibraryView: View {
     }
 
     private var routeList: some View {
-        let inView = Set(mapLayout.filter(\.isInView).map(\.id))
+        let inView = Set(mapLayout.map(\.id))
         let matching = matchingRoutes
         let outside = matching.filter { !inView.contains($0.id) }
         let ordered = matching.filter { inView.contains($0.id) } + outside
         let firstOutside = visibleMapRect == nil ? nil : outside.first?.id
 
         return ScrollView {
-            LazyVStack(spacing: 12) {
+            LazyVStack(spacing: 8) {
                 if let deleteError {
                     Text(deleteError)
                         .font(.caption)
@@ -174,7 +180,7 @@ struct RouteLibraryView: View {
                                    travelStatisticsUnavailable: travelStatisticsUnavailable,
                                    onHistory: { navigation.openTripHistory(for: route) },
                                    onSelect: { selectRoute(route) },
-                                   onLoad: {
+                                   onEdit: {
                         navigation.edit(route)
                     }, onReverse: {
                         navigation.edit(route, reversed: true)
@@ -185,7 +191,8 @@ struct RouteLibraryView: View {
                     .id(route.id)
                 }
             }
-            .padding()
+            .padding(.horizontal)
+            .padding(.vertical, 8)
         }
         .scrollDismissesKeyboard(.interactively)
     }
@@ -199,13 +206,15 @@ struct RouteLibraryView: View {
                     ForEach(orderedMapLines) { line in
                         let selected = selectedMapRouteID == line.id
                         let color = line.route.color.swiftUIColor
-                        if selected {
-                            MapPolyline(coordinates: line.points.map(\.coordinate))
-                                .stroke(.white.opacity(0.9), lineWidth: 9)
+                        ForEach(line.polylines.indices, id: \.self) { index in
+                            let polyline = line.polylines[index]
+                            if selected {
+                                MapPolyline(polyline).stroke(.white.opacity(0.9), lineWidth: 9)
+                            }
+                            MapPolyline(polyline)
+                                .stroke(color.opacity(selectedMapRouteID == nil || selected ? 1 : 0.55),
+                                        lineWidth: selected ? 6 : 4)
                         }
-                        MapPolyline(coordinates: line.points.map(\.coordinate))
-                            .stroke(color.opacity(selectedMapRouteID == nil || selected ? 1 : 0.55),
-                                    lineWidth: selected ? 6 : 4)
                     }
                     ForEach(mapStops) { stop in
                         Annotation("", coordinate: stop.coordinate, anchor: .center) {
@@ -274,8 +283,7 @@ struct RouteLibraryView: View {
     }
 
     private var orderedMapLines: [LibraryMapLayout.Line] {
-        let visible = mapLayout.filter(\.isInView)
-        return visible.filter { $0.id != selectedMapRouteID } + visible.filter { $0.id == selectedMapRouteID }
+        mapLayout.filter { $0.id != selectedMapRouteID } + mapLayout.filter { $0.id == selectedMapRouteID }
     }
 
     private func rebuildMapLayout() {
@@ -286,12 +294,14 @@ struct RouteLibraryView: View {
         mapStops = LibraryMapLayout.stops(in: visibleMapRect, lines: orderedMapLines)
     }
 
-    private func frameInitialMap() {
-        if let location = locationManager.userCoordinate {
+    private func frameInitialMapIfNeeded() {
+        guard isMapVisible, selectedMapRouteID == nil, !mapCamera.positionedByUser else { return }
+        if !didCentreOnLocation, locationManager.isAuthorized, let location = locationManager.userCoordinate {
             didCentreOnLocation = true
-            mapCamera = .region(MKCoordinateRegion(center: location, latitudinalMeters: 12_000,
-                                                   longitudinalMeters: 12_000))
-        } else if let rect = LibraryMapLayout.bounds(of: navigation.routes) {
+            didFrameInitialMap = true
+            mapCamera = .camera(MapCamera(centerCoordinate: location, distance: 6_000))
+        } else if !didFrameInitialMap, let rect = LibraryMapLayout.bounds(of: navigation.routes) {
+            didFrameInitialMap = true
             mapCamera = .rect(rect)
         }
     }
@@ -338,10 +348,16 @@ struct RouteLibraryView: View {
 enum LibraryMapLayout {
     struct Line: Identifiable {
         let route: SavedRoute
-        let points: [MKMapPoint]
+        let segments: [[MKMapPoint]]
+        let polylines: [MKPolyline]
         var labels: [MKMapPoint] = []
-        var isInView = false
         var id: UUID { route.id }
+
+        init(route: SavedRoute, segments: [[MKMapPoint]]) {
+            self.route = route
+            self.segments = segments
+            polylines = segments.map { MKPolyline(points: $0, count: $0.count) }
+        }
     }
 
     static func stops(in rect: MKMapRect?, lines: [Line]) -> [NetworkMapStop] {
@@ -349,7 +365,7 @@ enum LibraryMapLayout {
         var seen = Set<NetworkMapStop.ID>()
         var dots: [NetworkMapStop] = []
         // The selected route is drawn last and supplies the colour at shared stops.
-        for line in lines.reversed() where line.isInView {
+        for line in lines.reversed() {
             for waypoint in line.route.waypoints {
                 let coordinate = CLLocationCoordinate2D(latitude: waypoint.latitude, longitude: waypoint.longitude)
                 guard CLLocationCoordinate2DIsValid(coordinate), rect.contains(MKMapPoint(coordinate)) else { continue }
@@ -384,8 +400,8 @@ enum LibraryMapLayout {
 
         // For coincident segments, select the line drawn on top.
         for line in lines.reversed() {
-            if let distance = distanceSquared(from: point, to: line.points, within: radius),
-               distance < closestDistance {
+            let distance = line.segments.compactMap { distanceSquared(from: point, to: $0, within: radius) }.min()
+            if let distance, distance < closestDistance {
                 closestRoute = line.route
                 closestDistance = distance
             }
@@ -479,18 +495,14 @@ enum LibraryMapLayout {
         }
     }
 
-    static func make(routes: [SavedRoute], visibleRect: MKMapRect?, width: Double,
+    static func make(routes: [SavedRoute], visibleRect rect: MKMapRect, width: Double,
                      selectedID: UUID?) -> [Line] {
-        let valid = routes.compactMap { route -> Line? in
-            let points = validPoints(route)
-            return points.count >= 2 ? Line(route: route, points: points) : nil
-        }
-        guard !valid.isEmpty, let rect = visibleRect ?? bounds(of: routes),
-              rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0 else { return valid }
+        guard !routes.isEmpty,
+              rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0 else { return [] }
         let latitude = MKMapPoint(x: rect.midX, y: rect.midY).coordinate.latitude
         let metre = MKMapPointsPerMeterAtLatitude(latitude)
         let unit = rect.width / max(width, 320)
-        guard metre.isFinite, metre > 0, unit.isFinite, unit > 0 else { return valid }
+        guard metre.isFinite, metre > 0, unit.isFinite, unit > 0 else { return [] }
         let tolerance = 25 * metre
         let gap = min(7 * unit, 120 * metre)
         let cellSize = tolerance
@@ -498,21 +510,26 @@ enum LibraryMapLayout {
             Cell(x: Int(floor(point.x / cellSize)), y: Int(floor(point.y / cellSize)))
         }
 
-        let margin = tolerance + gap * Double(valid.count) / 2
+        // Preserve nearby paths for shared-road offsets, then clip the adjusted paths to the viewport.
+        let margin = tolerance + gap * Double(routes.count - 1) / 2
         let padded = rect.insetBy(dx: -margin, dy: -margin)
-        let candidates = valid.filter { line in
-            zip(line.points, line.points.dropFirst()).contains { visibleInterval($0, $1, rect: padded) != nil }
+        let candidates = routes.compactMap { route -> (route: SavedRoute, paths: [[MKMapPoint]])? in
+            let paths = clippedSegments(validPoints(route), to: padded)
+            return paths.isEmpty ? nil : (route, paths)
         }
-        let all = candidates.map { samples($0.points, step: 18 * metre) }
+        let all = candidates.map { candidate in
+            candidate.paths.map { samples($0, step: 18 * metre) }
+        }
         var grid: [Cell: [Reference]] = [:]
-        for (index, items) in all.enumerated() {
-            for sample in items {
-                grid[cell(sample.point), default: []].append(Reference(route: index, sample: sample))
+        for (index, paths) in all.enumerated() {
+            for items in paths {
+                for sample in items {
+                    grid[cell(sample.point), default: []].append(Reference(route: index, sample: sample))
+                }
             }
         }
 
-        var lines = candidates
-        for (index, items) in all.enumerated() where !items.isEmpty {
+        func offsetPath(_ items: [Sample], for index: Int) -> [MKMapPoint] {
             var offsets: [(Double, Double)] = []
             for sample in items {
                 let key = cell(sample.point)
@@ -541,14 +558,18 @@ enum LibraryMapLayout {
                 let shift = (Double(rank) - Double(order.count - 1) / 2) * gap
                 offsets.append((-sample.dy * sign * shift, sample.dx * sign * shift))
             }
-            let adjusted = items.indices.map { i -> MKMapPoint in
+            return items.indices.map { i -> MKMapPoint in
                 // Feather short join/leave transitions instead of drawing sudden jumps.
                 let range = max(0, i - 1)...min(items.count - 1, i + 1)
                 let x = range.reduce(0.0) { $0 + offsets[$1].0 } / Double(range.count)
                 let y = range.reduce(0.0) { $0 + offsets[$1].1 } / Double(range.count)
                 return MKMapPoint(x: items[i].point.x + x, y: items[i].point.y + y)
             }
-            lines[index] = Line(route: candidates[index].route, points: adjusted)
+        }
+
+        var lines = all.enumerated().compactMap { index, paths -> Line? in
+            let visible = paths.flatMap { clippedSegments(offsetPath($0, for: index), to: rect) }
+            return visible.isEmpty ? nil : Line(route: candidates[index].route, segments: visible)
         }
 
         // Label placement uses the offset lines, current zoom and visible area.
@@ -562,8 +583,9 @@ enum LibraryMapLayout {
             // Stagger shield positions on coincident routes, so one route does not
             // claim every candidate position along a shared corridor.
             let phase = (0.5 + Double(index % 4) * 0.25).truncatingRemainder(dividingBy: 1)
-            let candidates = labelCandidates(lines[index].points, rect: rect, spacing: unit * 185, phase: phase)
-            lines[index].isInView = !candidates.isEmpty
+            let candidates = lines[index].segments.flatMap {
+                labelCandidates($0, rect: rect, spacing: unit * 185, phase: phase)
+            }
             var labels: [MKMapPoint] = []
             for point in candidates {
                 guard !occupied.contains(where: {
@@ -576,6 +598,33 @@ enum LibraryMapLayout {
             lines[index].labels = labels
         }
         return lines
+    }
+
+    private static func clippedSegments(_ points: [MKMapPoint], to rect: MKMapRect) -> [[MKMapPoint]] {
+        var segments: [[MKMapPoint]] = []
+        var current: [MKMapPoint] = []
+        for (start, end) in zip(points, points.dropFirst()) where start.x != end.x || start.y != end.y {
+            guard let interval = visibleInterval(start, end, rect: rect), interval.lowerBound < interval.upperBound else {
+                if !current.isEmpty {
+                    segments.append(current)
+                    current = []
+                }
+                continue
+            }
+            let entry = interval.lowerBound == 0 ? start : interpolate(start, end, interval.lowerBound)
+            let exit = interval.upperBound == 1 ? end : interpolate(start, end, interval.upperBound)
+            if current.last.map({ $0.x == entry.x && $0.y == entry.y }) != true {
+                if !current.isEmpty { segments.append(current) }
+                current = [entry]
+            }
+            current.append(exit)
+            if interval.upperBound < 1 {
+                segments.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty { segments.append(current) }
+        return segments
     }
 
     /// Clip a segment to the current viewport without changing its original line.
@@ -632,116 +681,82 @@ struct SavedRouteCard: View {
     let travelStatisticsUnavailable: Bool
     let onHistory: () -> Void
     var onSelect: () -> Void = {}
-    let onLoad: () -> Void
+    let onEdit: () -> Void
     let onReverse: () -> Void
     let onDelete: () -> Void
 
     @State private var isWaypointListExpanded = false
+
+    private var origin: String { route.waypoints.first?.title ?? "Origin" }
+    private var destination: String { route.forwardDirection.destinationName ?? "Destination" }
+    private var isOneWay: Bool { route.reverseDirection == nil }
 
     private var plannedDurationLabel: String {
         route.forwardDirection.plannedDuration.map(formattedDuration) ?? "—"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(route.routeNumber.isEmpty ? "—" : route.routeNumber)
-                    .font(.headline.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(route.color.swiftUIColor, lineWidth: 2)
-                    }
+                RouteNumberChip(number: route.routeNumber, color: route.color)
                 Text(route.name)
                     .font(.headline)
                     .lineLimit(1)
-                Spacer(minLength: 0)
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Delete route \(route.routeNumber)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Edit", systemImage: "pencil", action: onEdit)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Edit route \(route.routeNumber)")
+                routeActions
             }
 
-            HStack(spacing: 6) {
-                Text(route.waypoints.first?.title ?? "Origin")
-                    .lineLimit(1)
-                Image(systemName: "arrow.right")
-                    .foregroundStyle(.secondary)
-                Text(route.waypoints.last?.title ?? "Destination")
-                    .lineLimit(1)
+            HStack(spacing: 5) {
+                Text(origin).lineLimit(1)
+                Text(isOneWay ? "→" : "↔").foregroundStyle(.secondary)
+                    .accessibilityLabel(isOneWay ? "toward" : "to and from")
+                Text(destination).lineLimit(1)
             }
             .font(.subheadline.weight(.medium))
+            .accessibilityElement(children: .combine)
 
-            if let reverse = route.reverseDirection {
-                Text(reverse.reviewStopIDs.isEmpty
-                     ? "Both directions saved"
-                     : "Both directions saved · \(reverse.reviewStopIDs.count) reverse stops need review")
-                    .font(.caption)
-                    .foregroundStyle(reverse.reviewStopIDs.isEmpty ? Color.secondary : Color.orange)
-            } else {
-                Text(route.reverseFailure == nil ? "Reverse direction not saved" : "Reverse direction unavailable")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+            if isOneWay {
+                Text("One-Way Route").font(.caption).foregroundStyle(.secondary)
+            } else if let count = route.reverseDirection?.reviewStopIDs.count, count > 0 {
+                Text("\(count) reverse stops need review").font(.caption).foregroundStyle(.orange)
             }
 
-            DisclosureGroup("Waypoints (\(route.waypoints.count))", isExpanded: $isWaypointListExpanded) {
-                VStack(alignment: .leading, spacing: 6) {
+            DisclosureGroup(isExpanded: $isWaypointListExpanded) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, waypoint in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(index + 1).")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                            Text("\(index + 1).").foregroundStyle(.secondary).monospacedDigit()
                             Text(waypoint.title ?? (index == 0 ? "Origin" : "Waypoint \(index + 1)"))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .font(.caption)
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, 4)
+            } label: {
+                Text("\(route.waypoints.count) waypoints · \(plannedDurationLabel)")
             }
-            .font(.caption.weight(.medium))
-
-            Text("\(route.waypoints.count) waypoints · \(plannedDurationLabel)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .font(.caption)
 
             Button(action: onHistory) {
                 Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if travelStatisticsUnavailable {
-                            Text("Trip history")
-                            Text("Travel statistics unavailable").foregroundStyle(.secondary)
-                        } else if let travelStatistics {
-                            Text(travelStatistics.count == 1 ? "1 trip" : "\(travelStatistics.count) trips")
-                            Text("Last travelled \(travelStatistics.lastTravelledAt, format: .dateTime.day().month(.abbreviated).year())")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("0 trips")
-                            Text("Never travelled").foregroundStyle(.secondary)
-                        }
-                    }
+                    Text(historySummary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "clock.arrow.circlepath")
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: 32)
             }
             .font(.caption.weight(.medium))
             .buttonStyle(.borderless)
             .accessibilityHint("Opens trip history for this route")
-
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    directionButtons
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    directionButtons
-                }
-            }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14)
@@ -754,13 +769,35 @@ struct SavedRouteCard: View {
         .accessibilityAction(named: Text("Show route on map"), onSelect)
     }
 
-    @ViewBuilder
-    private var directionButtons: some View {
-        Button("Direction \(route.waypoints.last?.title ?? "Destination")", action: onLoad)
-            .buttonStyle(.borderedProminent)
-        Button(route.reverseDirection == nil ? "Calculate Reverse" :
-               "Direction \(route.waypoints.first?.title ?? "Origin")", action: onReverse)
-            .buttonStyle(.bordered)
+    private var historySummary: String {
+        if travelStatisticsUnavailable { return "Trip history · Statistics unavailable" }
+        guard let travelStatistics else { return "0 trips · Never travelled" }
+        let count = travelStatistics.count
+        let countLabel = count == 1 ? "1 trip" : "\(count) trips"
+        let date = travelStatistics.lastTravelledAt.formatted(.dateTime.day().month(.abbreviated).year())
+        return "\(countLabel) · Last travelled \(date)"
+    }
+
+    private var routeActions: some View {
+        Menu {
+            Button("→ \(destination)", action: onEdit)
+                .accessibilityLabel("Edit route to \(destination)")
+            if let reverse = route.reverseDirection {
+                let reverseDestination = reverse.destinationName ?? origin
+                Button("→ \(reverseDestination)", action: onReverse)
+                    .accessibilityLabel("Edit route to \(reverseDestination)")
+            } else {
+                Button("Calculate Reverse", action: onReverse)
+            }
+            Divider()
+            Button("Delete Route", systemImage: "trash", role: .destructive, action: onDelete)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.headline)
+                .frame(minWidth: 32, minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More actions for route \(route.routeNumber)")
     }
 
     private func formattedDuration(_ seconds: TimeInterval) -> String {

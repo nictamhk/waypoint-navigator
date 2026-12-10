@@ -152,14 +152,17 @@ extension OpenPlanetData {
         private var previous: ProjectedPoint
         private let globalStrings: [String]
         private let targetBoxes: [ProjectedBox]
+        private let profile: OSMCache.AreaProfile
         private var localStrings: [String] = []
         private var sharedTags: [[String: String]] = []
 
-        init(data: Data, tile: Tile, globalStrings: [String], targetBoxes: [ProjectedBox]) {
+        init(data: Data, tile: Tile, globalStrings: [String], targetBoxes: [ProjectedBox],
+             profile: OSMCache.AreaProfile = .regular) {
             input = BinaryReader(data)
             previous = ProjectedPoint(x: tile.bounds.left, y: tile.bounds.bottom)
             self.globalStrings = globalStrings
             self.targetBoxes = targetBoxes
+            self.profile = profile
         }
 
         mutating func read(accept: (CacheFeature, ProjectedBox) throws -> Void) throws {
@@ -218,7 +221,7 @@ extension OpenPlanetData {
                 if table != 0, table & 1 == 0 { try skipReferences(size: table, kind: .parents) }
             }
 
-            let selection = OSMFeatureProvider.acceptsCachedFeature(type: kind.label, tags: tags)
+            let selection = OSMFeatureProvider.acceptsCachedFeature(type: kind.label, tags: tags, profile: profile)
             var item = CacheFeature(type: kind.label, id: id, tags: tags)
             let box: ProjectedBox
             switch kind {

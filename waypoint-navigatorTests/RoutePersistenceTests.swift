@@ -71,6 +71,10 @@ struct RoutePersistenceTests {
                 DROP TABLE recent_routes;
                 DROP TABLE run_route_identity;
                 DROP INDEX runs_history_order;
+                ALTER TABLE pattern_stops DROP COLUMN is_selected;
+                ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
+                ALTER TABLE pattern_versions DROP COLUMN stop_interval_m;
+                ALTER TABLE pattern_versions DROP COLUMN trip_interval_h;
                 ALTER TABLE pattern_legs ADD COLUMN projected_points BLOB NOT NULL DEFAULT X'';
                 DELETE FROM migrations;
                 INSERT INTO migrations VALUES ('legacy-json-v1'), ('legacy-snapshot-v1');
@@ -88,9 +92,58 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 3)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 4)
+            let migratedSelections = routes[0].waypoints.map(\.isSelected)
+            #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
             #expect(try sql.query("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    @Test func savesDirectionWithoutOverwritingMetadataOrTheOtherRevision() throws {
+        try withLibrary { db in
+            var original = route("19")
+            original.names = ["fr": "Ligne 19"]
+            original.spokenNames = ["en": "Nineteen"]
+            let saved = try db.save(original)
+            let sql = try db.connection()
+            func revisions() throws -> [[SQLiteDatabase.Value]] {
+                try sql.query("""
+                    SELECT p.direction_id, v.id, v.headsign FROM pattern_versions v
+                    JOIN patterns p ON p.id = v.pattern_id WHERE v.is_current = 1 ORDER BY p.direction_id
+                    """)
+            }
+            let before = try revisions()
+            let reverse = try #require(saved.reverseDirection)
+            let stop = SavedWaypoint(id: UUID(), coordinate: .init(latitude: 45.005, longitude: -75), title: "Generated Stop",
+                                     travelTimeFromPrevious: nil, estimatedArrival: nil, isSelected: false)
+            let options = AutomaticRouteOptions(mode: .roadTrip, stopInterval: 1_000, tripHours: 2)
+            let edited = SavedRouteDirection(waypoints: [reverse.waypoints[0], stop, reverse.waypoints[1]],
+                                           polyline: [], drivingLegs: [], reviewStopIDs: [], automaticOptions: options)
+            let updated = try db.saveDirection(edited, reversed: true, of: saved)
+            let after = try revisions()
+            #expect(after[0][1].string == before[0][1].string)
+            #expect(after[1][1].string != before[1][1].string)
+            #expect(after.map { $0[2].string } == ["Shop", "Start"])
+            #expect(updated.routeNumber == saved.routeNumber && updated.name == saved.name && updated.color == saved.color)
+            #expect(updated.names == saved.names && updated.spokenNames == saved.spokenNames)
+            #expect(updated.reverseDirection?.waypoints[1].isSelected == false)
+            #expect(updated.reverseDirection?.automaticOptions == options)
+        }
+    }
+
+    @Test func savesOneWayRoutesWithOnlyTheForwardDestination() throws {
+        try withLibrary { db in
+            let fixture = route("19")
+            let oneWay = SavedRoute(routeNumber: fixture.routeNumber, name: fixture.name, color: fixture.color,
+                                    waypoints: fixture.waypoints, polyline: fixture.polyline,
+                                    drivingLegs: fixture.drivingLegs)
+            _ = try db.save(oneWay)
+            let loaded = try #require(db.loadAll().first)
+            #expect(loaded.reverseDirection == nil)
+            #expect(loaded.reverseFailure == nil)
+            let versions = try db.connection().query("SELECT headsign FROM pattern_versions WHERE is_current = 1")
+            #expect(versions.compactMap { $0.first?.string } == ["Shop"])
         }
     }
 

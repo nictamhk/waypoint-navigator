@@ -82,17 +82,22 @@ final class LiveActivityManager {
                      stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName,
                      nextNameFrench: held.nextNameFrench,
                      lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival,
-                     destinationTimeZoneIdentifier: held.destinationTimeZoneIdentifier)
+                     destinationTimeZoneIdentifier: held.destinationTimeZoneIdentifier,
+                     originTimeZoneIdentifier: held.originTimeZoneIdentifier)
         previous = held
         input?.yield(held)
     }
 
-    func setDestinationTimeZone(_ timeZone: TimeZone, session id: UUID) {
+    func setRouteTimeZones(origin: TimeZone?, destination: TimeZone?, session id: UUID) {
+        let originID = origin?.identifier
+        let destinationID = destination?.identifier
         guard sessionID == id, var state = previous,
-              state.destinationTimeZoneIdentifier != timeZone.identifier else { return }
+              state.originTimeZoneIdentifier != originID || state.destinationTimeZoneIdentifier != destinationID else { return }
         // A presentation update leaves the original fix timestamp and signal status intact.
-        state.destinationTimeZoneIdentifier = timeZone.identifier
-        lastFixState?.destinationTimeZoneIdentifier = timeZone.identifier
+        state.originTimeZoneIdentifier = originID
+        state.destinationTimeZoneIdentifier = destinationID
+        lastFixState?.originTimeZoneIdentifier = originID
+        lastFixState?.destinationTimeZoneIdentifier = destinationID
         previous = state
         input?.yield(state)
     }
@@ -101,6 +106,7 @@ final class LiveActivityManager {
         guard sessionID == id else { return }
         var state = state
         state.destinationTimeZoneIdentifier = state.destinationTimeZoneIdentifier ?? previous?.destinationTimeZoneIdentifier
+        state.originTimeZoneIdentifier = state.originTimeZoneIdentifier ?? previous?.originTimeZoneIdentifier
         if state.destinationArrival == nil {
             state.lastDestinationArrival = previous?.destinationArrival ?? previous?.lastDestinationArrival
         }

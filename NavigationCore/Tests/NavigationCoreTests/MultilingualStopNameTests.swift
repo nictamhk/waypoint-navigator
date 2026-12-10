@@ -2,6 +2,28 @@ import XCTest
 @testable import NavigationCore
 
 final class MultilingualStopNameTests: XCTestCase {
+    func testStopNameDropsDirectionalQualifiersFromEachLanguage() throws {
+        let label = try XCTUnwrap(StopNaming.label(names: [
+            "en": "Bank NORTHBOUND at Queen",
+            "fr": "rue Bank @ rue Queen [Westbound]"
+        ], defaultTitle: "Bank (Eastbound) / Queen South-bound"))
+
+        XCTAssertEqual(label.title, "Bank / Queen")
+        XCTAssertEqual(label.names["en"], "Bank at Queen")
+        XCTAssertEqual(label.names["fr"], "rue Bank @ rue Queen")
+        XCTAssertEqual(StopNaming.withoutTravelDirection("Northbound / Bank / Eastbound / Queen"), "Bank / Queen")
+        XCTAssertEqual(StopNaming.withoutTravelDirection("Northbounder at Main"), "Northbounder at Main")
+        XCTAssertNil(StopNaming.withoutTravelDirection("(southbound)"))
+    }
+
+    func testStopAnnouncementComponentsRecognizeEachIntersectionSeparator() {
+        for name in ["Bank/Queen", "Bank at Queen", "Bank AT Queen", "Bank @ Queen", "Bank@Queen"] {
+            XCTAssertEqual(StopNaming.announcementComponents(for: name), ["Bank", "Queen"])
+        }
+        XCTAssertEqual(StopNaming.announcementComponents(for: "The Station at-grade"), ["The Station at-grade"])
+        XCTAssertEqual(StopNaming.announcementComponents(for: "Bank / @ Queen"), ["Bank", "Queen"])
+    }
+
     func testFrenchOnlyOSMFeatureIsEligible() throws {
         let names = OSMFeatureProvider.localizedNames([
             "name:fr": "Musée", "name:etymology": "ignored"

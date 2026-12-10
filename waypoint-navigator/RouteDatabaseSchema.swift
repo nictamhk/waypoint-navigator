@@ -19,6 +19,13 @@ extension RouteDatabase {
         CREATE INDEX runs_history_order ON runs(started_at DESC, id DESC);
         """
 
+    static let directionOptionsUpgrade = """
+        ALTER TABLE pattern_stops ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1 CHECK(is_selected IN (0, 1));
+        ALTER TABLE pattern_versions ADD COLUMN automatic_stop_mode TEXT;
+        ALTER TABLE pattern_versions ADD COLUMN stop_interval_m REAL;
+        ALTER TABLE pattern_versions ADD COLUMN trip_interval_h REAL;
+        """
+
     static let schema = """
         CREATE TABLE migrations (name TEXT PRIMARY KEY NOT NULL);
         CREATE TABLE agencies (
@@ -50,6 +57,7 @@ extension RouteDatabase {
             id TEXT PRIMARY KEY NOT NULL, pattern_id TEXT NOT NULL REFERENCES patterns(id),
             revision INTEGER NOT NULL, is_current INTEGER NOT NULL,
             headsign TEXT, manual_road_snapping INTEGER NOT NULL, avoid_highways INTEGER NOT NULL,
+            automatic_stop_mode TEXT, stop_interval_m REAL, trip_interval_h REAL,
             UNIQUE(pattern_id, revision)
         );
         CREATE UNIQUE INDEX current_pattern_version ON pattern_versions(pattern_id) WHERE is_current = 1;
@@ -97,6 +105,7 @@ extension RouteDatabase {
             latitude REAL NOT NULL, longitude REAL NOT NULL, pin_latitude REAL, pin_longitude REAL,
             title TEXT, leg_time REAL, estimated_arrival REAL,
             planned_dwell_s INTEGER NOT NULL DEFAULT 0 CHECK(planned_dwell_s >= 0),
+            is_selected INTEGER NOT NULL DEFAULT 1 CHECK(is_selected IN (0, 1)),
             PRIMARY KEY(version_id, stop_sequence), UNIQUE(version_id, visit_id)
         );
         CREATE INDEX pattern_stops_location ON pattern_stops(location_id);

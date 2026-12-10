@@ -38,6 +38,7 @@ final class DriveSessionModel {
     private static weak var activeSession: DriveSessionModel?
     private static let storageLog = Logger(subsystem: "WaypointNavigator", category: "DriveHistory")
     private static let stopoverDepartureDistance = 12.0
+    private static let destinationArrivalRadius = 10.0
 
     enum State: Equatable {
         case idle
@@ -46,6 +47,7 @@ final class DriveSessionModel {
         case locationPermissionDenied(LocationAuthorization)
         case locationUnavailable
         case signalLost
+        case arrived
         case finished
     }
 
@@ -59,6 +61,8 @@ final class DriveSessionModel {
     private(set) var acceptedCount = 0
     private(set) var rejectedCount = 0
     private(set) var destinationTimeZone: TimeZone?
+    private(set) var originTimeZone: TimeZone?
+    var arrivedAt: Date? { state == .arrived ? lastReliableObservation?.fix.timestamp : nil }
 
     // Session-local timetable shift; set only once on the first reliable match.
     private(set) var scheduleOffset: TimeInterval = 0
@@ -110,7 +114,10 @@ final class DriveSessionModel {
         }
         if case .preset = event.kinds.first { return true }
         guard let stop = nextStop, stop == event.stop, latest?.verdict == .good else { return false }
-        if event.kinds.contains(.reminder) || event.kinds.contains(.terminus) {
+        if event.kinds.contains(.terminus) {
+            return remainingTime(to: stop).map { $0 < AnnouncementEngine.terminusLeadTime } == true
+        }
+        if event.kinds.contains(.reminder) {
             return remainingTime(to: stop).map { $0 <= 60 } == true
         }
         return true
@@ -201,13 +208,19 @@ final class DriveSessionModel {
         let position = offRoute ? provisionalProgress : progress
         let stop = displayNextStop
         let status: DriveActivityAttributes.Status
-        if state == .acquiringGPS { status = .acquiring }
+        if state == .arrived { status = .arrived }
+        else if state == .acquiringGPS { status = .acquiring }
         else if offRoute { status = .offRoute }
         else if progress == nil { status = .uncertain }
-        else { status = stop == nil ? .arrived : .onRoute }
+        else { status = .onRoute }
         var content = DriveActivityAttributes.ContentState(status: status, updated: now(),
                                                            totalStops: snapshot.stops.count - 1)
         content.destinationTimeZoneIdentifier = destinationTimeZone?.identifier
+        content.originTimeZoneIdentifier = originTimeZone?.identifier
+        if status == .arrived {
+            content.progress = 1
+            return content
+        }
         if let stop {
             content.stopID = stop.id
             content.occurrence = stop.index
@@ -270,7 +283,7 @@ final class DriveSessionModel {
     private var driveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var authorizationTask: Task<Void, Never>?
-    private var destinationTimeZoneTask: Task<Void, Never>?
+    private var timeZoneTask: Task<Void, Never>?
     private let sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)?
     private let acquisitionTimeout: TimeInterval
     private let now: @Sendable () -> Date
@@ -343,7 +356,9 @@ final class DriveSessionModel {
 
     /// The driver can also ask for the next stop from its last confirmed position.
     func nextStop(after progress: Double) -> StopPlan? {
-        activeStopover ?? snapshot?.stops.first { $0.chainage > progress + 1 }
+        guard state != .arrived else { return nil }
+        return activeStopover ?? snapshot?.stops.first { $0.chainage > progress + 1 }
+            ?? (isDriving ? snapshot?.stops.last : nil)
     }
 
     var remainingDistance: Double? {
@@ -407,6 +422,7 @@ final class DriveSessionModel {
         acceptedCount = 0
         rejectedCount = 0
         destinationTimeZone = nil
+        originTimeZone = nil
 
         let source: any LocationServicing
         if let sourceFactory {
@@ -433,9 +449,9 @@ final class DriveSessionModel {
                 destination: Self.activityName(snapshot, snapshot.waypoints.count - 1),
                 red: color.red, green: color.green, blue: color.blue)
             LiveActivityManager.shared.start(attributes, initial: activityState(snapshot))
-            if let destination = snapshot.waypoints.last?.coordinate {
-                resolveDestinationTimeZone(at: destination, generation: generation)
-            }
+        }
+        if liveGPS, let origin = snapshot.waypoints.first?.coordinate, let destination = snapshot.waypoints.last?.coordinate {
+            resolveRouteTimeZones(from: origin, to: destination, generation: generation)
         }
         acquisitionStartedAt = liveGPS ? now() : nil
         driveTask = Task { [weak self, now] in
@@ -492,6 +508,10 @@ final class DriveSessionModel {
     }
 
     func stopDrive() {
+        if state == .arrived {
+            scheduler.stop()
+            return
+        }
         guard state != .idle && state != .finished else { return }
         finishDrive(as: .finished, reason: "manual_end")
     }
@@ -500,20 +520,27 @@ final class DriveSessionModel {
         driveTask?.cancel()
         watchdogTask?.cancel()
         authorizationTask?.cancel()
-        destinationTimeZoneTask?.cancel()
+        timeZoneTask?.cancel()
         driveTask = nil
         watchdogTask = nil
         authorizationTask = nil
-        destinationTimeZoneTask = nil
+        timeZoneTask = nil
         acquisitionStartedAt = nil
     }
 
-    private func resolveDestinationTimeZone(at coordinate: GeoCoordinate, generation: UUID) {
-        destinationTimeZoneTask = Task { [weak self] in
-            let zone = await AddressResolver.driveDestinations.destinationTimeZone(at: coordinate)
-            guard let self, !Task.isCancelled, self.sessionGeneration == generation, let zone else { return }
-            self.destinationTimeZone = zone
-            LiveActivityManager.shared.setDestinationTimeZone(zone, session: generation)
+    private func resolveRouteTimeZones(from origin: GeoCoordinate, to destination: GeoCoordinate, generation: UUID) {
+        timeZoneTask = Task { [weak self] in
+            let resolver = AddressResolver.driveTimeZones
+            async let originLookup = resolver.timeZone(at: origin)
+            let destinationZone = await resolver.timeZone(at: destination)
+            guard !Task.isCancelled, self?.sessionGeneration == generation else { return }
+            self?.destinationTimeZone = destinationZone
+            LiveActivityManager.shared.setRouteTimeZones(origin: nil, destination: destinationZone, session: generation)
+
+            let originZone = await originLookup
+            guard !Task.isCancelled, self?.sessionGeneration == generation else { return }
+            self?.originTimeZone = originZone
+            LiveActivityManager.shared.setRouteTimeZones(origin: originZone, destination: destinationZone, session: generation)
         }
     }
 
@@ -521,15 +548,27 @@ final class DriveSessionModel {
         if let generation, sessionGeneration != generation { return }
         finishHistory(reason: reason)
         activeStopover = nil
-        LiveActivityManager.shared.end(sessionGeneration)
+        self.state = state
+        let finalActivity = state == .arrived ? snapshot.map(activityState) : nil
+        LiveActivityManager.shared.end(sessionGeneration, final: finalActivity)
+        if state == .arrived {
+            // A fix can jump straight from outside the announcement window to arrival.
+            let terminus = snapshot.flatMap { snapshot -> Announcement? in
+                guard !announcementsMuted else { return nil }
+                return Announcement(sessionID: sessionGeneration, kinds: [.terminus], stop: snapshot.stops.last,
+                                    created: now(),
+                                    parts: announcementContent.parts(for: [.terminus], snapshot: snapshot, stop: snapshot.stops.last))
+            }
+            scheduler.finishAtDestination(with: terminus)
+        } else {
+            scheduler.stop()
+        }
         sessionGeneration = UUID()
         announcementRequestGeneration += 1
         quebecLookupTask?.cancel()
         quebecLookupTask = nil
         isInQuebec = nil
         cancelSessionTasks()
-        self.state = state
-        scheduler.stop()
         announcementEngine = AnnouncementEngine()
         processor = nil
         if Self.activeSession === self { Self.activeSession = nil }
@@ -541,26 +580,34 @@ final class DriveSessionModel {
         let wasOffRoute = latest?.isOffRoute == true
         latest = observation
         signal = observation.signal
+        if case .rejected = observation.verdict {
+            rejectedCount += 1
+        } else {
+            acceptedCount += 1
+            state = .driving
+            acquisitionStartedAt = nil
+        }
         if observation.isReliable,
-           let matchedProgress = observation.match?.progress,
-           matchedProgress.isFinite,
+           let match = observation.match, match.progress.isFinite,
            let snapshot {
             let routeLength = snapshot.geometry.totalLength
             let previous = lastReliableProgress
             let firstMatch = !hasCalibratedSchedule
-            let progress = min(max(matchedProgress, 0), routeLength)
+            let reachedDestination = observation.verdict == .good
+                && isAtDestination(observation.fix, matchedChainage: match.chainage, in: snapshot)
+            let progress = reachedDestination ? routeLength : min(max(match.progress, 0), routeLength)
             updateStopover(in: snapshot, at: progress)
             if wasOffRoute, let previous {
                 for stop in snapshot.stops where stop.index > 0 && stop.index < snapshot.waypoints.count - 1
-                    && stop.chainage > previous + 1 && stop.chainage < matchedProgress - 1 {
+                    && stop.chainage > previous + 1 && stop.chainage < progress - 1 {
                     skippedStopIDs.insert(stop.waypointID)
                 }
             }
             if firstMatch,
-               let passage = snapshot.plannedArrival(at: matchedProgress) {
+               let passage = snapshot.plannedArrival(at: progress) {
                 // Preserve the original schedule for departures near the origin.
                 // Beyond 25 m, start a fresh timetable at the matched position.
-                if matchedProgress > 25 {
+                if progress > 25 {
                     scheduleOffset = observation.fix.timestamp.timeIntervalSince(passage)
                 }
                 hasCalibratedSchedule = true
@@ -569,18 +616,12 @@ final class DriveSessionModel {
             lastReliableProgress = progress
             if recordingHistory {
                 recordHistory(in: snapshot, progress: progress, firstMatch: firstMatch,
-                              timestamp: observation.fix.timestamp)
-                if nextHistoryVisit == snapshot.stops.count {
-                    finishHistory(reason: "destination_reached")
-                }
+                              timestamp: observation.fix.timestamp, reachedDestination: reachedDestination)
             }
-        }
-        if case .rejected = observation.verdict {
-            rejectedCount += 1
-        } else {
-            acceptedCount += 1
-            state = .driving
-            acquisitionStartedAt = nil
+            if reachedDestination {
+                finishDrive(as: .arrived, reason: "destination_reached", generation: generation)
+                return
+            }
         }
         scheduler.revalidate()
         guard let snapshot else { return }
@@ -606,6 +647,15 @@ final class DriveSessionModel {
         requestAnnouncement(calls, stop: stop)
     }
 
+    private func isAtDestination(_ fix: LocationFix, matchedChainage: Double, in snapshot: RouteSnapshot) -> Bool {
+        guard let destination = snapshot.geometry.vertices.last,
+              let previousStop = snapshot.stops.dropLast().last else { return false }
+        // Keep the arrival radius smaller on short final legs.
+        let radius = min(Self.destinationArrivalRadius, (snapshot.geometry.totalLength - previousStop.chainage) / 4)
+        return snapshot.geometry.totalLength - matchedChainage <= radius
+            && fix.coordinate.distance(to: destination) <= radius
+    }
+
     private func updateStopover(in snapshot: RouteSnapshot, at progress: Double) {
         if let stop = activeStopover, progress > stop.chainage + Self.stopoverDepartureDistance {
             lastStopoverSequence = stop.index
@@ -618,10 +668,12 @@ final class DriveSessionModel {
         }
     }
 
-    private func recordHistory(in snapshot: RouteSnapshot, progress: Double, firstMatch: Bool, timestamp: Date) {
+    private func recordHistory(in snapshot: RouteSnapshot, progress: Double, firstMatch: Bool,
+                               timestamp: Date, reachedDestination: Bool) {
         guard let history else { return }
         var visits: [DriveHistoryStore.Visit] = []
         for stop in snapshot.stops.dropFirst(nextHistoryVisit) {
+            if stop.index == snapshot.stops.count - 1 && !reachedDestination { break }
             let isStopover = stop.plannedDwell > 0
             let boundary = isStopover ? stop.chainage + Self.stopoverDepartureDistance : stop.chainage - 1
             guard progress >= min(boundary, snapshot.geometry.totalLength) else { break }
@@ -672,6 +724,7 @@ final class DriveSessionModel {
         case .locationUnavailable:
             return "Could not acquire a GPS location. Move to an open area and try again."
         case .signalLost: break
+        case .arrived: return "Destination reached."
         case .finished: return "Drive finished."
         case .driving: break
         }

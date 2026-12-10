@@ -7,6 +7,8 @@ enum AnnouncementKind: Equatable {
 
 /// Decisions consume the session's confirmed next stop and timetable. Times are fix timestamps.
 struct AnnouncementEngine {
+    static let terminusLeadTime: TimeInterval = 30
+
     private var movingSince: Date?
     private var previousFix: Date?
     private var welcomed = false
@@ -80,8 +82,8 @@ struct AnnouncementEngine {
             calls.append(.nextStop)
             calledStop = stop.index
         }
-        if let remaining, remaining <= 60, stop.index == snapshot.waypoints.count - 1,
-           !terminalCalled, welcomed || !observedOrigin || stop.index > 1 {
+        if let remaining, remaining < Self.terminusLeadTime, stop.index == snapshot.waypoints.count - 1,
+           !terminalCalled {
             if calledStop != stop.index { calls.append(.nextStop); calledStop = stop.index }
             calls.append(.terminus)
             terminalCalled = true
@@ -142,7 +144,7 @@ struct AnnouncementContent {
                     ?? names.resolved(preferring: preferredLanguages)
                     ?? names.values.sorted { $0.key < $1.key }.first?.value
                     ?? (language == "fr" ? "Stop" : phrase("stop"))
-                return text.replacingOccurrences(of: "/", with: "\u{001F}")
+                return StopNaming.announcementComponents(for: text).joined(separator: "\u{001F}")
             }
             return kinds.flatMap { kind -> [SpeechPart] in
                 let message: AnnouncementMessage

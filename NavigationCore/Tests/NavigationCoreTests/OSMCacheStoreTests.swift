@@ -3,6 +3,25 @@ import XCTest
 @testable import NavigationCore
 
 final class OSMCacheStoreTests: XCTestCase {
+    func testRoadTripCoverageDoesNotReplaceRegularCells() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OSMCacheStore(databaseURL: root.appendingPathComponent("osm.sqlite3"),
+                                  legacyArea: root.appendingPathComponent("areas"),
+                                  legacyQuery: root.appendingPathComponent("queries"))
+        let cell = try XCTUnwrap(OSMAreaCell(identifier: "2000-4000"))
+        let roadTrip = OSMCache.AreaProfile.roadTrip.key(for: cell)
+        let regular = OSMCache.AreaProfile.regular.key(for: cell)
+        let payload = Data(#"{"elements":[]}"#.utf8)
+        let now = Date()
+        try store.put(payload, key: roadTrip, kind: .area, fetchedAt: now)
+        XCTAssertNil(try store.response(key: regular, kind: .area, now: now))
+        try store.put(payload, key: regular, kind: .area, fetchedAt: now)
+        let coverage = try store.coverage(now: now)
+        XCTAssertEqual(Set(coverage.map(\.id)), Set([regular, roadTrip]))
+        XCTAssertEqual(coverage.filter(\.isRoadTrip).map(\.cell), [cell])
+    }
+
     func testMigratesBothLegacyCachesAndPreservesExpiry() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

@@ -9,6 +9,7 @@ struct DriverView: View {
     let routeNumber: String
     let routeName: String
     let routeColor: Color
+    let navigation: AppNavigation
     let onHome: () -> Void
     let onEnd: () -> Void
     private let routeCoordinates: [CLLocationCoordinate2D]
@@ -32,11 +33,12 @@ struct DriverView: View {
 
     init(snapshot: RouteSnapshot, session: DriveSessionModel,
          routeNumber: String, routeName: String, routeColor: Color,
-         onHome: @escaping () -> Void, onEnd: @escaping () -> Void) {
+         navigation: AppNavigation, onHome: @escaping () -> Void, onEnd: @escaping () -> Void) {
         self.snapshot = snapshot
         self.routeNumber = routeNumber
         self.routeName = routeName
         self.routeColor = routeColor
+        self.navigation = navigation
         self.onHome = onHome
         self.onEnd = onEnd
         routeCoordinates = snapshot.geometry.vertices.map(\.clCoordinate)
@@ -46,6 +48,8 @@ struct DriverView: View {
 
     /// A match is suitable for navigation figures only while its underlying observation remains reliable.
     private var reliableProgress: Double? { session.progress }
+    private var hasArrived: Bool { session.state == .arrived }
+    private var badgeColor: Color { hasArrived ? .gray : routeColor }
     private var offRoute: Bool { session.isDriving && session.latest?.isOffRoute == true }
     private var provisionalProgress: Double? {
         guard offRoute else { return nil }
@@ -132,7 +136,15 @@ struct DriverView: View {
                                isOffRoute: offRoute,
                                hasProvisionalNextStop: provisionalProgress != nil)
             } else {
-                nextStopPanel
+                if hasArrived {
+                    Label("Destination reached", systemImage: "flag.checkered")
+                        .font(.title2.bold())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                } else {
+                    nextStopPanel
+                }
                 routeMap
                     .frame(maxHeight: .infinity)
                     .frame(minHeight: 96)
@@ -144,13 +156,14 @@ struct DriverView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if !showsPassengers { gpsStatusFooter }
+                RouteGenerationBanner(navigation: navigation)
+                if !showsPassengers && !hasArrived { gpsStatusFooter }
                 Button {
                     showsPassengers.toggle()
                 } label: {
                     Text(showsPassengers && passengerFrench
-                         ? "Votre conducteur est \(driverName)."
-                         : "Driver \(driverName) is serving you.")
+                         ? "Votre conducteur est \(driverName)"
+                         : "Driver \(driverName) is serving you")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 42)
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -158,7 +171,7 @@ struct DriverView: View {
                             Image(systemName: "arrow.left.arrow.right")
                                 .font(.caption).padding(.trailing, 16)
                         }
-                        .background(routeColor.opacity(0.10))
+                        .background(badgeColor.opacity(0.10))
                 }
                 .accessibilityLabel(showsPassengers ? "Switch to Driver’s View" : "Switch to Passenger’s View")
             }
@@ -166,6 +179,9 @@ struct DriverView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onChange(of: session.rawFix?.timestamp) { _, _ in updateCameraForLatestFix() }
+        .onChange(of: hasArrived) { _, arrived in
+            if arrived { stationaryCameraTask?.cancel() }
+        }
         .task(id: showsPassengers) {
             passengerFrench = false
             guard showsPassengers else { return }
@@ -186,39 +202,41 @@ struct DriverView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(showsPassengers
+                Text(showsPassengers && !hasArrived
                      ? (passengerFrench ? "Bienvenue à bord" : "Welcome aboard")
-                     : "Driver’s View")
+                     : (showsPassengers ? "Passenger’s View" : "Driver’s View"))
                     .font(.title2.weight(.bold))
-                Text(showsPassengers
+                Text(hasArrived ? "Drive completed" : showsPassengers
                      ? (passengerFrench ? "Circuit" : "On Route")
                      : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 HStack(spacing: 8) {
-                    Text(routeNumber)
+                    Text(hasArrived ? "NA" : routeNumber)
                         .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(minWidth: 58, minHeight: 50)
                         .padding(.horizontal, 4)
-                        .background(routeColor, in: RoundedRectangle(cornerRadius: 5))
-                    Text(routeName)
+                        .background(badgeColor, in: RoundedRectangle(cornerRadius: 5))
+                    Text(hasArrived ? "Out of Service" : routeName)
                         .font(showsPassengers ? .title2.weight(.bold) : .title3.weight(.bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
             }
             Spacer()
-            if !showsPassengers {
+            if !showsPassengers || hasArrived {
                 VStack(alignment: .trailing, spacing: 5) {
                     Button("Home", systemImage: "house", action: onHome)
                         .font(.caption)
-                        .accessibilityHint("Keep the current drive running")
-                    Button(action: onEnd) {
-                        Label("End Drive", systemImage: "stop.fill")
+                        .accessibilityHint(hasArrived ? "Return to the Home tab" : "Keep the current drive running")
+                    if !hasArrived {
+                        Button(action: onEnd) {
+                            Label("End Drive", systemImage: "stop.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
                 }
             }
         }
@@ -352,8 +370,12 @@ struct DriverView: View {
 
             HStack(spacing: 8) {
                 metricBox(title: "TO DESTINATION", value: remainingDestinationText)
-                metricBox(title: "CURRENT SPEED", value: speedText)
-                metricBox(title: "EST. DESTINATION ETA", value: plannedETA)
+                metricBox(title: hasArrived ? "LAST SPEED" : "CURRENT SPEED", value: speedText)
+                if let arrivedAt = session.arrivedAt {
+                    metricBox(title: "ARRIVED AT", value: DestinationETATime.format(arrivedAt, in: session.destinationTimeZone))
+                } else {
+                    metricBox(title: "EST. DESTINATION ETA", value: plannedETA)
+                }
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -444,6 +466,7 @@ struct DriverView: View {
         case .locationPermissionDenied: "Location permission needed"
         case .locationUnavailable: "Location unavailable"
         case .signalLost: "GPS signal lost"
+        case .arrived: "Destination reached"
         case .finished: "Drive ended"
         }
     }
@@ -461,6 +484,7 @@ struct DriverView: View {
         case .signalLost:
             "GPS signal lost. Next stop uses the last confirmed route position; live progress is paused."
         case .finished: "This drive has ended."
+        case .arrived: "This drive is complete."
         case .driving where session.signal != .good:
             "GPS signal is weak. Next stop uses the last confirmed position; live progress is paused."
         case .driving where offRoute:
@@ -475,6 +499,7 @@ struct DriverView: View {
     private var statusColor: Color {
         switch session.state {
         case .driving where session.signal == .good: .green
+        case .arrived: .green
         case .signalLost, .locationUnavailable, .locationPermissionDenied: .orange
         case .finished: .secondary
         case .idle, .acquiringGPS, .driving: .blue
@@ -521,6 +546,7 @@ struct DriverView: View {
     }
 
     private var metricsFootnote: String {
+        if hasArrived { return "Final trip metrics" }
         if provisionalProgress != nil { return "Metrics projected from nearest route point" }
         if reliableProgress == nil && metricProgress != nil {
             return "Metrics held at last confirmed status"
@@ -574,6 +600,7 @@ struct DriverView: View {
     }
 
     private func updateCameraForLatestFix() {
+        guard session.isDriving else { return }
         if offRoute {
             stationaryCameraTask?.cancel()
             stationarySince = nil
@@ -629,7 +656,7 @@ struct DriverView: View {
         stationarySince = start
         stationaryCameraTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard !Task.isCancelled, stationarySince == start else { return }
+            guard !Task.isCancelled, session.isDriving, stationarySince == start else { return }
             withAnimation(.easeInOut(duration: 0.6)) {
                 cameraPosition = Self.routeCamera(for: snapshot.geometry.vertices)
             }

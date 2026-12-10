@@ -18,6 +18,7 @@ struct SavedWaypoint: Codable {
     let plannedDwellSeconds: Int
     let managedWaypointID: UUID?
     let requestedCoordinate: SavedCoordinate?
+    let isSelected: Bool
     /// Language code -> stop name, for bilingual announcements. "default" is the untagged name.
     /// Empty for routes saved before this field existed, and for stops the user renamed.
     let names: [String: String]
@@ -25,7 +26,7 @@ struct SavedWaypoint: Codable {
     init(id: UUID, coordinate: CLLocationCoordinate2D, title: String?,
          travelTimeFromPrevious: TimeInterval?, estimatedArrival: Date?,
          names: [String: String] = [:], plannedDwellSeconds: Int = 0,
-         requestedCoordinate: SavedCoordinate? = nil, managedWaypointID: UUID? = nil) {
+         requestedCoordinate: SavedCoordinate? = nil, managedWaypointID: UUID? = nil, isSelected: Bool = true) {
         self.id = id
         latitude = coordinate.latitude
         longitude = coordinate.longitude
@@ -35,11 +36,13 @@ struct SavedWaypoint: Codable {
         self.plannedDwellSeconds = plannedDwellSeconds
         self.requestedCoordinate = requestedCoordinate
         self.managedWaypointID = managedWaypointID
+        self.isSelected = isSelected
         self.names = names
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, latitude, longitude, title, travelTimeFromPrevious, estimatedArrival, names, plannedDwellSeconds, requestedCoordinate, managedWaypointID
+        case id, latitude, longitude, title, travelTimeFromPrevious, estimatedArrival, names, plannedDwellSeconds
+        case requestedCoordinate, managedWaypointID, isSelected
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +57,14 @@ struct SavedWaypoint: Codable {
         plannedDwellSeconds = try values.decodeIfPresent(Int.self, forKey: .plannedDwellSeconds) ?? 0
         requestedCoordinate = try values.decodeIfPresent(SavedCoordinate.self, forKey: .requestedCoordinate)
         managedWaypointID = try values.decodeIfPresent(UUID.self, forKey: .managedWaypointID)
+        // Older routes did not record how their stops were created. Keep them when routing the other direction.
+        isSelected = try values.decodeIfPresent(Bool.self, forKey: .isSelected) ?? true
+    }
+
+    var mapWaypoint: MapWaypoint {
+        MapWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                    title: title, names: names, plannedDwellSeconds: plannedDwellSeconds,
+                    managedWaypointID: managedWaypointID, isSelected: isSelected)
     }
 }
 
@@ -125,13 +136,34 @@ struct SavedRouteColor: Codable, Equatable {
     static let blue = SavedRouteColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1.0)
 }
 
-/// One independently routed direction, sharing logical waypoint IDs with its counterpart.
+/// How automatic stops are placed.
+enum AutomaticStopMode: String, CaseIterable, Identifiable, Codable {
+    case regular = "Regular"
+    case roadTrip = "Road Trip"
+    var id: String { rawValue }
+}
+
+struct AutomaticRouteOptions: Codable, Equatable {
+    let mode: AutomaticStopMode
+    let stopInterval: CLLocationDistance
+    let tripHours: Double
+}
+
+/// An independently routed direction. Only explicitly selected waypoints share IDs between directions.
 struct SavedRouteDirection: Codable {
     let waypoints: [SavedWaypoint]
     let polyline: [SavedCoordinate]
     let drivingLegs: [SavedDrivingLeg]
     /// Stops that required mandatory routing rather than an unambiguous corridor projection.
     let reviewStopIDs: [UUID]
+    var automaticOptions: AutomaticRouteOptions? = nil
+
+    var destinationName: String? {
+        guard let terminus = waypoints.last else { return nil }
+        return [terminus.title, terminus.names["default"], terminus.names["en"], terminus.names["fr"]]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
 
     var plannedDuration: TimeInterval? {
         let legCount = waypoints.count - 1
@@ -164,16 +196,19 @@ struct SavedRoute: Codable, Identifiable {
     let reverseDirection: SavedRouteDirection?
     let reverseFailure: String?
     let avoidHighways: Bool
+    let automaticOptions: AutomaticRouteOptions?
 
     var forwardDirection: SavedRouteDirection {
-        SavedRouteDirection(waypoints: waypoints, polyline: polyline, drivingLegs: drivingLegs, reviewStopIDs: [])
+        SavedRouteDirection(waypoints: waypoints, polyline: polyline, drivingLegs: drivingLegs, reviewStopIDs: [],
+                            automaticOptions: automaticOptions)
     }
 
     init(id: UUID = UUID(), routeNumber: String, name: String, color: SavedRouteColor,
          savedAt: Date = .now, waypoints: [SavedWaypoint], polyline: [SavedCoordinate],
          manualRoadSnapping: Bool = false, drivingLegs: [SavedDrivingLeg] = [],
          reverseDirection: SavedRouteDirection? = nil, reverseFailure: String? = nil,
-         avoidHighways: Bool = false, names: [String: String] = [:], spokenNames: [String: String] = [:]) {
+         avoidHighways: Bool = false, names: [String: String] = [:], spokenNames: [String: String] = [:],
+         automaticOptions: AutomaticRouteOptions? = nil) {
         self.id = id
         self.routeNumber = routeNumber
         self.name = name
@@ -188,11 +223,12 @@ struct SavedRoute: Codable, Identifiable {
         self.reverseDirection = reverseDirection
         self.reverseFailure = reverseFailure
         self.avoidHighways = avoidHighways
+        self.automaticOptions = automaticOptions
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, routeNumber, name, color, savedAt, waypoints, polyline, manualRoadSnapping, drivingLegs
-        case reverseDirection, reverseFailure, avoidHighways, names, spokenNames
+        case reverseDirection, reverseFailure, avoidHighways, names, spokenNames, automaticOptions
     }
 
     init(from decoder: Decoder) throws {
@@ -211,6 +247,7 @@ struct SavedRoute: Codable, Identifiable {
         reverseDirection = try values.decodeIfPresent(SavedRouteDirection.self, forKey: .reverseDirection)
         reverseFailure = try values.decodeIfPresent(String.self, forKey: .reverseFailure)
         avoidHighways = try values.decodeIfPresent(Bool.self, forKey: .avoidHighways) ?? false
+        automaticOptions = try values.decodeIfPresent(AutomaticRouteOptions.self, forKey: .automaticOptions)
     }
 }
 
@@ -264,15 +301,18 @@ struct MapWaypoint: Identifiable {
     let names: [String: String]
     let plannedDwellSeconds: Int
     let managedWaypointID: UUID?
+    let isSelected: Bool
 
     init(id: UUID = UUID(), coordinate: CLLocationCoordinate2D, title: String? = nil,
-         names: [String: String] = [:], plannedDwellSeconds: Int = 0, managedWaypointID: UUID? = nil) {
+         names: [String: String] = [:], plannedDwellSeconds: Int = 0, managedWaypointID: UUID? = nil,
+         isSelected: Bool = true) {
         self.id = id
         self.coordinate = coordinate
         self.title = title
         self.names = names
         self.plannedDwellSeconds = plannedDwellSeconds
         self.managedWaypointID = managedWaypointID
+        self.isSelected = isSelected
     }
 }
 

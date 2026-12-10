@@ -16,11 +16,22 @@ public enum OpenPlanetData {
     /// A download reports bytes transferred, including the shared catalog and metadata.
     @discardableResult
     public static func cache(_ cells: [OSMAreaCell]) async throws -> Int {
-        try await download(cells, store: OSMCache.storeAreaData)
+        try await cache(cells, profile: .regular)
     }
 
-    static func download(_ cells: [OSMAreaCell], store: (Data, OSMAreaCell) throws -> Void) async throws -> Int {
-        let supported = Set(cells).filter { abs($0.bounds.south) <= 85.05 && abs($0.bounds.north) <= 85.05 }
+    @discardableResult
+    static func cache(_ cells: [OSMAreaCell], profile: OSMCache.AreaProfile) async throws -> Int {
+        try await download(cells, profile: profile) { data, cell in
+            try OSMCache.storeAreaData(data, for: cell, profile: profile)
+        }
+    }
+
+    static func download(_ cells: [OSMAreaCell], profile: OSMCache.AreaProfile = .regular,
+                         store: (Data, OSMAreaCell) throws -> Void) async throws -> Int {
+        var seen = Set<OSMAreaCell>()
+        let supported = cells.filter {
+            abs($0.bounds.south) <= 85.05 && abs($0.bounds.north) <= 85.05 && seen.insert($0).inserted
+        }
             .map { ($0, ProjectedBox($0.bounds)) }
         guard !supported.isEmpty else { return 0 }
         let configuration = URLSessionConfiguration.ephemeral
@@ -61,30 +72,47 @@ public enum OpenPlanetData {
         let tiles = try catalog.tiles(header: header, tail: tail, fileLength: fileLength ?? 0)
         var size = header.count + tail.count
         var features = Dictionary(uniqueKeysWithValues: supported.map { ($0.0, [FeatureKey: CacheFeature]()) })
-        for tile in tiles.entries {
+        var remaining = Dictionary(uniqueKeysWithValues: supported.map { ($0.0, 0) })
+        let ranks = Dictionary(uniqueKeysWithValues: supported.enumerated().map { ($0.element.0, $0.offset) })
+        let work = tiles.entries.compactMap { tile -> (entry: TileEntry, cells: [(OSMAreaCell, ProjectedBox)], rank: Int)? in
             let tileCells = supported.filter { tile.tile.bounds.intersects($0.1) }
-            guard !tileCells.isEmpty else { continue }
-            size += tile.length
-            guard size <= maximumImportBytes else { throw ImportError.importTooLarge }
-            let compressed = try await read(tile.offset, tile.length)
-            var decoder = TileDecoder(data: try unpack(compressed), tile: tile.tile,
-                                      globalStrings: tiles.strings, targetBoxes: tileCells.map(\.1))
-            try decoder.read { feature, box in
-                for (cell, cellBox) in tileCells where cellBox.intersects(box) {
-                    features[cell]?[FeatureKey(type: feature.type, id: feature.id)] = feature
-                }
-            }
+            guard let first = tileCells.first, let rank = ranks[first.0] else { return nil }
+            for (cell, _) in tileCells { remaining[cell, default: 0] += 1 }
+            return (tile, tileCells, rank)
+        }.sorted {
+            $0.rank == $1.rank ? $0.entry.offset < $1.entry.offset : $0.rank < $1.rank
         }
-
-        try Task.checkCancellation()
         var writeError: Error?
-        for (cell, objects) in features {
+        func saveCompletedCell(_ cell: OSMAreaCell) throws {
+            try Task.checkCancellation()
+            let objects = features.removeValue(forKey: cell) ?? [:]
             do {
                 let data = try JSONEncoder().encode(CacheResponse(elements: Array(objects.values)))
                 try store(data, cell)
             } catch {
                 // An unusually dense cell must not prevent adjacent cells from being stored.
                 writeError = error
+            }
+        }
+
+        for (cell, _) in supported where remaining[cell] == 0 { try saveCompletedCell(cell) }
+        for (tile, tileCells, _) in work {
+            try Task.checkCancellation()
+            size += tile.length
+            guard size <= maximumImportBytes else { throw ImportError.importTooLarge }
+            let compressed = try await read(tile.offset, tile.length)
+            var decoder = TileDecoder(data: try unpack(compressed), tile: tile.tile,
+                                      globalStrings: tiles.strings, targetBoxes: tileCells.map(\.1), profile: profile)
+            try decoder.read { feature, box in
+                for (cell, cellBox) in tileCells where cellBox.intersects(box) {
+                    features[cell]?[FeatureKey(type: feature.type, id: feature.id)] = feature
+                }
+            }
+            // Publish only whole cells, so a timeout can keep the completed portion without
+            // advertising partial coverage to the fallback planner.
+            for (cell, _) in tileCells {
+                remaining[cell, default: 0] -= 1
+                if remaining[cell] == 0 { try saveCompletedCell(cell) }
             }
         }
         if let writeError { throw writeError }

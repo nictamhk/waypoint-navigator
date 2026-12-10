@@ -95,7 +95,7 @@ struct OSMCacheStore: Sendable {
     }
 
     private func write(_ data: Data, key: String, kind: Kind, fetchedAt: Date, in db: SQLiteDatabase) throws {
-        let bounds = kind == .area ? OSMAreaCell(identifier: key)?.bounds : nil
+        let bounds = kind == .area ? OSMCache.AreaProfile.cell(for: key)?.0.bounds : nil
         let coordinates: [SQLiteDatabase.Value] = [bounds?.south, bounds?.west, bounds?.north, bounds?.east]
             .map { $0.map(SQLiteDatabase.Value.real) ?? .null }
         try db.execute("""
@@ -123,9 +123,9 @@ struct OSMCacheStore: Sendable {
             SELECT cache_key, byte_count, expires_at FROM osm_cache_entries
             WHERE kind = 'area' AND expires_at > ? ORDER BY expires_at DESC, cache_key
             """, [.real(now.timeIntervalSince1970)]).compactMap { row in
-                guard let key = row[0].string, let cell = OSMAreaCell(identifier: key),
+                guard let key = row[0].string, let (cell, profile) = OSMCache.AreaProfile.cell(for: key),
                       let size = row[1].int, let expiry = row[2].double else { return nil }
-                return .init(cell: cell, bytes: size, expiresAt: Date(timeIntervalSince1970: expiry))
+                return .init(cell: cell, bytes: size, expiresAt: Date(timeIntervalSince1970: expiry), profile: profile)
             }
     }
 

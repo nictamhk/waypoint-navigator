@@ -23,10 +23,10 @@ struct PlaceInfo {
 /// at least 1.2 s apart, and successful placemark components are remembered for the life of the app.
 /// Callers choose the naming order so Regular and Road Trip stops can share the same cache.
 actor AddressResolver {
-    static let driveDestinations = AddressResolver()
+    static let driveTimeZones = AddressResolver()
 
     private var cache: [String: PlaceInfo] = [:]
-    private var destinationTimeZones: [GeoCoordinate: TimeZone] = [:]
+    private var timeZones: [GeoCoordinate: TimeZone] = [:]
     private var nextSlot = Date.distantPast
     private let minimumGap: TimeInterval = 1.2
 
@@ -56,15 +56,15 @@ actor AddressResolver {
                 genericName: info.genericName, sublocality: info.sublocality,
                 locality: info.locality, subAdministrativeArea: info.subAdministrativeArea, order: order)
         }
-        return MultilingualStopName(names: values)
+        return StopNaming.label(names: values)
     }
 
     func neighbourhood(at coordinate: CLLocationCoordinate2D) async -> String? {
         await placeInfo(at: coordinate)?.neighbourhood
     }
 
-    func destinationTimeZone(at coordinate: GeoCoordinate) async -> TimeZone? {
-        if let zone = destinationTimeZones[coordinate] { return zone }
+    func timeZone(at coordinate: GeoCoordinate) async -> TimeZone? {
+        if let zone = timeZones[coordinate] { return zone }
         guard CLLocationCoordinate2DIsValid(coordinate.clCoordinate), !Task.isCancelled else { return nil }
         let zone: TimeZone?
         if let mapZone = await Self.mapTimeZone(at: coordinate) {
@@ -74,7 +74,7 @@ actor AddressResolver {
         } else {
             return nil
         }
-        destinationTimeZones[coordinate] = zone
+        timeZones[coordinate] = zone
         return zone
     }
 

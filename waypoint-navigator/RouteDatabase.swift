@@ -22,9 +22,10 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 3, schema: Self.schema) { version in
+        try db.initialize(version: 4, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
-            try db.script(Self.tripHistorySchema)
+            if version < 3 { try db.script(Self.tripHistorySchema) }
+            try db.script(Self.directionOptionsUpgrade)
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
@@ -130,43 +131,45 @@ struct RouteDatabase: Sendable {
         // An old debug snapshot is independent of the route library. Keep the source
         // file and allow the library to load even when that snapshot cannot decode.
         try? SQLiteSnapshotStore(database: self).importLegacy(in: db)
-        return try db.transaction(writing: false) {
-            try db.query("""
-                SELECT r.id, r.number, r.name, r.saved_at, r.reverse_failure,
-                       COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
-                       COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
-                FROM routes r JOIN route_families f ON f.id = r.family_id
-                WHERE r.archived = 0 ORDER BY r.rowid
-                """).map { row in
-                    guard let id = Self.uuid(row[0]), let number = row[1].string, let name = row[2].string,
-                          let date = row[3].double, let color = Self.color(row, at: 5) else { throw Self.invalidRecord }
-                    let patterns = try db.query("""
-                        SELECT p.pattern_key, v.id, v.manual_road_snapping, v.avoid_highways
-                        FROM patterns p JOIN pattern_versions v ON v.pattern_id = p.id AND v.is_current = 1
-                        WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
-                        """, [row[0]])
-                    guard let forward = patterns.first(where: { $0[0].string == "forward" }) else { throw Self.invalidRecord }
-                    let direction = try readDirection(forward[1], from: db)
-                    let reverse = try patterns.first(where: { $0[0].string == "reverse" })
-                        .map { try readDirection($0[1], from: db) }
-                    var names: [String: String] = [:]
-                    var spokenNames: [String: String] = [:]
-                    for translation in try db.query("""
-                        SELECT language_tag, display_name, spoken_name FROM route_names WHERE route_id = ?
-                        """, [row[0]]) {
-                        if let language = translation[0].string {
-                            names[language] = translation[1].string
-                            spokenNames[language] = translation[2].string
-                        }
+        return try db.transaction(writing: false) { try readRoutes(from: db) }
+    }
+
+    private func readRoutes(from db: SQLiteDatabase, matching id: Value = .null) throws -> [SavedRoute] {
+        try db.query("""
+            SELECT r.id, r.number, r.name, r.saved_at, r.reverse_failure,
+                   COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
+                   COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+            FROM routes r JOIN route_families f ON f.id = r.family_id
+            WHERE r.archived = 0 AND (?1 IS NULL OR r.id = ?1) ORDER BY r.rowid
+            """, [id]).map { row in
+                guard let id = Self.uuid(row[0]), let number = row[1].string, let name = row[2].string,
+                      let date = row[3].double, let color = Self.color(row, at: 5) else { throw Self.invalidRecord }
+                let patterns = try db.query("""
+                    SELECT p.pattern_key, v.id, v.manual_road_snapping, v.avoid_highways
+                    FROM patterns p JOIN pattern_versions v ON v.pattern_id = p.id AND v.is_current = 1
+                    WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
+                    """, [row[0]])
+                guard let forward = patterns.first(where: { $0[0].string == "forward" }) else { throw Self.invalidRecord }
+                let direction = try readDirection(forward[1], from: db)
+                let reverse = try patterns.first(where: { $0[0].string == "reverse" })
+                    .map { try readDirection($0[1], from: db) }
+                var names: [String: String] = [:]
+                var spokenNames: [String: String] = [:]
+                for translation in try db.query("""
+                    SELECT language_tag, display_name, spoken_name FROM route_names WHERE route_id = ?
+                    """, [row[0]]) {
+                    if let language = translation[0].string {
+                        names[language] = translation[1].string
+                        spokenNames[language] = translation[2].string
                     }
-                    return SavedRoute(id: id, routeNumber: number, name: name, color: color,
-                                      savedAt: Date(timeIntervalSince1970: date), waypoints: direction.waypoints,
-                                      polyline: direction.polyline, manualRoadSnapping: forward[2].int == 1,
-                                      drivingLegs: direction.drivingLegs, reverseDirection: reverse,
-                                      reverseFailure: row[4].string, avoidHighways: forward[3].int == 1,
-                                      names: names, spokenNames: spokenNames)
                 }
-        }
+                return SavedRoute(id: id, routeNumber: number, name: name, color: color,
+                                  savedAt: Date(timeIntervalSince1970: date), waypoints: direction.waypoints,
+                                  polyline: direction.polyline, manualRoadSnapping: forward[2].int == 1,
+                                  drivingLegs: direction.drivingLegs, reverseDirection: reverse,
+                                  reverseFailure: row[4].string, avoidHighways: forward[3].int == 1,
+                                  names: names, spokenNames: spokenNames, automaticOptions: direction.automaticOptions)
+            }
     }
 
     func save(_ route: SavedRoute) throws -> SavedRoute {
@@ -182,6 +185,25 @@ struct RouteDatabase: Sendable {
                 """, [.text(stored.id.uuidString)]).first {
                 stored.color = Self.color(colors, at: 0) ?? stored.color
             }
+            return stored
+        }
+    }
+
+    /// Updates only the edited direction. Route metadata and the other direction's current revision stay intact.
+    func saveDirection(_ direction: SavedRouteDirection, reversed: Bool, of route: SavedRoute) throws -> SavedRoute {
+        let db = try connection()
+        let id = Value.text(route.id.uuidString)
+        return try db.transaction {
+            guard try !db.query("SELECT 1 FROM routes WHERE id = ? AND archived = 0", [id]).isEmpty else {
+                throw SQLiteDatabase.Failure("The route is no longer in the library.")
+            }
+            var links = try waypointLinks(for: id, including: direction.waypoints, in: db)
+            try writeDirection(direction, reversed: reversed, route: route, links: &links, to: db)
+            try db.execute("""
+                UPDATE routes SET saved_at = ?, reverse_failure = CASE WHEN ? = 1 THEN NULL ELSE reverse_failure END
+                WHERE id = ?
+                """, [.real(Date().timeIntervalSince1970), .integer(reversed ? 1 : 0), id])
+            guard let stored = try readRoutes(from: db, matching: id).first else { throw Self.invalidRecord }
             return stored
         }
     }
@@ -304,22 +326,7 @@ struct RouteDatabase: Sendable {
                                [id, .text(language), Self.text(route.names[language]), Self.text(route.spokenNames[language])]
                            })
 
-        // Capture existing route-local identity before retiring the current versions.
-        var links: [UUID: Value] = [:]
-        for row in try db.query("""
-            SELECT s.editor_waypoint_id, l.waypoint_id
-            FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
-            JOIN pattern_versions v ON v.id = s.version_id AND v.is_current = 1
-            JOIN patterns p ON p.id = v.pattern_id WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
-            """, [id]) {
-            if let uuid = Self.uuid(row[0]) { links[uuid] = row[1] }
-        }
-        let originalLinks = links
-        for waypoint in route.waypoints + (route.reverseDirection?.waypoints ?? []) {
-            guard let managedID = waypoint.managedWaypointID else { continue }
-            let value = Value.text(managedID.uuidString)
-            if originalLinks[waypoint.id]?.string != value.string { links[waypoint.id] = value }
-        }
+        var links = try waypointLinks(for: id, including: route.waypoints + (route.reverseDirection?.waypoints ?? []), in: db)
         try writeDirection(route.forwardDirection, reversed: false, route: route, links: &links, to: db)
         if let reverse = route.reverseDirection {
             try writeDirection(reverse, reversed: true, route: route, links: &links, to: db)
@@ -331,6 +338,26 @@ struct RouteDatabase: Sendable {
         }
     }
 
+    private func waypointLinks(for id: Value, including waypoints: [SavedWaypoint], in db: SQLiteDatabase) throws -> [UUID: Value] {
+        // Capture existing route-local identity before retiring the current versions.
+        var links: [UUID: Value] = [:]
+        for row in try db.query("""
+            SELECT s.editor_waypoint_id, l.waypoint_id
+            FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
+            JOIN pattern_versions v ON v.id = s.version_id AND v.is_current = 1
+            JOIN patterns p ON p.id = v.pattern_id WHERE p.route_id = ? AND p.pattern_key IN ('forward', 'reverse')
+            """, [id]) {
+            if let uuid = Self.uuid(row[0]) { links[uuid] = row[1] }
+        }
+        let originalLinks = links
+        for waypoint in waypoints {
+            guard let managedID = waypoint.managedWaypointID else { continue }
+            let value = Value.text(managedID.uuidString)
+            if originalLinks[waypoint.id]?.string != value.string { links[waypoint.id] = value }
+        }
+        return links
+    }
+
     private func writeDirection(_ direction: SavedRouteDirection, reversed: Bool, route: SavedRoute,
                                 links: inout [UUID: Value], to db: SQLiteDatabase) throws {
         let key = reversed ? "reverse" : "forward"
@@ -340,10 +367,13 @@ struct RouteDatabase: Sendable {
                        [pattern, .text(route.id.uuidString), .text(key), .integer(reversed ? 1 : 0)])
         try db.execute("UPDATE pattern_versions SET is_current = 0 WHERE pattern_id = ? AND is_current = 1", [pattern])
         try db.execute("""
-            INSERT INTO pattern_versions
-            VALUES (?, ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM pattern_versions WHERE pattern_id = ?), 1, ?, ?, ?)
-            """, [version, pattern, pattern, Self.text(direction.waypoints.last?.title),
-                  .integer(route.manualRoadSnapping ? 1 : 0), .integer(route.avoidHighways ? 1 : 0)])
+            INSERT INTO pattern_versions (id, pattern_id, revision, is_current, headsign, manual_road_snapping,
+                                          avoid_highways, automatic_stop_mode, stop_interval_m, trip_interval_h)
+            VALUES (?, ?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM pattern_versions WHERE pattern_id = ?), 1, ?, ?, ?, ?, ?, ?)
+            """, [version, pattern, pattern, .text(direction.destinationName ?? "Destination"),
+                  .integer(route.manualRoadSnapping ? 1 : 0), .integer(route.avoidHighways ? 1 : 0),
+                  Self.text(direction.automaticOptions?.mode.rawValue), Self.real(direction.automaticOptions?.stopInterval),
+                  Self.real(direction.automaticOptions?.tripHours)])
         if let terminal = direction.waypoints.last {
             try db.executeMany("INSERT OR REPLACE INTO pattern_headsigns VALUES (?, ?, ?, NULL)",
                                terminal.names.sorted(by: { $0.key < $1.key }).filter { $0.key != "default" }.map {
@@ -360,14 +390,14 @@ struct RouteDatabase: Sendable {
             try db.execute("""
                 INSERT INTO pattern_stops (version_id, stop_sequence, visit_id, editor_waypoint_id, location_id,
                                            latitude, longitude, title, leg_time, estimated_arrival, planned_dwell_s,
-                                           pin_latitude, pin_longitude)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           pin_latitude, pin_longitude, is_selected)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, [version, sequence, .text("\(pattern.string ?? key)/\(waypoint.id.uuidString)/\(index)"),
                       .text(waypoint.id.uuidString), location.id, .real(waypoint.latitude), .real(waypoint.longitude),
                       Self.text(waypoint.title), Self.real(waypoint.travelTimeFromPrevious),
                       Self.real(waypoint.estimatedArrival?.timeIntervalSince1970),
                       .integer(Int64(waypoint.plannedDwellSeconds)), Self.real(waypoint.requestedCoordinate?.latitude),
-                      Self.real(waypoint.requestedCoordinate?.longitude)])
+                      Self.real(waypoint.requestedCoordinate?.longitude), .integer(waypoint.isSelected ? 1 : 0)])
             try db.executeMany("INSERT OR REPLACE INTO pattern_stop_names VALUES (?, ?, ?, ?, NULL)",
                                waypoint.names.sorted(by: { $0.key < $1.key }).map {
                                    [version, sequence, .text($0.key), .text($0.value)]
@@ -431,7 +461,7 @@ struct RouteDatabase: Sendable {
             """, [version]), by: { $0[0].int })
         let waypoints = try db.query("""
             SELECT stop_sequence, editor_waypoint_id, s.latitude, s.longitude, title, leg_time, estimated_arrival,
-                   planned_dwell_s, pin_latitude, pin_longitude, l.waypoint_id
+                   planned_dwell_s, pin_latitude, pin_longitude, l.waypoint_id, s.is_selected
             FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
             WHERE version_id = ? ORDER BY stop_sequence
             """, [version]).map { row in
@@ -448,7 +478,8 @@ struct RouteDatabase: Sendable {
                 return SavedWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
                                      title: row[4].string, travelTimeFromPrevious: row[5].double,
                                      estimatedArrival: row[6].double.map(Date.init(timeIntervalSince1970:)), names: translations,
-                                     plannedDwellSeconds: Int(row[7].int ?? 0), requestedCoordinate: pin, managedWaypointID: Self.uuid(row[10]))
+                                     plannedDwellSeconds: Int(row[7].int ?? 0), requestedCoordinate: pin,
+                                     managedWaypointID: Self.uuid(row[10]), isSelected: row[11].int != 0)
             }
         let points = try db.query("""
             SELECT latitude, longitude FROM shape_points WHERE version_id = ? ORDER BY sequence
@@ -478,7 +509,15 @@ struct RouteDatabase: Sendable {
                 guard let id = Self.uuid(row[0]) else { throw Self.invalidRecord }
                 return id
             }
-        return SavedRouteDirection(waypoints: waypoints, polyline: points, drivingLegs: legs, reviewStopIDs: reviews)
+        let options = try db.query("""
+            SELECT automatic_stop_mode, stop_interval_m, trip_interval_h FROM pattern_versions WHERE id = ?
+            """, [version]).first.flatMap { row -> AutomaticRouteOptions? in
+                guard let rawMode = row[0].string, let mode = AutomaticStopMode(rawValue: rawMode),
+                      let interval = row[1].double, let hours = row[2].double else { return nil }
+                return AutomaticRouteOptions(mode: mode, stopInterval: interval, tripHours: hours)
+            }
+        return SavedRouteDirection(waypoints: waypoints, polyline: points, drivingLegs: legs, reviewStopIDs: reviews,
+                                   automaticOptions: options)
     }
 
     private static func uuid(_ value: Value) -> UUID? { value.string.flatMap(UUID.init(uuidString:)) }

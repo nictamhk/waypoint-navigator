@@ -36,6 +36,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var destinationArrival: Date?
         var lastDestinationArrival: Date?
         var destinationTimeZoneIdentifier: String?
+        var originTimeZoneIdentifier: String?
         var meters: Double?
         var deviation: Double?
         var progress: Double?
@@ -43,7 +44,8 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var estimated: Bool { status != .onRoute && status != .arrived }
 
         func destinationETATime(_ date: Date) -> String {
-            DestinationETATime.format(date, in: destinationTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)))
+            DestinationETATime.format(date, in: destinationTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)),
+                                      relativeTo: originTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)))
         }
 
         var compactNextName: String? {
@@ -76,7 +78,8 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
 
         func needsUpdate(after old: Self) -> Bool {
             if status != old.status || stopID != old.stopID || occurrence != old.occurrence
-                || destinationTimeZoneIdentifier != old.destinationTimeZoneIdentifier { return true }
+                || destinationTimeZoneIdentifier != old.destinationTimeZoneIdentifier
+                || originTimeZoneIdentifier != old.originTimeZoneIdentifier { return true }
             func changed(_ lhs: Double?, _ rhs: Double?, by threshold: Double) -> Bool {
                 if let lhs, let rhs { return abs(lhs - rhs) >= threshold }
                 return (lhs == nil) != (rhs == nil)

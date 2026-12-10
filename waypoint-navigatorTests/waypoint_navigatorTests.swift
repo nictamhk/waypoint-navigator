@@ -72,25 +72,15 @@ struct DriveSessionTests {
         var requests = 0
         let planner = RouteViewModel { start, end in
             requests += 1
-            return Self.leg(from: start, to: end, coordinates: [
-                GeoCoordinate(start.coordinate),
-                Self.point(100).offset(eastMeters: 15, northMeters: 0),
-                GeoCoordinate(end.coordinate)
-            ])
+            return Self.leg(from: start, to: end)
         }
-        let forward = route.waypoints.map {
-            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
-                        title: $0.title, names: $0.names)
-        }
-        let forwardLegs = try route.drivingLegs.map { try #require($0.restore()) }
-        let reverse = try await planner.buildReverseDirection(from: forward, forwardLegs: forwardLegs)
-        #expect(requests == 1)
+        let reverse = try await planner.buildReverseDirection(from: route.waypoints.map(\.mapWaypoint))
+        #expect(requests == 2)
         #expect(reverse.reviewStopIDs.isEmpty)
         #expect(reverse.waypoints.map(\.id) == Array(route.waypoints.map(\.id).reversed()))
         #expect(reverse.drivingLegs.count == 2)
-        let moved = GeoCoordinate(latitude: reverse.waypoints[1].latitude, longitude: reverse.waypoints[1].longitude)
-        #expect(moved.distance(to: Self.point(100)) > 5)
-        #expect(moved.distance(to: Self.point(100)) < 30)
+        #expect(reverse.waypoints[1].latitude == route.waypoints[1].latitude)
+        #expect(reverse.waypoints[1].longitude == route.waypoints[1].longitude)
         let combined = SavedRoute(routeNumber: route.routeNumber, name: route.name, color: route.color,
                                   waypoints: route.waypoints, polyline: route.polyline,
                                   manualRoadSnapping: manual, drivingLegs: route.drivingLegs,
@@ -98,12 +88,37 @@ struct DriveSessionTests {
         let decoded = try JSONDecoder().decode(SavedRoute.self, from: JSONEncoder().encode(combined))
         planner.loadSavedRoute(decoded, reversed: true)
         await planner.updateRoute()
-        #expect(requests == 1)
+        #expect(requests == 2)
         #expect(planner.hasCompleteRoute)
         #expect(planner.legs.map { SavedDrivingLeg($0) } == reverse.drivingLegs)
         let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
         #expect(snapshot.stops.count == 3)
         #expect(snapshot.stops.map(\.waypointID) == reverse.waypoints.map(\.id))
+    }
+
+    @Test func automaticReverseBuildsFreshLegsThroughOnlySelectedWaypoints() async throws {
+        let names = ["A", "B", "C", "D", "E", "F"]
+        let forward = names.enumerated().map { index, name -> MapWaypoint in
+            let translations: [String: String] = name == "D" ? ["fr": "Point D"] : [:]
+            let dwell = name == "D" ? 900 : 0
+            let isSelected = name != "C" && name != "E"
+            return MapWaypoint(coordinate: Self.point(Double(index * 100)).clCoordinate, title: name,
+                               names: translations, plannedDwellSeconds: dwell, isSelected: isSelected)
+        }
+        var requests: [String] = []
+        let planner = RouteViewModel { start, end in
+            requests.append("\(start.title ?? "")-\(end.title ?? "")")
+            return Self.leg(from: start, to: end)
+        }
+        let options = AutomaticRouteOptions(mode: .regular, stopInterval: 1_000, tripHours: 2)
+        let reverse = try await planner.buildReverseDirection(from: forward, automaticOptions: options)
+        #expect(requests == ["F-D", "D-B", "B-A"])
+        #expect(reverse.waypoints.map(\.id) == [forward[5].id, forward[3].id, forward[1].id, forward[0].id])
+        #expect(reverse.waypoints[1].latitude == forward[3].coordinate.latitude)
+        #expect(reverse.waypoints[1].names["fr"] == "Point D")
+        #expect(reverse.waypoints[1].plannedDwellSeconds == 900)
+        #expect(reverse.destinationName == "A")
+        #expect(reverse.automaticOptions == options)
     }
 
     @Test func libraryMapSeparatesOppositeDirectionSharedRoadsAndRepeatsShields() throws {
@@ -117,8 +132,8 @@ struct DriveSessionTests {
         let layout = LibraryMapLayout.make(routes: [first, second], visibleRect: rect,
                                             width: 1_000, selectedID: second.id)
         #expect(layout.count == 2)
-        let a = layout[0].points
-        let b = layout[1].points
+        let a = try #require(layout[0].segments.first)
+        let b = try #require(layout[1].segments.first)
         #expect(a.count > 2 && b.count > 2)
         let aMiddle = a[a.count / 2]
         let bMiddle = b[b.count / 2]
@@ -130,18 +145,33 @@ struct DriveSessionTests {
         let unshared = LibraryMapLayout.make(routes: [first], visibleRect: rect,
                                               width: 1_000, selectedID: nil)
         let originalX = MKMapPoint(CLLocationCoordinate2D(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude)).x
-        #expect(unshared[0].points.allSatisfy { abs($0.x - originalX) < 0.001 })
+        #expect(unshared[0].segments.joined().allSatisfy { abs($0.x - originalX) < 0.001 })
+    }
+
+    @Test func libraryMapClipsVisibleSegmentsWithoutJoiningSeparatePasses() throws {
+        let centre = MKMapPoint(Self.point(0).clCoordinate)
+        let rect = MKMapRect(x: centre.x - 1_000, y: centre.y - 1_000, width: 2_000, height: 2_000)
+        let coordinates = [(-2_000.0, -600.0), (2_000, -600), (2_000, 600), (-2_000, 600)].map { x, y in
+            SavedCoordinate(MKMapPoint(x: centre.x + x, y: centre.y + y).coordinate)
+        }
+        let route = SavedRoute(routeNumber: "1", name: "Two passes", color: .blue, waypoints: [], polyline: coordinates)
+        let outside = SavedRoute(routeNumber: "2", name: "Offscreen", color: .blue, waypoints: [],
+                                 polyline: [coordinates[1], coordinates[2]])
+
+        let layout = LibraryMapLayout.make(routes: [route, outside], visibleRect: rect, width: 400, selectedID: nil)
+        let line = try #require(layout.first)
+        #expect(layout.map(\.id) == [route.id])
+        #expect(line.segments.count == 2)
+        #expect(line.segments.joined().allSatisfy { rect.insetBy(dx: -0.01, dy: -0.01).contains($0) })
+        #expect(LibraryMapLayout.route(near: centre, within: 50, in: layout) == nil)
+        let onRoute = MKMapPoint(x: centre.x, y: centre.y - 600)
+        #expect(LibraryMapLayout.route(near: onRoute, within: 50, in: layout)?.id == route.id)
     }
 
     @Test func reverseReviewFlagsFollowLoadedDirectionAndSurvivingStops() async throws {
         let fixture = Self.fixedGeometryFixture()
         let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
-        let forward = fixture.waypoints.map {
-            MapWaypoint(id: $0.id, coordinate: CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude),
-                        title: $0.title, names: $0.names)
-        }
-        let forwardLegs = try fixture.drivingLegs.map { try #require($0.restore()) }
-        let reverse = try await planner.buildReverseDirection(from: forward, forwardLegs: forwardLegs)
+        let reverse = try await planner.buildReverseDirection(from: fixture.waypoints.map(\.mapWaypoint))
         let flaggedID = fixture.waypoints[1].id
         let flaggedReverse = SavedRouteDirection(waypoints: reverse.waypoints, polyline: reverse.polyline,
             drivingLegs: reverse.drivingLegs, reviewStopIDs: [flaggedID])
@@ -414,9 +444,9 @@ struct DriveSessionTests {
             requests += 1
             return Self.leg(from: start, to: end)
         }
-        planner.loadSavedRoute(route, reversed: true)
-        await planner.updateRoute()
-        #expect(requests > 0)
+        planner.loadSavedRoute(route)
+        await planner.reverseEditedRoute()
+        #expect(requests == 2)
         #expect(planner.waypointIDs == Array(route.waypoints.map(\.id).reversed()))
         #expect(planner.hasCompleteRoute)
 
@@ -565,6 +595,76 @@ struct DriveSessionTests {
         let match = try #require(session.latest?.match)
         #expect(abs(match.chainage - 40) < 0.5)
         #expect(session.nextStop?.waypointID == planner.waypointIDs[1])
+    }
+
+    @Test func intervalRouteStartsWithoutNewDirectionsAndPreservesTheMapKitEstimate() async throws {
+        let planner = RouteViewModel { start, end in
+            Issue.record("Interval routes should reuse the initial directions")
+            return Self.leg(from: start, to: end)
+        }
+        let geometry = RouteGeometry(vertices: [Self.point(0), Self.point(175), Self.point(350)], legEndVertexIndices: [])
+        let start = MapWaypoint(coordinate: Self.point(0).clCoordinate, title: "Start")
+        let end = MapWaypoint(coordinate: Self.point(350).clCoordinate, title: "Destination")
+        let section = RouteViewModel.AutomaticSection(start: start, end: end,
+            leg: Self.leg(from: start, to: end, coordinates: geometry.vertices, travelTime: 350), geometry: geometry)
+        planner.installIntervalRoute(sections: [section], stopInterval: 100, stopMode: .regular, tripHours: 2,
+                                     generatedLimit: StopPlacementService.maximumStops - 2, expressMode: false)
+        await planner.updateRoute()
+        let session = Self.makeReplaySession(using: TestLocationSource())
+        defer { session.stopDrive() }
+        let snapshot = try await planner.prepareDrive(in: session, liveGPS: false, plannedDeparture: Self.epoch)
+
+        #expect(snapshot.waypoints.count == 4)
+        #expect(snapshot.waypoints.first?.id == start.id)
+        #expect(snapshot.waypoints.last?.id == end.id)
+        #expect(snapshot.geometry.vertices.contains(Self.point(175)))
+        #expect(abs(snapshot.stops[1].baselineOffset - 100) < 0.5)
+        #expect(abs(snapshot.stops[2].baselineOffset - 200) < 0.5)
+        #expect(abs((snapshot.stops.last?.baselineOffset ?? 0) - 350) < 0.5)
+        #expect(session.snapshot == snapshot)
+    }
+
+    @Test func intervalStopsRestartFromEachSelectedWaypoint() throws {
+        let anchors = [0.0, 250, 550].enumerated().map { index, north in
+            MapWaypoint(coordinate: Self.point(north).clCoordinate, title: "Anchor \(index)")
+        }
+        let sections = zip(anchors, anchors.dropFirst()).map { start, end in
+            RouteViewModel.AutomaticSection(start: start, end: end, leg: Self.leg(from: start, to: end),
+                geometry: RouteGeometry(vertices: [GeoCoordinate(start.coordinate), GeoCoordinate(end.coordinate)],
+                                        legEndVertexIndices: []))
+        }
+        let planner = RouteViewModel()
+        planner.installIntervalRoute(sections: sections, stopInterval: 100, stopMode: .regular, tripHours: 2,
+                                     generatedLimit: 48, expressMode: false)
+        let snapshot = try planner.navigationSnapshot()
+        #expect(snapshot.waypoints.first?.id == anchors[0].id)
+        #expect(snapshot.waypoints[2].id == anchors[1].id)
+        #expect(snapshot.waypoints.last?.id == anchors[2].id)
+        #expect(abs(snapshot.stops[1].chainage - 100) < 0.5)
+        #expect(abs(snapshot.stops[3].chainage - 350) < 0.5)
+    }
+
+    @Test func automaticGenerationKeepsAllFortyEightSelectedWaypointsAndReusesTheirLegs() async throws {
+        let points = (0...49).map { index in
+            let name = "Point \(index)"
+            return MapWaypoint(coordinate: Self.point(Double(index * 100)).clCoordinate,
+                               title: name, names: ["en": name])
+        }
+        var requested: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            let leg = Self.leg(from: start, to: end)
+            requested.append(leg.key)
+            return leg
+        }
+        let interval = await planner.generateAutomaticRoute(from: points[0], through: Array(points[1..<49]), to: points[49],
+            stopInterval: 100, expressMode: false, stopMode: .regular, tripHours: 2, skipModePrompt: true) { preview in
+            #expect(preview.waypointIDs == points.map(\.id))
+        }
+        #expect(interval == 100)
+        await planner.updateRoute()
+        #expect(requested == zip(points, points.dropFirst()).map { LegKey(from: $0.id, to: $1.id) })
+        let snapshot = try planner.navigationSnapshot()
+        #expect(snapshot.waypoints.map(\.id) == points.map(\.id))
     }
 
     @Test func startingInCalculatedMinuteKeepsLegsAndStopETAs() async throws {
@@ -764,20 +864,44 @@ struct DriveSessionTests {
     @Test func directRouteUsesDestinationAsNextStopAndClearsItOnArrival() async throws {
         let snapshot = try await Self.makeSnapshot(northings: [0, 100])
         let source = TestLocationSource()
-        let session = Self.makeReplaySession(using: source)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = RouteDatabase(databaseURL: directory.appendingPathComponent("network.sqlite3"),
+                                     legacyRoutesURL: directory.appendingPathComponent("routes.json"),
+                                     legacySnapshotURL: directory.appendingPathComponent("plan.json"))
+        let reference = Self.epoch
+        let session = DriveSessionModel(history: DriveHistoryStore(database: database), now: { reference }) { _, _ in source }
         defer { session.stopDrive() }
-        try session.startDrive(snapshot: snapshot, liveGPS: false)
+        try session.startDrive(snapshot: snapshot)
+        let run = try #require(session.activeHistoryTripID)
         #expect(session.nextStop(after: 0)?.waypointID == snapshot.waypoints.last?.id)
 
         let destination = try #require(snapshot.stops.last)
-        for chainage in stride(from: 0.0, through: 100, by: 10) {
-            try await deliver(Self.fix(at: min(chainage, destination.chainage), on: snapshot.geometry),
-                              from: source, to: session)
-            if chainage < 100 { #expect(session.nextStop == destination) }
+        for chainage in stride(from: 0.0, through: 80, by: 10) {
+            try await deliver(Self.fix(at: chainage, on: snapshot.geometry), from: source, to: session)
+            #expect(session.nextStop == destination)
         }
+        let nearbyRoad = Self.fix(at: destination.chainage, on: snapshot.geometry, east: 20,
+                                  timestamp: reference.addingTimeInterval(10))
+        try await deliver(nearbyRoad, from: source, to: session)
+        #expect(session.state == .driving)
+
+        let lastFix = Self.fix(at: destination.chainage, on: snapshot.geometry,
+                               timestamp: reference.addingTimeInterval(13))
+        try await deliver(lastFix, from: source, to: session)
+        #expect(session.state == .arrived)
+        #expect(!session.isDriving)
+        #expect(session.arrivedAt == lastFix.timestamp)
+        #expect(session.lastReliableProgress == snapshot.geometry.totalLength)
         #expect(session.nextStop == nil)
-        let remaining = try #require(session.remainingDistance)
-        #expect(remaining >= 0 && remaining < 0.5)
+        #expect(session.displayNextStop == nil)
+        try await eventually { source.activity.fixCancellations == 1 }
+        source.send(Self.fix(at: 50, on: snapshot.geometry, east: 100,
+                             timestamp: reference.addingTimeInterval(100)))
+        #expect(session.rawFix == lastFix)
+        let trip = try TripHistoryStore(database: database).detail(id: run)
+        #expect(trip.summary.reason == "destination_reached")
+        #expect(trip.visits.last?.observedAt == lastFix.timestamp)
     }
 
     @Test func lowConfidenceDoesNotPublishUnconfirmedProgress() async throws {
@@ -965,9 +1089,11 @@ struct DriveSessionTests {
         defer { debugModel.stopDrive() }
 
         debugModel.startDrive()
-        try await eventually { debugModel.driveState == .finished }
-        #expect(debugModel.acceptedCount == track.count)
-        #expect(debugModel.rawFix == track.last)
+        try await eventually { debugModel.driveState == .arrived }
+        #expect(debugModel.acceptedCount > 0)
+        let finalCoordinate = try #require(debugModel.rawFix?.coordinate)
+        let destination = try #require(snapshot.geometry.vertices.last)
+        #expect(finalCoordinate.distance(to: destination) <= 10)
         #expect(!debugModel.isDriving)
     }
 
@@ -1093,6 +1219,19 @@ private final class WatchdogProbe: Sendable {
 }
 
 extension DriveSessionTests {
+    @Test(arguments: ["Bank / Queen", "Bank at Queen", "Bank @ Queen"])
+    func stopAnnouncementUsesFrenchConjunctionForIntersectionNames(_ stopName: String) async throws {
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Start")
+        planner.addWaypoint(at: Self.point(100).clCoordinate, title: stopName)
+        await planner.updateRoute()
+        let snapshot = try planner.navigationSnapshot()
+        let content = AnnouncementContent(voices: ["fr-CA"], templates: [AnnouncementMessage.next.textKey("fr"): "{stop}"])
+
+        let parts = content.parts(for: [.nextStop], snapshot: snapshot, stop: snapshot.stops.last)
+        #expect(parts.map(\.text) == ["Bank", "et", "Queen"])
+    }
+
     @Test func announcementDeparturePassageAndTerminus() async throws {
         let route = try await Self.makeSnapshot()
         var engine = AnnouncementEngine()
@@ -1107,8 +1246,10 @@ extension DriveSessionTests {
         #expect(calls(6, 60, 1, 48) == [.welcome, .nextStop])
         #expect(calls(7, 140, 2, 40).isEmpty)
         #expect(calls(8, 151, 2, 30) == [.nextStop])
-        #expect(calls(9, 210, 3, 55) == [.nextStop, .terminus])
-        #expect(calls(10, 220, 3, 45).isEmpty)
+        #expect(calls(9, 210, 3, 55).isEmpty)
+        #expect(calls(10, 220, 3, 30).isEmpty)
+        #expect(calls(11, 230, 3, 29) == [.nextStop, .terminus])
+        #expect(calls(12, 240, 3, 25).isEmpty)
     }
 
     @Test func pendingAnnouncementIsRevalidatedWhenSpeechFinishes() {
@@ -1132,6 +1273,29 @@ extension DriveSessionTests {
         #expect(scheduler.active == nil && scheduler.pending == nil)
         #expect(playback.starts == 1)
         #expect(scheduler.lastOutcome?.status == .discarded)
+    }
+
+    @Test func arrivalDiscardsDetourAndPlaysTerminusOnlyOnce() {
+        let playback = TestAnnouncementPlayback()
+        let scheduler = AnnouncementScheduler(playback: playback)
+        let session = UUID()
+        scheduler.valid = { _ in true }
+        func event(_ kind: AnnouncementKind) -> Announcement {
+            Announcement(sessionID: session, kinds: [kind], stop: nil, created: .now, parts: [])
+        }
+        let terminus = event(.terminus)
+        scheduler.submit(event(.nextStop))
+        scheduler.submit(event(.detour))
+        scheduler.finishAtDestination(with: terminus)
+        #expect(scheduler.pending == nil)
+        #expect(scheduler.active?.id == terminus.id)
+        #expect(playback.starts == 2)
+        scheduler.finishAtDestination(with: terminus)
+        #expect(scheduler.active?.id == terminus.id)
+        playback.finish?(true)
+        scheduler.finishAtDestination(with: event(.terminus))
+        #expect(scheduler.active == nil)
+        #expect(playback.starts == 2)
     }
 }
 

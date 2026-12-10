@@ -6,6 +6,7 @@ import Foundation
     private(set) var active: Announcement?
     private(set) var pending: Announcement?
     private(set) var lastOutcome: Announcement?
+    private var startedTerminusSessionID: UUID?
 
     init(playback: any AnnouncementPlayback) { self.playback = playback }
 
@@ -25,6 +26,13 @@ import Foundation
 
     func revalidate() {
         if let pending, !valid(pending) { clearPending() }
+    }
+
+    func finishAtDestination(with terminus: Announcement?) {
+        clearPending()
+        if active?.kinds.contains(.terminus) == true { return }
+        stop()
+        if let terminus, startedTerminusSessionID != terminus.sessionID { play(terminus) }
     }
 
     func stop() {
@@ -47,6 +55,7 @@ import Foundation
             try playback.play(event.parts) { [weak self] success in
                 self?.finished(event, success: success)
             }
+            if event.kinds.contains(.terminus) { startedTerminusSessionID = event.sessionID }
         } catch { finished(event, success: false) }
     }
 

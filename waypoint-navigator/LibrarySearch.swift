@@ -110,6 +110,7 @@ struct LibrarySearch: View {
 struct LibraryNumberPad: View {
     let routes: [SavedRoute]
     @Binding var query: LibraryRouteQuery
+    let onDone: () -> Void
 
     var body: some View {
         let parts = routes.map { RouteNumberParts($0.routeNumber) }
@@ -137,6 +138,14 @@ struct LibraryNumberPad: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+
+            Button(action: onDone) {
+                Text("Done")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityHint("Hides the number pad")
         }
         .font(.body)
         .padding(10)

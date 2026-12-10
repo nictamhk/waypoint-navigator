@@ -78,6 +78,10 @@ struct TripHistoryTests {
             try db.script("""
                 DROP TABLE run_route_identity;
                 DROP INDEX runs_history_order;
+                ALTER TABLE pattern_stops DROP COLUMN is_selected;
+                ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
+                ALTER TABLE pattern_versions DROP COLUMN stop_interval_m;
+                ALTER TABLE pattern_versions DROP COLUMN trip_interval_h;
                 PRAGMA user_version = 2;
                 """)
 
@@ -86,7 +90,7 @@ struct TripHistoryTests {
                                                 activeTripID: nil, after: nil).first)
             #expect(trip.id == id && trip.number == "4" && trip.name == "Downtown")
             #expect(try reader.detail(id: id).waypoints.isEmpty)
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 3)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 4)
             #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
         }
     }

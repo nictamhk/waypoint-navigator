@@ -24,8 +24,29 @@ struct DriveActivityTests {
         changed.destinationTimeZoneIdentifier = "America/Toronto"
         #expect(changed.needsUpdate(after: initial))
         changed = initial
+        changed.originTimeZoneIdentifier = "America/Toronto"
+        #expect(changed.needsUpdate(after: initial))
+        changed = initial
         changed.updated.addTimeInterval(60)
         #expect(changed.needsUpdate(after: initial))
+    }
+
+    @Test func destinationTimeZoneLabelDependsOnTheStartingClock() throws {
+        let date = Date(timeIntervalSince1970: 1_735_732_800)
+        let locale = Locale(identifier: "en_GB")
+        let toronto = try #require(TimeZone(identifier: "America/Toronto"))
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        let vancouver = try #require(TimeZone(identifier: "America/Vancouver"))
+        func plainTime(in zone: TimeZone) -> String {
+            date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: zone))
+        }
+
+        #expect(DestinationETATime.format(date, in: newYork, relativeTo: toronto, locale: locale) == plainTime(in: newYork))
+        #expect(DestinationETATime.format(date, in: vancouver, relativeTo: nil, locale: locale) == plainTime(in: vancouver))
+        #expect(DestinationETATime.format(date, in: nil, relativeTo: toronto, locale: locale) == plainTime(in: toronto))
+        let crossing = DestinationETATime.format(date, in: vancouver, relativeTo: toronto, locale: locale)
+        #expect(crossing == DestinationETATime.format(date, in: vancouver, locale: locale))
+        #expect(crossing != plainTime(in: vancouver))
     }
 
     // Exercises the system service on the device and records the time to observe its

@@ -110,7 +110,7 @@ private struct OSMCacheCoverageView: View {
                             camera = .region(region(for: area.cell))
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(title(for: area.cell))
+                                Text(area.isRoadTrip ? "\(title(for: area.cell)) · Road Trip" : title(for: area.cell))
                                 Text("Expires \(area.expiresAt.formatted(date: .abbreviated, time: .omitted)) · \(ByteCountFormatter.string(fromByteCount: area.bytes, countStyle: .file))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

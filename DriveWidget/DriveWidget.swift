@@ -6,13 +6,28 @@ private typealias Journey = ActivityViewContext<DriveActivityAttributes>
 
 private struct Badge: View {
     let attributes: DriveActivityAttributes
+    var arrived = false
+
     var body: some View {
-        Text(attributes.routeNumber.flatMap { $0.isEmpty ? nil : $0 } ?? "Route")
+        Text(arrived ? "NA" : attributes.routeNumber.flatMap { $0.isEmpty ? nil : $0 } ?? "Route")
             .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
             .padding(.horizontal, 5).padding(.vertical, 1)
             .foregroundStyle(.white)
-            .background(Color(red: attributes.red, green: attributes.green, blue: attributes.blue),
+            .background(arrived ? Color.gray : Color(red: attributes.red, green: attributes.green, blue: attributes.blue),
                         in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct ArrivedDestination: View {
+    let destination: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("Destination reached", systemImage: "flag.checkered")
+                .font(.headline)
+                .minimumScaleFactor(0.8)
+            Text(destination).font(.caption).lineLimit(1)
+        }
     }
 }
 
@@ -73,7 +88,15 @@ private struct JourneyCard: View {
 
     var body: some View {
         Group {
-            if small {
+            if state.status == .arrived {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Badge(attributes: context.attributes, arrived: true)
+                        Text("Out of Service").font(.caption.weight(.semibold))
+                    }
+                    ArrivedDestination(destination: context.attributes.destination)
+                }
+            } else if small {
                 ViewThatFits(in: .vertical) {
                     compactLayout(tight: false)
                     compactLayout(tight: true)
@@ -306,77 +329,86 @@ struct DriveWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.center) {
                     HStack(spacing: 3) {
-                        Badge(attributes: context.attributes)
-                        Text(context.attributes.routeName)
+                        Badge(attributes: context.attributes, arrived: context.state.status == .arrived)
+                        Text(context.state.status == .arrived ? "Out of Service" : context.attributes.routeName)
                             .font(.caption2)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 1) {
-                            GridRow(alignment: .firstTextBaseline) {
-                                Text(context.state.status == .offRoute ? "Next if rejoining" : "Next Stop")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.secondary)
-                                if !context.isStale, !context.state.estimated,
-                                   let delta = context.state.deviation, delta >= 60,
-                                   let planned = context.state.scheduled {
-                                    MinuteCountdown(arrival: planned,
-                                                    frozenAt: planned <= context.state.updated ? context.state.updated : nil,
-                                                    numberFont: .caption2, unitFont: .caption2)
-                                        .strikethrough()
+                    if context.state.status == .arrived {
+                        ArrivedDestination(destination: context.attributes.destination)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 1) {
+                                GridRow(alignment: .firstTextBaseline) {
+                                    Text(context.state.status == .offRoute ? "Next if rejoining" : "Next Stop")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.secondary)
+                                    if !context.isStale, !context.state.estimated,
+                                       let delta = context.state.deviation, delta >= 60,
+                                       let planned = context.state.scheduled {
+                                        MinuteCountdown(arrival: planned,
+                                                        frozenAt: planned <= context.state.updated ? context.state.updated : nil,
+                                                        numberFont: .caption2, unitFont: .caption2)
+                                            .strikethrough()
+                                            .multilineTextAlignment(.trailing)
+                                            .frame(width: 76, alignment: .trailing)
+                                    }
+                                }
+                                GridRow(alignment: .firstTextBaseline) {
+                                    Text(context.state.nextName ?? context.state.status.rawValue)
+                                        .font(.headline.bold())
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Minutes(context: context, numberFont: .headline.bold(), unitFont: .caption2)
+                                        .foregroundStyle((context.state.deviation ?? 0) >= 60 ? Color.red : Color.primary)
                                         .multilineTextAlignment(.trailing)
                                         .frame(width: 76, alignment: .trailing)
+                                        .gridColumnAlignment(.trailing)
                                 }
                             }
-                            GridRow(alignment: .firstTextBaseline) {
-                                Text(context.state.nextName ?? context.state.status.rawValue)
-                                    .font(.headline.bold())
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Minutes(context: context, numberFont: .headline.bold(), unitFont: .caption2)
-                                    .foregroundStyle((context.state.deviation ?? 0) >= 60 ? Color.red : Color.primary)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 76, alignment: .trailing)
-                                    .gridColumnAlignment(.trailing)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack(spacing: 4) {
-                            Text(context.isStale ? "Stale · last known" : context.state.status.rawValue)
-                                .lineLimit(1)
-                            if !context.isStale, let speed = context.state.speedKPH {
-                                Text("\(Int(speed.rounded())) km/h")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            HStack(spacing: 4) {
+                                Text(context.isStale ? "Stale · last known" : context.state.status.rawValue)
                                     .lineLimit(1)
+                                if !context.isStale, let speed = context.state.speedKPH {
+                                    Text("\(Int(speed.rounded())) km/h")
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 1)
+                                if !context.isStale,
+                                   (!context.state.estimated || context.state.status == .offRoute),
+                                   let deviation = context.state.deviation {
+                                    Text(deviationLabel(deviation)).bold()
+                                        .foregroundStyle(deviation >= 30 ? Color.red : (deviation <= -30 ? .cyan : .green))
+                                        .lineLimit(1)
+                                }
                             }
-                            Spacer(minLength: 1)
-                            if !context.isStale,
-                               (!context.state.estimated || context.state.status == .offRoute),
-                               let deviation = context.state.deviation {
-                                Text(deviationLabel(deviation)).bold()
-                                    .foregroundStyle(deviation >= 30 ? Color.red : (deviation <= -30 ? .cyan : .green))
-                                    .lineLimit(1)
+                            HStack {
+                                Text(context.attributes.destination)
+                                Spacer()
+                                if !context.isStale, let eta = context.state.destinationArrival {
+                                    Text("ETA \(context.state.destinationETATime(eta))")
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        HStack {
-                            Text(context.attributes.destination)
-                            Spacer()
-                            if !context.isStale, let eta = context.state.destinationArrival {
-                                Text("ETA \(context.state.destinationETATime(eta))")
-                            }
-                        }
+                        .font(.caption)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .font(.caption)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Badge(attributes: context.attributes)
+                Badge(attributes: context.attributes, arrived: context.state.status == .arrived)
             } compactTrailing: {
-                Minutes(context: context)
+                if context.state.status == .arrived {
+                    Image(systemName: "flag.checkered").accessibilityLabel("Destination reached")
+                } else {
+                    Minutes(context: context)
+                }
             } minimal: {
                 if context.state.estimated || context.isStale || context.state.status == .arrived {
                     Image(systemName: context.state.status == .arrived ? "flag.checkered" : "location.slash")
