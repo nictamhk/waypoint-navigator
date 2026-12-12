@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 enum MainTab: Hashable {
-    case home, planner, library, settings
+    case home, planner, library, journal, settings
 }
 
 enum PlannerEntryMode: Hashable {
@@ -80,7 +80,7 @@ struct ActiveDrive {
 final class AppNavigation {
     var tab: MainTab = .home
     var showsDrive = false
-    var tripHistoryRequest: TripHistoryRequest?
+    private(set) var tripHistoryRequest: TripHistoryRequest?
     var driveError: String?
     private(set) var routeGenerationStatus: RouteGenerationStatus?
     @ObservationIgnored private var routeGenerationTask: Task<Void, Never>?
@@ -101,8 +101,9 @@ final class AppNavigation {
         return false
     }
 
-    func openTripHistory(for route: SavedRoute? = nil) {
-        tripHistoryRequest = TripHistoryRequest(route: route.map(TripHistoryRoute.init))
+    func openTripHistory(for route: SavedRoute) {
+        tripHistoryRequest = TripHistoryRequest(route: TripHistoryRoute(route))
+        tab = .journal
     }
 
     var recentRoutes: [SavedRoute] {
@@ -168,7 +169,6 @@ final class AppNavigation {
         guard !isPreparingDrive else { return }
         generatedRouteRequest = GeneratedRouteRequest(route: route)
         routeGenerationStatus = nil
-        tripHistoryRequest = nil
         tab = .planner
         showsDrive = false
     }

@@ -22,11 +22,12 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 5, schema: Self.schema) { version in
+        try db.initialize(version: 6, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
             if version < 3 { try db.script(Self.tripHistorySchema) }
             if version < 4 { try db.script(Self.directionOptionsUpgrade) }
-            try db.script(Self.branchSchema)
+            if version < 5 { try db.script(Self.branchSchema) }
+            try backfillPlanDistances(in: db)
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
@@ -124,6 +125,17 @@ struct RouteDatabase: Sendable {
             let snapshot = try JSONDecoder().decode(RouteSnapshot.self, from: data)
             try db.execute("UPDATE navigation_plans SET snapshot = ? WHERE id = ?",
                            [.blob(try Self.encodePlan(snapshot)), key[0]])
+        }
+    }
+
+    private func backfillPlanDistances(in db: SQLiteDatabase) throws {
+        try db.script("ALTER TABLE navigation_plans ADD COLUMN planned_distance_m REAL CHECK(planned_distance_m >= 0)")
+        let decoder = PropertyListDecoder()
+        for key in try db.query("SELECT id FROM navigation_plans") {
+            guard let data = try db.query("SELECT snapshot FROM navigation_plans WHERE id = ?", key).first?.first?.data,
+                  let snapshot = try? decoder.decode(RouteSnapshot.self, from: data) else { continue }
+            try db.execute("UPDATE navigation_plans SET planned_distance_m = ? WHERE id = ?",
+                           [Self.real(Self.plannedDistance(of: snapshot)), key[0]])
         }
     }
 
@@ -540,7 +552,7 @@ struct RouteDatabase: Sendable {
     static func text(_ string: String?) -> Value { string.map(Value.text) ?? .null }
     static func real(_ number: Double?) -> Value { number.map(Value.real) ?? .null }
 
-    private static func color(_ row: [Value], at index: Int) -> SavedRouteColor? {
+    static func color(_ row: [Value], at index: Int) -> SavedRouteColor? {
         guard let red = row[index].double, let green = row[index + 1].double,
               let blue = row[index + 2].double, let alpha = row[index + 3].double else { return nil }
         return SavedRouteColor(red: red, green: green, blue: blue, alpha: alpha)

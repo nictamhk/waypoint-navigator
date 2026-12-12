@@ -67,6 +67,7 @@ struct WaypointMapView: View {
     @FocusState private var isAddressSearchFocused: Bool
     private enum SaveField: Hashable { case number, prefix, suffix, name, englishName, frenchName }
     @FocusState private var focusedSaveField: SaveField?
+    @State private var branchPicker: BranchPickerScope?
     @State private var editingWaypoint: MapWaypoint?
     @State private var provisionalIdentity: DriveIdentity?
 
@@ -116,10 +117,8 @@ struct WaypointMapView: View {
                 } else {
                     routeModePicker
                     if !familyBases.isEmpty {
-                        Menu("Branch from Existing Route", systemImage: "arrow.triangle.branch") {
-                            ForEach(familyBases) { base in
-                                Button("\(base.routeNumber) · \(base.name)") { navigation.createBranch(of: base) }
-                            }
+                        Button("Branch from Existing Route", systemImage: "arrow.triangle.branch") {
+                            branchPicker = .existingRoute
                         }
                         .font(.subheadline)
                     }
@@ -155,6 +154,11 @@ struct WaypointMapView: View {
         }
         .sheet(isPresented: $isShowingSaveForm) {
             saveRouteForm.routeGenerationFooter(navigation, canOpenRoute: !routeViewModel.isSavingRoute)
+        }
+        .sheet(item: $branchPicker) { scope in
+            branchRoutePicker(for: scope)
+                .presentationDetents([.medium, .large])
+                .routeGenerationFooter(navigation, beforeOpeningRoute: { branchPicker = nil })
         }
         .sheet(item: $editingWaypoint) { waypoint in
             WaypointNameEditor(waypoint: waypoint, allowsDwell: routeViewModel.markerKind(for: waypoint).isIntermediate) {
@@ -1183,17 +1187,18 @@ struct WaypointMapView: View {
 
     private func familyControls(_ member: SavedRoute) -> some View {
         HStack {
-            Menu {
-                ForEach(navigation.routes.filter { $0.familyKey == member.familyKey }) { route in
-                    Button("\(route.routeNumber) · \(route.name)") { navigation.edit(route) }
+            Button {
+                branchPicker = .family(member.familyKey)
+            } label: {
+                HStack(spacing: 4) {
+                    Label("[Branch]", systemImage: "arrow.triangle.branch").bold()
+                        .fixedSize()
+                    Text(routeIdentity?.number ?? member.routeNumber).lineLimit(1)
                 }
-                if let base = familyBases.first(where: { $0.familyKey == member.familyKey }) {
-                    Button("New Branch", systemImage: "plus") { navigation.createBranch(of: base) }
-                }
-            } label: { Label(routeIdentity?.number ?? member.routeNumber, systemImage: "arrow.triangle.branch") }
+            }
             Menu {
                 if routeViewModel.branchSource == nil {
-                    Button("→ \(member.forwardDirection.destinationName ?? "Destination")") { navigation.edit(member) }
+                    Button("→ \(member.forwardDirection.destinationName ?? "Destination :")") { navigation.edit(member) }
                     if let reverse = member.reverseDirection {
                         Button("→ \(reverse.destinationName ?? "Origin")") { navigation.edit(member, reversed: true) }
                     }
@@ -1201,9 +1206,36 @@ struct WaypointMapView: View {
                     Button("Reverse direction") { Task { await routeViewModel.reverseEditedRoute() } }
                 }
                 Button("Change destination", systemImage: "mappin") { clearAddressSearch(); placeField = .end }
-            } label: { Text("→ \(routeViewModel.waypoints.last?.title ?? "Destination")") }
+            } label: {
+                HStack(spacing: 4) {
+                    Label("[Direction]", systemImage: "arrow.right").bold()
+                        .fixedSize()
+                    Text(routeViewModel.waypoints.last?.title ?? "Destination").lineLimit(1)
+                }
+            }
         }
         .font(.caption.weight(.semibold))
+    }
+
+    @ViewBuilder private func branchRoutePicker(for scope: BranchPickerScope) -> some View {
+        switch scope {
+        case .existingRoute:
+            BranchRoutePicker(title: "Choose Base Route", routes: familyBases) { route in
+                branchPicker = nil
+                navigation.createBranch(of: route)
+            }
+        case .family(let key):
+            let routes = navigation.routes.filter { $0.familyKey == key }
+            let base = familyBases.first { $0.familyKey == key }
+            BranchRoutePicker(title: "Branch", routes: routes, selectedID: routeIdentity?.routeID, base: base,
+                              onCreateBranch: { route in
+                                  branchPicker = nil
+                                  navigation.createBranch(of: route)
+                              }) { route in
+                branchPicker = nil
+                navigation.edit(route)
+            }
+        }
     }
 
     private func assignProvisionalIdentity(name: String) {
@@ -2112,6 +2144,76 @@ struct WaypointMapView: View {
 }
 
 /// Circular marker: green S (start), orange number (stop), red E (end).
+private enum BranchPickerScope: Hashable, Identifiable {
+    case existingRoute
+    case family(String)
+
+    var id: Self { self }
+}
+
+private struct BranchRoutePicker: View {
+    let title: LocalizedStringKey
+    let routes: [SavedRoute]
+    var selectedID: UUID?
+    var base: SavedRoute?
+    var onCreateBranch: ((SavedRoute) -> Void)?
+    let onSelect: (SavedRoute) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var matchingRoutes: [SavedRoute] {
+        let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let names = LibraryRouteQuery(name: text)
+        return routes.filter { names.matches($0) || $0.routeNumber.localizedStandardContains(text) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let base, let onCreateBranch {
+                    Button("New Branch", systemImage: "plus") { onCreateBranch(base) }
+                }
+                let results = matchingRoutes
+                if results.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
+                ForEach(results) { route in
+                    Button {
+                        onSelect(route)
+                    } label: {
+                        HStack(spacing: 10) {
+                            RouteNumberChip(number: route.routeNumber, color: route.color)
+                                .layoutPriority(1)
+                            Text(route.name).font(.headline.bold())
+                            Spacer(minLength: 0)
+                            if route.id == selectedID {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(route.id == selectedID ? .isSelected : [])
+                }
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Route number or name")
+            .autocorrectionDisabled()
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 private struct WaypointMarker: View {
     let kind: MarkerKind
 

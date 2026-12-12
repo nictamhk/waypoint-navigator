@@ -96,6 +96,7 @@ public struct OSMFeatureProvider: Sendable {
         guard geometry.vertices.count >= 2 else { return ([], [], [], []) }
         let radii = corridorRadius.map { SearchRadii.uniform(max($0, 1)) } ?? SearchRadii.automatic
         let routeAware = corridorRadius == nil
+        let cacheGeneration = cachedOnly ? nil : try? OSMCache.generation()
         var area = AreaResponses(profile: .regular)
         let chunks = area.plan(geometry, length: 25_000, radius: radii.maximum)
 
@@ -122,10 +123,12 @@ public struct OSMFeatureProvider: Sendable {
                     }
                     parsed = try Self.parse(data, chunk: chunk, geometry: geometry, routeAware: routeAware)
                 } else {
-                    let response = try await responseData(for: query, progress: progress)
+                    let response = try await responseData(for: query, cacheGeneration: cacheGeneration, progress: progress)
                     fromNetwork = response.fromNetwork
                     parsed = try Self.parse(response.data, chunk: chunk, geometry: geometry, routeAware: routeAware)
-                    if fromNetwork { Self.storeResponse(response.data, for: query) }
+                    if let generation = response.cacheGeneration {
+                        Self.storeResponse(response.data, for: query, generation: generation, mobileBytes: response.mobileBytes)
+                    }
                 }
                 for feature in parsed.features where features[feature.id] == nil { features[feature.id] = feature }
                 for way in parsed.ways where ways[way.id] == nil { ways[way.id] = way }
@@ -149,6 +152,7 @@ public struct OSMFeatureProvider: Sendable {
     public func roadTripPlan(for geometry: RouteGeometry, expectedTravelTime: Double, hours: Double,
                              progress: ProgressHandler? = nil) async throws
         -> (placement: Result<StopPlacementResult, StopPlacementService.TripPlanError>, degradedRanges: [ClosedRange<Double>]) {
+        let cacheGeneration = try? OSMCache.generation()
         if let spacing = StopPlacementService.RoadTripSpacing(geometry: geometry,
                                                               expectedTravelTime: expectedTravelTime, hours: hours) {
             try await cacheRouteAreas(for: geometry, profile: .roadTrip, radius: Self.tripWideRadius,
@@ -177,10 +181,12 @@ public struct OSMFeatureProvider: Sendable {
                     } else {
                         let query = Self.tripQuery(for: chunk, settlementsOnly: settlementsOnly)
                         let response = try await responseData(for: query, notBefore: nextNetworkRequest,
-                                                              progress: progress)
+                                                              cacheGeneration: cacheGeneration, progress: progress)
                         if response.fromNetwork { nextNetworkRequest = clock.now + .seconds(1) }
                         parsed = try Self.parse(response.data, chunk: chunk, geometry: geometry, routeAware: false, trip: true)
-                        if response.fromNetwork { Self.storeResponse(response.data, for: query) }
+                        if let generation = response.cacheGeneration {
+                            Self.storeResponse(response.data, for: query, generation: generation, mobileBytes: response.mobileBytes)
+                        }
                     }
                     for feature in parsed.features where features[feature.id] == nil {
                         features[feature.id] = feature
@@ -419,11 +425,26 @@ public struct OSMFeatureProvider: Sendable {
 
     // MARK: - Network, retry and cache
 
+    private final class DownloadMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var mobileBytes: Int64?
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            let bytes = metrics.transactionMetrics.filter { $0.isCellular || $0.isExpensive }
+                .reduce(Int64(0)) { $0 + max(0, $1.countOfResponseBodyBytesReceived) }
+            lock.withLock { mobileBytes = bytes }
+        }
+
+        func meteredBytes(fallback: Int) -> Int64 {
+            lock.withLock { mobileBytes ?? Int64(fallback) }
+        }
+    }
+
     private func responseData(for query: String, notBefore: ContinuousClock.Instant? = nil,
-                              progress: ProgressHandler?) async throws
-        -> (data: Data, fromNetwork: Bool) {
+                              cacheGeneration: Int64?, progress: ProgressHandler?) async throws
+        -> (data: Data, fromNetwork: Bool, cacheGeneration: Int64?, mobileBytes: Int64) {
         if let cached = Self.cachedResponse(for: query), (try? Self.responseElements(cached)) != nil {
-            return (cached, false)
+            return (cached, false, nil, 0)
         }
         await progress?(.outsideCache)
         if let notBefore { try await ContinuousClock().sleep(until: notBefore) }
@@ -436,14 +457,15 @@ public struct OSMFeatureProvider: Sendable {
             try Task.checkCancellation()
             var retryAfter: TimeInterval?
             do {
-                let (data, response) = try await session.data(for: request)
+                let metrics = DownloadMetrics()
+                let (data, response) = try await session.data(for: request, delegate: metrics)
                 guard let http = response as? HTTPURLResponse else { throw OSMFeatureProviderError.invalidResponse }
                 retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
                 guard (200..<300).contains(http.statusCode) else {
                     throw OSMFeatureProviderError.httpStatus(http.statusCode)
                 }
                 _ = try Self.responseElements(data)
-                return (data, true)
+                return (data, true, cacheGeneration, metrics.meteredBytes(fallback: data.count))
             } catch {
                 try Task.checkCancellation()
                 guard let delay = Self.retryDelay(after: error, attempt: attempt, retryAfter: retryAfter) else {
@@ -485,8 +507,8 @@ public struct OSMFeatureProvider: Sendable {
         OSMCache.queryResponse(key: cacheKey(for: query))
     }
 
-    private static func storeResponse(_ data: Data, for query: String) {
-        OSMCache.storeQueryResponse(data, key: cacheKey(for: query))
+    private static func storeResponse(_ data: Data, for query: String, generation: Int64, mobileBytes: Int64) {
+        OSMCache.storeQueryResponse(data, key: cacheKey(for: query), generation: generation, mobileBytes: mobileBytes)
     }
 
     // MARK: - Area cache

@@ -3,12 +3,24 @@ import NavigationCore
 import SwiftUI
 
 struct TripHistoryView: View {
-    private enum Period: String, CaseIterable, Identifiable {
-        case all = "Any date"
-        case week = "Past 7 days"
-        case month = "Past 30 days"
+    private enum Period: Equatable {
+        case all
+        case week
+        case month
+        case custom(ClosedRange<Date>)
 
-        var id: Self { self }
+        var title: String {
+            switch self {
+            case .all: return "Any date"
+            case .week: return "Past 7 days"
+            case .month: return "Past 30 days"
+            case .custom(let range):
+                let formatter = DateIntervalFormatter()
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .none
+                return formatter.string(from: range.lowerBound, to: range.upperBound)
+            }
+        }
 
         var start: Date? {
             let calendar = Calendar.current
@@ -17,7 +29,20 @@ struct TripHistoryView: View {
             case .all: return nil
             case .week: return calendar.date(byAdding: .day, value: -6, to: today)
             case .month: return calendar.date(byAdding: .day, value: -29, to: today)
+            case .custom(let range): return calendar.startOfDay(for: range.lowerBound)
             }
+        }
+
+        var endExclusive: Date? {
+            guard case .custom(let range) = self else { return nil }
+            let calendar = Calendar.current
+            return calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: range.upperBound))
+        }
+
+        var calendarSelection: ClosedRange<Date> {
+            if case .custom(let range) = self { return range }
+            let today = Calendar.current.startOfDay(for: .now)
+            return (start ?? today)...today
         }
     }
 
@@ -28,131 +53,247 @@ struct TripHistoryView: View {
     }
 
     let navigation: AppNavigation
-    let request: TripHistoryRequest
-    @Environment(\.dismiss) private var dismiss
+    let request: TripHistoryRequest?
     @State private var filters: Filters
     @State private var routes: [TripHistoryRoute] = []
     @State private var trips: [TripHistorySummary] = []
+    @State private var metrics: JournalMetrics?
     @State private var hasMore = false
     @State private var loaded = false
     @State private var loadError: String?
     @State private var tripPendingDeletion: TripHistorySummary?
+    @State private var showsRouteFilter = false
+    @State private var showsCustomDates = false
 
-    init(navigation: AppNavigation, request: TripHistoryRequest) {
+    init(navigation: AppNavigation, request: TripHistoryRequest?) {
         self.navigation = navigation
         self.request = request
-        _filters = State(initialValue: Filters(routeID: request.route?.id))
+        _filters = State(initialValue: Filters(routeID: request?.route.id))
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                if !loaded {
-                    ProgressView()
-                } else if trips.isEmpty {
-                    if let loadError {
-                        ContentUnavailableView("Trip history unavailable", systemImage: "exclamationmark.triangle",
-                                               description: Text(loadError))
-                        Button("Retry") { reload() }
-                    } else if filters == Filters() {
-                        ContentUnavailableView("No trips yet", systemImage: "clock.arrow.circlepath",
-                                               description: Text("Your recorded drives will appear here."))
-                    } else {
-                        ContentUnavailableView("No matching trips", systemImage: "line.3.horizontal.decrease")
-                        Button("Clear filters") { filters = Filters() }
-                    }
-                } else {
-                    ForEach(groupedDays, id: \.day) { group in
-                        Section {
-                            ForEach(group.trips) { trip in
-                                NavigationLink {
-                                    TripHistoryDetailView(navigation: navigation, id: trip.id, onDeletion: reload)
-                                } label: {
-                                    tripRow(trip)
-                                }
-                                .swipeActions(allowsFullSwipe: false) {
-                                    if trip.id != navigation.activeHistoryTripID {
-                                        Button("Delete", systemImage: "trash") {
-                                            tripPendingDeletion = trip
-                                        }
-                                        .tint(.red)
-                                    }
-                                }
-                            }
-                        } header: {
-                            Text(group.day, format: .dateTime.weekday(.wide).day().month(.abbreviated).year())
-                        }
-                    }
-                    if let loadError {
-                        Text(loadError).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if hasMore {
-                        Button(loadError == nil ? "Load more trips" : "Retry loading more") { loadPage(after: trips.last) }
-                            .frame(maxWidth: .infinity)
-                    }
-                }
+            VStack(spacing: 0) {
+                journalHeader
+                tripList
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                filterBar
-            }
-            .navigationTitle("Trip History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .toolbar(.hidden, for: .navigationBar)
             .task(id: filters) { reload() }
             .onChange(of: navigation.activeHistoryTripID) { _, _ in reload() }
-            .refreshable { reload() }
+            .sheet(isPresented: $showsCustomDates) {
+                JournalDateRangePicker(range: filters.period.calendarSelection) { range in
+                    filters.period = .custom(range)
+                }
+            }
             .modifier(ConfirmTripDeletion(trip: $tripPendingDeletion, navigation: navigation, onDeletion: reload))
         }
     }
 
-    private var filterBar: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                filterMenu(routes.first { $0.id == filters.routeID }?.label ?? requestLabel ?? "All routes",
-                           active: filters.routeID != nil) {
-                    Picker("Route", selection: $filters.routeID) {
-                        Text("All routes").tag(nil as UUID?)
-                        ForEach(routes) { route in
-                            Text(route.label.isEmpty ? "Unnamed route" : route.label).tag(Optional(route.id))
-                        }
-                    }
-                }
-                filterMenu(filters.period.rawValue, active: filters.period != .all) {
-                    Picker("Date", selection: $filters.period) {
-                        ForEach(Period.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                }
-                filterMenu(filters.status?.rawValue ?? "Any outcome", active: filters.status != nil) {
-                    Picker("Outcome", selection: $filters.status) {
-                        Text("Any outcome").tag(nil as TripHistoryStatus?)
-                        ForEach(TripHistoryStatus.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                    }
-                }
+    private var journalHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AppPageTitle("Trip Journal")
+            if filters.routeID != nil {
+                Button("All trips", systemImage: "arrow.left") { filters = Filters() }
+                    .font(.subheadline.weight(.semibold))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            filterBar
+            if case .custom = filters.period {
+                Text(filters.period.title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .scrollIndicators(.hidden)
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
     }
 
-    private var requestLabel: String? {
-        guard let route = request.route, filters.routeID == route.id else { return nil }
-        return route.label.isEmpty ? "Unnamed route" : route.label
+    private var tripList: some View {
+        List {
+            metricsGrid
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            if !loaded {
+                ProgressView()
+            } else if trips.isEmpty {
+                if let loadError {
+                    ContentUnavailableView("Trip history unavailable", systemImage: "exclamationmark.triangle",
+                                           description: Text(loadError))
+                    Button("Retry") { reload() }
+                } else if filters == Filters() {
+                    ContentUnavailableView("No trips yet", systemImage: "clock.arrow.circlepath",
+                                           description: Text("Your recorded drives will appear here."))
+                } else {
+                    ContentUnavailableView("No matching trips", systemImage: "line.3.horizontal.decrease")
+                    Button("Clear filters") { filters = Filters() }
+                }
+            } else {
+                ForEach(groupedDays, id: \.day) { group in
+                    Section {
+                        ForEach(group.trips) { trip in
+                            NavigationLink {
+                                TripHistoryDetailView(navigation: navigation, id: trip.id, onDeletion: reload)
+                            } label: {
+                                tripRow(trip)
+                            }
+                            .swipeActions(allowsFullSwipe: false) {
+                                if trip.id != navigation.activeHistoryTripID {
+                                    Button("Delete", systemImage: "trash") {
+                                        tripPendingDeletion = trip
+                                    }
+                                    .tint(.red)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text(group.day, format: .dateTime.weekday(.wide).day().month(.abbreviated).year())
+                    }
+                }
+                if let loadError {
+                    Text(loadError).font(.footnote).foregroundStyle(.secondary)
+                }
+                if hasMore {
+                    Button(loadError == nil ? "Load more trips" : "Retry loading more") { loadPage(after: trips.last) }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .contentMargins(.top, 0, for: .scrollContent)
+        .refreshable { reload() }
+    }
+
+    private var metricsGrid: some View {
+        let delay = ScheduleDeviationStyle(seconds: metrics?.accumulatedDelay)
+        let performance = performanceColors
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        return LazyVGrid(columns: columns, spacing: 8) {
+            metric("Distance Driven", value: metrics.map {
+                Text("\(($0.plannedDistance / 1_000).formatted(.number.precision(.fractionLength(0...1)))) km")
+            } ?? Text("—"))
+            metric("Time Driven", value: Text(metrics.map { tripDuration($0.elapsedDuration) } ?? "—"))
+            metric("On-Time Performance", value: Text(metrics?.onTimePerformance?.formatted(
+                .percent.precision(.fractionLength(0...1))) ?? "—"),
+                   note: Text("Within ±\(JournalMetrics.onTimeWindowMinutes) min (rounded)"),
+                   foreground: performance.foreground, background: performance.background)
+            metric("Accumulated Delay", value: Text(delay.label), note: Text("Last timed stop per trip"),
+                   foreground: delay.foreground, background: delay.background)
+        }
+    }
+
+    private var performanceColors: (foreground: Color, background: Color) {
+        switch metrics?.performanceBand {
+        case .low: return (.white, ScheduleDeviationStyle.delayedTint)
+        case .moderate: return (Color(red: 0.15, green: 0.10, blue: 0.02), Color(red: 0.99, green: 0.82, blue: 0.32))
+        case .good: return (.white, ScheduleDeviationStyle.earlyTint)
+        case .excellent: return (.white, Color(red: 0.09, green: 0.38, blue: 0.22))
+        case nil: return (.primary, Color(uiColor: .secondarySystemGroupedBackground))
+        }
+    }
+
+    private func metric(_ title: LocalizedStringKey, value: Text, note: Text? = nil,
+                        foreground: Color = .primary, background: Color = Color(uiColor: .secondarySystemGroupedBackground)) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption.weight(.semibold))
+            value.font(.title3.bold().monospacedDigit())
+            if let note { note.font(.caption2) }
+        }
+        .foregroundStyle(foreground)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
+        .padding(10)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(background, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            routeFilter
+            filterMenu(dateFilterTitle, active: filters.period != .all) {
+                periodOption("Any date", period: .all)
+                periodOption("Past 7 days", period: .week)
+                periodOption("Past 30 days", period: .month)
+                Divider()
+                Button("Custom date range…", systemImage: "calendar") {
+                    showsCustomDates = true
+                }
+            }
+            .accessibilityLabel("Date filter")
+            .accessibilityValue(filters.period.title)
+            filterMenu(filters.status?.rawValue ?? "Any outcome", active: filters.status != nil) {
+                Picker("Outcome", selection: $filters.status) {
+                    Text("Any outcome").tag(nil as TripHistoryStatus?)
+                    ForEach(TripHistoryStatus.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                }
+            }
+            .accessibilityLabel("Outcome filter")
+            .accessibilityValue(filters.status?.rawValue ?? "Any outcome")
+        }
+    }
+
+    private var dateFilterTitle: String {
+        if case .custom = filters.period { return "Custom dates" }
+        return filters.period.title
+    }
+
+    private var selectedRoute: TripHistoryRoute? {
+        guard let id = filters.routeID else { return nil }
+        return routes.first { $0.id == id } ?? (request?.route.id == id ? request?.route : nil)
+    }
+
+    private var routeFilter: some View {
+        Button {
+            showsRouteFilter = true
+        } label: {
+            filterChip(active: filters.routeID != nil) {
+                if let route = selectedRoute {
+                    RouteNumberChip(number: route.number, color: route.color, compact: true)
+                    Text(route.name.isEmpty ? "Unnamed route" : route.name)
+                } else {
+                    Text("All routes")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Route filter")
+        .accessibilityValue(selectedRoute?.label ?? "All routes")
+        .popover(isPresented: $showsRouteFilter, arrowEdge: .top) {
+            JournalRouteFilter(routes: routes, routeID: $filters.routeID)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private func periodOption(_ title: LocalizedStringKey, period: Period) -> some View {
+        Button {
+            filters.period = period
+        } label: {
+            if filters.period == period { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
     }
 
     private func filterMenu<Content: View>(_ title: String, active: Bool,
                                           @ViewBuilder content: () -> Content) -> some View {
         Menu(content: content) {
-            Label(title, systemImage: "chevron.down")
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(active ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10), in: Capsule())
+            filterChip(active: active) { Text(title) }
         }
+    }
+
+    private func filterChip<Content: View>(active: Bool, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 5) {
+            content()
+            Image(systemName: "chevron.down")
+                .fixedSize()
+        }
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.78)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(active ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10), in: Capsule())
+        .contentShape(Capsule())
     }
 
     private var groupedDays: [(day: Date, trips: [TripHistorySummary])] {
@@ -194,10 +335,13 @@ struct TripHistoryView: View {
         hasMore = false
         loadError = nil
         defer { loaded = true }
+        metrics = try? TripHistoryStore.local.journalMetrics(routeID: filters.routeID, since: filters.period.start,
+                                                              until: filters.period.endExclusive,
+                                                              status: filters.status, activeTripID: navigation.activeHistoryTripID)
         let selected = routes.first { $0.id == filters.routeID }
         do {
             routes = try TripHistoryStore.local.routes()
-            for route in [request.route, selected].compactMap({ $0 }) {
+            for route in [request?.route, selected].compactMap({ $0 }) {
                 if !routes.contains(where: { $0.id == route.id }) { routes.insert(route, at: 0) }
             }
             loadPage(after: nil)
@@ -210,6 +354,7 @@ struct TripHistoryView: View {
         loadError = nil
         do {
             let page = try TripHistoryStore.local.trips(routeID: filters.routeID, since: filters.period.start,
+                                                        until: filters.period.endExclusive,
                                                         status: filters.status, activeTripID: navigation.activeHistoryTripID,
                                                         after: trip)
             hasMore = page.count > TripHistoryStore.pageSize
@@ -217,6 +362,110 @@ struct TripHistoryView: View {
         } catch {
             loadError = error.localizedDescription
         }
+    }
+}
+
+private struct JournalRouteFilter: View {
+    let routes: [TripHistoryRoute]
+    @Binding var routeID: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @ScaledMetric private var rowHeight = 44.0
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                option(nil)
+                ForEach(routes) { route in
+                    Divider()
+                    option(route)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(idealWidth: 285, maxWidth: 310)
+        .frame(height: min(rowHeight * CGFloat(routes.count + 1) + CGFloat(routes.count), 340))
+    }
+
+    private func option(_ route: TripHistoryRoute?) -> some View {
+        let selected = route?.id == routeID
+        return Button {
+            routeID = route?.id
+            dismiss()
+        } label: {
+            HStack(spacing: 8) {
+                if let route {
+                    RouteNumberChip(number: route.number, color: route.color, compact: true)
+                        .layoutPriority(1)
+                    Text(route.name.isEmpty ? "Unnamed route" : route.name)
+                } else {
+                    Text("All routes")
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.subheadline)
+            .frame(minHeight: rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct JournalDateRangePicker: View {
+    let apply: (ClosedRange<Date>) -> Void
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dismiss) private var dismiss
+    @State private var start: Date
+    @State private var end: Date
+
+    init(range: ClosedRange<Date>, apply: @escaping (ClosedRange<Date>) -> Void) {
+        _start = State(initialValue: range.lowerBound)
+        _end = State(initialValue: range.upperBound)
+        self.apply = apply
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Start date", selection: $start, displayedComponents: .date)
+                    DatePicker("End date", selection: $end, displayedComponents: .date)
+                } footer: {
+                    if selectedRange == nil {
+                        Text("End date must be on or after the start date.")
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .datePickerStyle(.compact)
+            .navigationTitle("Custom Date Range")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        guard let selectedRange else { return }
+                        apply(selectedRange)
+                        dismiss()
+                    }
+                    .disabled(selectedRange == nil)
+                }
+            }
+        }
+    }
+
+    private var selectedRange: ClosedRange<Date>? {
+        let firstDay = calendar.startOfDay(for: start)
+        let lastDay = calendar.startOfDay(for: end)
+        return firstDay <= lastDay ? firstDay...lastDay : nil
     }
 }
 
@@ -324,6 +573,7 @@ private struct TripHistoryDetailView: View {
         }
         .navigationTitle("Trip Details")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if let trip = detail?.summary, trip.id != navigation.activeHistoryTripID {
                 ToolbarItem(placement: .primaryAction) {

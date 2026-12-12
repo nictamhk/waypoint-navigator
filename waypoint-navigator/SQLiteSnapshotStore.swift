@@ -56,8 +56,19 @@ extension RouteDatabase {
 
     func insertPlan(_ snapshot: RouteSnapshot, versionID: String? = nil, in db: SQLiteDatabase) throws {
         try db.execute("""
-            INSERT INTO navigation_plans VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+            INSERT INTO navigation_plans (id, version_id, planned_departure, snapshot, planned_distance_m)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
             """, [.text(snapshot.id.uuidString), Self.text(versionID), .real(snapshot.plannedDeparture.timeIntervalSince1970),
-                  .blob(try Self.encodePlan(snapshot))])
+                  .blob(try Self.encodePlan(snapshot)), Self.real(Self.plannedDistance(of: snapshot))])
+    }
+
+    static func plannedDistance(of snapshot: RouteSnapshot) -> Double? {
+        let distances = snapshot.legs.map(\.distance)
+        if !distances.isEmpty, distances.allSatisfy({ $0.isFinite && $0 >= 0 }) {
+            let total = distances.reduce(0, +)
+            if total.isFinite, total > 0 { return total }
+        }
+        let length = snapshot.geometry.totalLength
+        return length.isFinite && length >= 0 ? length : nil
     }
 }

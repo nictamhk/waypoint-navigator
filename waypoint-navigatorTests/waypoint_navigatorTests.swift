@@ -904,6 +904,52 @@ struct DriveSessionTests {
         #expect(trip.visits.last?.observedAt == lastFix.timestamp)
     }
 
+    @Test(arguments: [true, false])
+    func terminusPlaybackCompletesArrivalOnlyOnSuccess(_ completed: Bool) async throws {
+        let snapshot = try await Self.makeSnapshot(northings: [0, 100])
+        let source = TestLocationSource()
+        let playback = TestAnnouncementPlayback()
+        let clock = TestClock(now: Self.epoch)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = RouteDatabase(databaseURL: directory.appendingPathComponent("network.sqlite3"),
+                                     legacyRoutesURL: directory.appendingPathComponent("routes.json"),
+                                     legacySnapshotURL: directory.appendingPathComponent("plan.json"))
+        let session = DriveSessionModel(history: DriveHistoryStore(database: database), playback: playback,
+                                        now: { clock.now }) { _, _ in source }
+        session.announcementContent.order = .englishFirst
+        defer { session.stopDrive() }
+
+        try session.startDrive(snapshot: snapshot)
+        let run = try #require(session.activeHistoryTripID)
+        clock.advance(by: 7)
+        let approach = Self.fix(at: 70, on: snapshot.geometry, timestamp: clock.now)
+        try await deliver(approach, from: source, to: session)
+        try await eventually { playback.starts == 1 }
+        #expect(session.state == .driving)
+        #expect(try #require(session.remainingDistance) > 10)
+
+        clock.advance(by: 4)
+        let finish = try #require(playback.finish)
+        finish(completed)
+        let trip = try TripHistoryStore(database: database).detail(id: run)
+        if completed {
+            #expect(session.state == .arrived)
+            #expect(session.arrivedAt == clock.now)
+            #expect(session.rawFix == approach)
+            #expect(session.lastReliableProgress == snapshot.geometry.totalLength)
+            #expect(session.nextStop == nil)
+            #expect(playback.starts == 1)
+            #expect(trip.summary.reason == "destination_reached")
+            #expect(trip.visits.last?.observedAt == clock.now)
+            try await eventually { source.activity.fixCancellations == 1 }
+        } else {
+            #expect(session.state == .driving)
+            #expect(session.arrivedAt == nil)
+            #expect(trip.visits.last?.observedAt == nil)
+        }
+    }
+
     @Test func lowConfidenceDoesNotPublishUnconfirmedProgress() async throws {
         let snapshot = try await Self.makeSnapshot()
         let source = TestLocationSource()

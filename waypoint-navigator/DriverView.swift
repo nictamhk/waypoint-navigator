@@ -353,7 +353,8 @@ struct DriverView: View {
     }
 
     private var navigationMetricsPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let delay = ScheduleDeviationStyle(seconds: scheduleDeviation)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if let progress = metricProgress {
                     ProgressView(value: progress / max(snapshot.geometry.totalLength, 1))
@@ -381,7 +382,7 @@ struct DriverView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("ACCUMULATED DELAY")
                     .font(.caption.weight(.bold))
-                Text(scheduleDeviationText)
+                Text(delay.label)
                     .font(.largeTitle.weight(.bold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
@@ -389,8 +390,8 @@ struct DriverView: View {
             .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .foregroundStyle(delayForeground)
-            .background(delayBackground, in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(delay.foreground)
+            .background(delay.background, in: RoundedRectangle(cornerRadius: 16))
 
             // Keep this slot in the layout even while GPS is healthy so the metrics never shift.
             Text(metricsFootnote)
@@ -554,40 +555,6 @@ struct DriverView: View {
         return " "
     }
 
-    private var scheduleDeviationText: String {
-        guard let deviation = scheduleDeviation, deviation.isFinite else { return "—" }
-        guard abs(deviation) >= 30 else { return "On time" }
-        let minutes = Int((abs(deviation) / 60).rounded())
-        return deviation > 0 ? "Delay +\(minutes) min" : "Early -\(minutes) min"
-    }
-
-    private var delayBackground: Color {
-        guard let deviation = scheduleDeviation, deviation.isFinite else {
-            return Color.secondary.opacity(0.15)
-        }
-        if abs(deviation) < 30 {
-            return Color(red: 0.83, green: 0.95, blue: 0.84)
-        }
-        let minutes = abs(deviation) / 60
-        let intensity = sqrt(min(max(minutes / 15, 0), 1))
-        if deviation > 0 {
-            return Self.interpolate(from: Color(red: 1, green: 0.93, blue: 0.93),
-                                    to: Color(red: 0.58, green: 0.08, blue: 0.08),
-                                    fraction: intensity)
-        }
-        return Self.interpolate(from: Color(red: 0.92, green: 0.96, blue: 1),
-                                to: Color(red: 0.06, green: 0.28, blue: 0.64),
-                                fraction: intensity)
-    }
-
-    private var delayForeground: Color {
-        guard let deviation = scheduleDeviation else { return .primary }
-        if abs(deviation) < 30 {
-            return Color(red: 0.02, green: 0.38, blue: 0.12)
-        }
-        return Self.tintedForeground(for: delayBackground, delayed: deviation > 0)
-    }
-
     private func formattedDistance(_ meters: Double) -> String {
         guard meters.isFinite else { return "—" }
         if meters > 1_000 { return String(format: "%.1f km", meters / 1_000) }
@@ -662,36 +629,6 @@ struct DriverView: View {
             }
             stationaryCameraTask = nil
         }
-    }
-
-    private static func interpolate(from: Color, to: Color, fraction: Double) -> Color {
-        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
-        let start = UIColor(from).resolvedColor(with: lightTraits).cgColor.components ?? [0, 0, 0, 1]
-        let end = UIColor(to).resolvedColor(with: lightTraits).cgColor.components ?? [0, 0, 0, 1]
-        let amount = min(max(fraction, 0), 1)
-        return Color(red: start[0] + (end[0] - start[0]) * amount,
-                     green: start[1] + (end[1] - start[1]) * amount,
-                     blue: start[2] + (end[2] - start[2]) * amount)
-    }
-
-    private static func tintedForeground(for color: Color, delayed: Bool) -> Color {
-        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
-        let components = UIColor(color).resolvedColor(with: lightTraits).cgColor.components ?? [1, 1, 1, 1]
-        func linear(_ component: CGFloat) -> Double {
-            let value = Double(component)
-            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        let luminance = 0.2126 * linear(components[0])
-            + 0.7152 * linear(components[1])
-            + 0.0722 * linear(components[2])
-        if delayed {
-            return luminance > 0.179
-                ? Color(red: 0.55, green: 0.025, blue: 0.025)
-                : Color(red: 1, green: 0.82, blue: 0.82)
-        }
-        return luminance > 0.179
-            ? Color(red: 0.015, green: 0.36, blue: 0.10)
-            : Color(red: 0.78, green: 1, blue: 0.80)
     }
 
     private static func routeCamera(for vertices: [GeoCoordinate]) -> MapCameraPosition {

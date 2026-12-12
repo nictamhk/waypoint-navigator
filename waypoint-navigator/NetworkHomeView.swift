@@ -12,7 +12,7 @@ struct NetworkHomeView: View {
     @State private var network = HomeNetwork(routes: [])
     @State private var matches = HomeNetwork.Matches()
     @State private var camera: MapCameraPosition = .automatic
-    @State private var hasCentredOnUser = false
+    @State private var mapDistance: CLLocationDistance?
     @State private var mapRect: MKMapRect?
     @State private var mapSize: CGSize = .zero
     @State private var mapUserLocation: GeoCoordinate?
@@ -27,6 +27,16 @@ struct NetworkHomeView: View {
     private var blueDotLocation: GeoCoordinate? {
         guard locationManager.isAuthorized else { return nil }
         return mapUserLocation ?? userLocation
+    }
+
+    private var nearbyMapLocation: GeoCoordinate? { userLocation ?? blueDotLocation }
+
+    private var nearbyMapBounds: MapCameraBounds? {
+        guard let location = nearbyMapLocation else { return nil }
+        // Pinch zoom can move the camera centre even when panning is disabled.
+        return MapCameraBounds(centerCoordinateBounds: MKCoordinateRegion(
+            center: location.clCoordinate, latitudinalMeters: 1, longitudinalMeters: 1
+        ))
     }
 
     var body: some View {
@@ -56,6 +66,18 @@ struct NetworkHomeView: View {
         }
         .onChange(of: userLocation) { _, _ in updateLocation() }
         .onChange(of: blueDotLocation) { _, _ in refreshMapPreview() }
+        .onChange(of: nearbyMapLocation, initial: true) { _, location in
+            if location == nil {
+                mapUserLocation = nil
+                mapDistance = nil
+                camera = .automatic
+            } else {
+                centreNearbyMap()
+            }
+        }
+        .onChange(of: navigation.tab) { _, tab in
+            if tab == .home { centreNearbyMap() }
+        }
         .overlay(alignment: .topTrailing) {
             if navigation.isPreparingDrive && navigation.tab == .home {
                 ProgressView("Preparing drive…")
@@ -145,7 +167,8 @@ struct NetworkHomeView: View {
             let visibleStops = stopsNotCoveredByRouteChips(markers)
             let routes = mapPreview.routeCount == 1 ? "1 route" : "\(mapPreview.routeCount) routes"
             let stops = visibleStops.count == 1 ? "1 stop" : "\(visibleStops.count) stops"
-            Map(position: $camera, interactionModes: [.pan, .zoom]) {
+            Map(position: $camera, bounds: nearbyMapBounds,
+                interactionModes: nearbyMapLocation == nil ? [.pan, .zoom] : .zoom) {
                 ForEach(network.lines) { line in
                     MapPolyline(coordinates: line.points.map(\.coordinate))
                         .stroke(line.color.swiftUIColor, lineWidth: 3)
@@ -170,11 +193,12 @@ struct NetworkHomeView: View {
             }
             .mapControls { MapUserLocationButton() }
             .onMapCameraChange(frequency: .continuous) { context in
-                // Keep the exclusion area current during pan and zoom without rebuilding the network.
+                // Keep the exclusion area current while the camera moves.
                 mapRect = context.rect
             }
             .onMapCameraChange(frequency: .onEnd) { context in
                 mapRect = context.rect
+                if nearbyMapLocation != nil { mapDistance = context.camera.distance }
                 refreshMapPreview()
             }
             .frame(height: 120)
@@ -230,7 +254,7 @@ struct NetworkHomeView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
-            .modifier(HomeRouteActionSurface(prominent: prominent))
+            .modifier(RouteActionSurface(prominent: prominent))
     }
 
     private func startsHereCard(limit: Int, compact: Bool) -> some View {
@@ -261,7 +285,7 @@ struct NetworkHomeView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
             } else if starts.isEmpty {
-                emptyRouteMessage(userLocation == nil ? "Current location unavailable." : "No routes start near your location.")
+                emptyRouteMessage(userLocation == nil ? "Current location unavailable." : "No routes start near your location. Create one now!")
             } else {
                 ForEach(visibleStarts) { start in
                     StartHereRow(match: start, navigation: navigation)
@@ -295,14 +319,7 @@ struct NetworkHomeView: View {
 
     private func routeChips(_ title: String, routes: [SavedRoute], emptyMessage: LocalizedStringKey,
                             maxRows: Int, width: CGFloat, compact: Bool, showsHistory: Bool = false) -> some View {
-        HomeCard(title, compact: compact, accessory: {
-            if showsHistory {
-                Button { navigation.openTripHistory() } label: {
-                    Label("Trip History", systemImage: "clock.arrow.circlepath")
-                }
-                .font((compact ? Font.caption : .subheadline).weight(.semibold))
-            }
-        }) {
+        HomeCard(title, compact: compact, accessory: { EmptyView() }) {
             if routes.isEmpty {
                 emptyRouteMessage(emptyMessage)
             } else {
@@ -324,10 +341,15 @@ struct NetworkHomeView: View {
             return
         }
         matches = network.near(userLocation.clCoordinate)
-        if !hasCentredOnUser && !camera.positionedByUser {
-            camera = .region(MKCoordinateRegion(center: userLocation.clCoordinate,
-                                               latitudinalMeters: 2_000, longitudinalMeters: 2_000))
-            hasCentredOnUser = true
+    }
+
+    private func centreNearbyMap() {
+        guard let location = nearbyMapLocation?.clCoordinate else { return }
+        if let distance = mapDistance {
+            camera = .camera(MapCamera(centerCoordinate: location, distance: distance))
+        } else {
+            camera = .region(MKCoordinateRegion(center: location,
+                                                latitudinalMeters: 2_000, longitudinalMeters: 2_000))
         }
     }
 }
@@ -377,7 +399,7 @@ private struct HomeCard<Accessory: View, Content: View>: View {
     }
 }
 
-private struct HomeRouteActionSurface: ViewModifier {
+struct RouteActionSurface: ViewModifier {
     let prominent: Bool
 
     func body(content: Content) -> some View {
@@ -387,6 +409,22 @@ private struct HomeRouteActionSurface: ViewModifier {
                         in: RoundedRectangle(cornerRadius: 8))
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .contentShape(Rectangle())
+    }
+}
+
+struct RouteFact: View {
+    let value: Text
+    let icon: String
+    let name: LocalizedStringKey
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+            value
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(value)
     }
 }
 
@@ -428,27 +466,17 @@ private struct StartHereRow: View {
     private func routeFacts(_ stats: HomeNetwork.RouteStats) -> some View {
         HStack(spacing: 8) {
             if let distance = stats.distanceText {
-                routeFact(distance, icon: "ruler", name: "Distance")
+                RouteFact(value: Text(distance), icon: "ruler", name: "Distance")
             }
             if let duration = stats.travelTimeText {
-                routeFact(duration, icon: "clock", name: "Planned duration")
+                RouteFact(value: Text(duration), icon: "clock", name: "Planned duration")
             }
-            routeFact(stats.intermediateStops.formatted(), icon: "mappin.circle", name: "Intermediate stops")
+            RouteFact(value: Text(stats.intermediateStops.formatted()), icon: "mappin.circle", name: "Intermediate stops")
         }
         .font(.caption2.monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .minimumScaleFactor(0.75)
-    }
-
-    private func routeFact(_ value: String, icon: String, name: LocalizedStringKey) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: icon)
-            Text(value)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(name))
-        .accessibilityValue(Text(value))
     }
 
     private var actions: some View {
@@ -462,7 +490,7 @@ private struct StartHereRow: View {
             } label: {
                 Label("Start", systemImage: "car.fill")
                     .labelStyle(.iconOnly)
-                    .modifier(HomeRouteActionSurface(prominent: true))
+                    .modifier(RouteActionSurface(prominent: true))
             }
             .accessibilityLabel("Start Drive")
             .disabled(navigation.isPreparingDrive)
@@ -471,7 +499,7 @@ private struct StartHereRow: View {
             } label: {
                 Label("Edit", systemImage: "pencil")
                     .labelStyle(.iconOnly)
-                    .modifier(HomeRouteActionSurface(prominent: false))
+                    .modifier(RouteActionSurface(prominent: false))
             }
             .accessibilityLabel("Edit Route")
         }

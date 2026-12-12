@@ -15,7 +15,20 @@ struct OSMCacheStore: Sendable {
     let legacyArea: URL
     let legacyQuery: URL
     private static let lifetime = TimeInterval(OSMCache.retentionDays * 24 * 3600)
-    private static let areaBudget = Int64(150 * 1024 * 1024)
+    var storageLimit = OSMCache.maximumStorageBytes
+    private static let mobileWindow: TimeInterval = 24 * 3600
+
+    enum WriteError: Error {
+        case cacheCleared
+        case storageLimitReached
+    }
+
+    private static let downloadSchema = """
+        CREATE TABLE cache_state (generation INTEGER NOT NULL);
+        INSERT INTO cache_state VALUES (0);
+        CREATE TABLE mobile_downloads (reserved_at REAL NOT NULL, byte_count INTEGER NOT NULL);
+        CREATE INDEX mobile_downloads_date ON mobile_downloads(reserved_at);
+        """
 
     private func connection() throws -> SQLiteDatabase {
         var directory = databaseURL.deletingLastPathComponent()
@@ -24,10 +37,10 @@ struct OSMCacheStore: Sendable {
         resource.isExcludedFromBackup = true
         try? directory.setResourceValues(resource)
         let db = try SQLiteDatabase(url: databaseURL)
-        if try db.query("PRAGMA user_version").first?.first?.int == 0 {
-            try db.script("PRAGMA auto_vacuum = INCREMENTAL")
+        if try db.query("PRAGMA auto_vacuum").first?.first?.int != 1 {
+            try db.script("PRAGMA auto_vacuum = FULL")
         }
-        try db.initialize(version: 1, schema: """
+        try db.initialize(version: 2, schema: """
             CREATE TABLE osm_cache_entries (
                 kind TEXT NOT NULL CHECK(kind IN ('area', 'query')), cache_key TEXT NOT NULL,
                 fetched_at REAL NOT NULL, expires_at REAL NOT NULL,
@@ -36,7 +49,16 @@ struct OSMCacheStore: Sendable {
             );
             CREATE INDEX osm_cache_expiry ON osm_cache_entries(kind, expires_at, cache_key);
             CREATE TABLE cache_migrations (name TEXT PRIMARY KEY NOT NULL);
-            """)
+            \(Self.downloadSchema)
+            """) { _ in
+                try db.script(Self.downloadSchema)
+            }
+        let maxPages = storageLimit / (try pageSize(in: db))
+        if try (db.query("PRAGMA page_count").first?.first?.int ?? 0) > maxPages {
+            try db.transaction { try makeSpace(for: 0, now: .now, in: db) }
+            try db.script("PRAGMA incremental_vacuum")
+        }
+        try db.script("PRAGMA max_page_count = \(maxPages)")
         let migration = "SELECT 1 FROM cache_migrations WHERE name = 'legacy-files'"
         if try db.query(migration).isEmpty {
             try db.transaction {
@@ -45,9 +67,13 @@ struct OSMCacheStore: Sendable {
                 for kind in Kind.allCases {
                     try importFiles(kind: kind, now: now, into: db)
                 }
-                try trimAreas(now: now, in: db)
                 try db.execute("INSERT INTO cache_migrations VALUES ('legacy-files')")
             }
+        }
+        // Both directories contain disposable cache files. The SQLite marker
+        // prevents a failed cleanup from reimporting any of them.
+        for directory in [legacyArea, legacyQuery] where FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.removeItem(at: directory)
         }
         return db
     }
@@ -65,14 +91,20 @@ struct OSMCacheStore: Sendable {
         for file in files where file.pathExtension == "json" {
             let key = file.deletingPathExtension().lastPathComponent
             guard let resource = try? file.resourceValues(forKeys: keys), resource.isRegularFile == true,
-                  let fetchedAt = resource.contentModificationDate, fetchedAt.addingTimeInterval(Self.lifetime) > now
+                  let fetchedAt = resource.contentModificationDate, fetchedAt.addingTimeInterval(Self.lifetime) > now,
+                  let size = resource.fileSize, size <= storageLimit
             else { continue }
             if kind == .area {
                 guard OSMAreaCell(identifier: key) != nil,
                       (resource.fileSize ?? 0) <= OSMCache.maximumAreaResponseBytes else { continue }
             }
             guard let data = try? Data(contentsOf: file), (try? OSMFeatureProvider.responseElements(data)) != nil else { continue }
-            try write(data, key: key, kind: kind, fetchedAt: fetchedAt, in: db)
+            do {
+                try makeSpace(for: Int64(data.count), now: now, in: db)
+                try write(data, key: key, kind: kind, fetchedAt: fetchedAt, in: db)
+            } catch WriteError.storageLimitReached {
+                continue
+            }
         }
     }
 
@@ -86,12 +118,55 @@ struct OSMCacheStore: Sendable {
             """, [.text(kind.rawValue), .text(key), .real(now.timeIntervalSince1970)]).first?.first?.data
     }
 
-    func put(_ data: Data, key: String, kind: Kind, fetchedAt: Date) throws {
+    func put(_ data: Data, key: String, kind: Kind, fetchedAt: Date,
+             generation: Int64? = nil, preserving: Set<String> = [], mobileBytes: Int64 = 0) throws {
         let db = try connection()
         try db.transaction {
+            if let generation, generation != (try self.generation(in: db)) { throw WriteError.cacheCleared }
+            if mobileBytes > 0, try !reserveMobileDownload(bytes: mobileBytes, now: fetchedAt, in: db) { return }
+            try db.execute("DELETE FROM osm_cache_entries WHERE kind = ? AND cache_key = ?", [.text(kind.rawValue), .text(key)])
+            try makeSpace(for: Int64(data.count), now: fetchedAt, in: db, preserving: preserving)
             try write(data, key: key, kind: kind, fetchedAt: fetchedAt, in: db)
-            if kind == .area { try trimAreas(now: fetchedAt, in: db) }
         }
+    }
+
+    func generation() throws -> Int64 { try generation(in: connection()) }
+
+    private func generation(in db: SQLiteDatabase) throws -> Int64 {
+        try db.query("SELECT generation FROM cache_state").first?.first?.int ?? 0
+    }
+
+    func clear() throws {
+        let db = try connection()
+        try db.transaction {
+            try db.execute("UPDATE cache_state SET generation = generation + 1")
+            try db.execute("DELETE FROM osm_cache_entries")
+        }
+    }
+
+    func reserveMobileDownload(bytes: Int64, generation: Int64, now: Date) throws -> Bool {
+        let db = try connection()
+        return try db.transaction {
+            guard generation == (try self.generation(in: db)) else { throw WriteError.cacheCleared }
+            return try reserveMobileDownload(bytes: bytes, now: now, in: db)
+        }
+    }
+
+    private func reserveMobileDownload(bytes: Int64, now: Date, in db: SQLiteDatabase) throws -> Bool {
+        try pruneMobileDownloads(now: now, in: db)
+        let used = try mobileBytes(now: now, in: db)
+        guard bytes > 0, bytes < OSMCache.mobileDownloadLimit - used else { return false }
+        try db.execute("INSERT INTO mobile_downloads VALUES (?, ?)", [.real(now.timeIntervalSince1970), .integer(bytes)])
+        return true
+    }
+
+    private func mobileBytes(now: Date, in db: SQLiteDatabase) throws -> Int64 {
+        try db.query("SELECT COALESCE(SUM(byte_count), 0) FROM mobile_downloads WHERE reserved_at > ?",
+                     [.real(now.timeIntervalSince1970 - Self.mobileWindow)]).first?.first?.int ?? 0
+    }
+
+    private func pruneMobileDownloads(now: Date, in db: SQLiteDatabase) throws {
+        try db.execute("DELETE FROM mobile_downloads WHERE reserved_at <= ?", [.real(now.timeIntervalSince1970 - Self.mobileWindow)])
     }
 
     private func write(_ data: Data, key: String, kind: Kind, fetchedAt: Date, in db: SQLiteDatabase) throws {
@@ -130,7 +205,8 @@ struct OSMCacheStore: Sendable {
     }
 
     func usage(now: Date) throws -> OSMCache.Usage {
-        let rows = try connection().query("""
+        let db = try connection()
+        let rows = try db.query("""
             SELECT COALESCE(SUM(byte_count), 0), COUNT(*),
                    COALESCE(SUM(kind = 'area' AND expires_at > ?1), 0),
                    COALESCE(SUM(expires_at <= ?1), 0),
@@ -138,28 +214,48 @@ struct OSMCacheStore: Sendable {
             FROM osm_cache_entries
             """, [.real(now.timeIntervalSince1970)])
         let row = rows[0]
-        return .init(bytes: row[0].int ?? 0, responses: Int(row[1].int ?? 0), areaCells: Int(row[2].int ?? 0),
+        let pages = try db.query("PRAGMA page_count").first?.first?.int ?? 0
+        return .init(bytes: row[0].int ?? 0, storageBytes: pages * (try pageSize(in: db)),
+                     mobileBytes: try mobileBytes(now: now, in: db), responses: Int(row[1].int ?? 0), areaCells: Int(row[2].int ?? 0),
                      expiredResponses: Int(row[3].int ?? 0), nextExpiry: row[4].double.map(Date.init(timeIntervalSince1970:)))
     }
 
     func prune(now: Date) throws {
         let db = try connection()
         try db.transaction {
-            try db.execute("DELETE FROM osm_cache_entries WHERE expires_at <= ?", [.real(now.timeIntervalSince1970)])
-            try trimAreas(now: now, in: db)
+            try pruneMobileDownloads(now: now, in: db)
+            try makeSpace(for: 0, now: now, in: db)
         }
-        try db.script("PRAGMA incremental_vacuum")
     }
 
-    private func trimAreas(now: Date, in db: SQLiteDatabase) throws {
-        try db.execute("DELETE FROM osm_cache_entries WHERE kind = 'area' AND expires_at <= ?", [.real(now.timeIntervalSince1970)])
-        let areas = try db.query("""
-            SELECT cache_key, byte_count FROM osm_cache_entries WHERE kind = 'area' ORDER BY expires_at, cache_key
-            """)
-        var remaining = areas.reduce(Int64(0)) { $0 + ($1[1].int ?? 0) }
-        for area in areas where remaining > Self.areaBudget {
-            try db.execute("DELETE FROM osm_cache_entries WHERE kind = 'area' AND cache_key = ?", [area[0]])
-            remaining -= area[1].int ?? 0
+    private func pageSize(in db: SQLiteDatabase) throws -> Int64 {
+        try db.query("PRAGMA page_size").first?.first?.int ?? 4_096
+    }
+
+    private func makeSpace(for bytes: Int64, now: Date, in db: SQLiteDatabase,
+                           preserving: Set<String> = []) throws {
+        let pageSize = try pageSize(in: db)
+        let pageLimit = storageLimit / pageSize
+        // Leave room for row/index changes and the mobile ledger. Overflow
+        // pages reserve four bytes each for the next page pointer.
+        let payloadPages = (bytes + pageSize - 5) / (pageSize - 4)
+        let sparePages = min(64, pageLimit / 8)
+        let target = pageLimit - payloadPages - sparePages
+        guard target > 0 else { throw WriteError.storageLimitReached }
+
+        try db.execute("DELETE FROM osm_cache_entries WHERE expires_at <= ?", [.real(now.timeIntervalSince1970)])
+        func livePages() throws -> Int64 {
+            let total = try db.query("PRAGMA page_count").first?.first?.int ?? 0
+            let free = try db.query("PRAGMA freelist_count").first?.first?.int ?? 0
+            return total - free
         }
+        guard try livePages() > target else { return }
+        let oldest = try db.query("SELECT kind, cache_key FROM osm_cache_entries ORDER BY expires_at, kind, cache_key")
+        for entry in oldest {
+            if entry[0].string == Kind.area.rawValue, let key = entry[1].string, preserving.contains(key) { continue }
+            try db.execute("DELETE FROM osm_cache_entries WHERE kind = ? AND cache_key = ?", entry)
+            if try livePages() <= target { return }
+        }
+        throw WriteError.storageLimitReached
     }
 }

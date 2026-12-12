@@ -75,6 +75,7 @@ struct RoutePersistenceTests {
                 ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
                 ALTER TABLE pattern_versions DROP COLUMN stop_interval_m;
                 ALTER TABLE pattern_versions DROP COLUMN trip_interval_h;
+                ALTER TABLE navigation_plans DROP COLUMN planned_distance_m;
                 ALTER TABLE pattern_legs ADD COLUMN projected_points BLOB NOT NULL DEFAULT X'';
                 DELETE FROM migrations;
                 INSERT INTO migrations VALUES ('legacy-json-v1'), ('legacy-snapshot-v1');
@@ -92,7 +93,7 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 5)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 6)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)

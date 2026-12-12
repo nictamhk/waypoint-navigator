@@ -8,7 +8,8 @@ import Testing
 struct TripHistoryTests {
     @Test func filtersTripsByRouteAndOutcomeAndKeepsHistoricalNames() throws {
         try withDatabase { database in
-            var route = try database.save(SavedRoute(routeNumber: "19", name: "Rideau", color: .blue,
+            let color = SavedRouteColor(red: 0.6, green: 0.15, blue: 0.2, alpha: 1)
+            var route = try database.save(SavedRoute(routeNumber: "19", name: "Rideau", color: color,
                                                        waypoints: [], polyline: []))
             let variant = try database.save(SavedRoute(routeNumber: "19A", name: "Carlingwood", color: .blue,
                                                          waypoints: [], polyline: []))
@@ -40,6 +41,7 @@ struct TripHistoryTests {
             try database.archive(route.id)
 
             let reader = TripHistoryStore(database: database)
+            #expect(try reader.routes().first(where: { $0.id == route.id })?.color == color)
             let ids = try reader.trips(routeID: route.id, since: nil, status: nil, activeTripID: active, after: nil).map(\.id)
             #expect(ids == [active, interrupted, first])
             let withNoEnd = try reader.trips(routeID: nil, since: start.addingTimeInterval(15), status: .endNotRecorded,
@@ -68,8 +70,11 @@ struct TripHistoryTests {
             let db = try database.connection()
             let id = UUID()
             let date = Date(timeIntervalSince1970: 100)
+            let origin = GeoCoordinate(latitude: 45, longitude: -75)
+            let geometry = RouteGeometry(vertices: [origin, origin.offset(eastMeters: 0, northMeters: 800)],
+                                         legEndVertexIndices: [1])
             let plan = RouteSnapshot(plannedDeparture: date, waypoints: [], legs: [],
-                                     geometry: RouteGeometry(vertices: [], legEndVertexIndices: []), stops: [], warnings: [])
+                                     geometry: geometry, stops: [], warnings: [])
             try database.insertPlan(plan, in: db)
             try db.execute("""
                 INSERT INTO runs (id, plan_id, route_id, started_at, ended_at, end_reason, mode)
@@ -82,6 +87,7 @@ struct TripHistoryTests {
                 ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
                 ALTER TABLE pattern_versions DROP COLUMN stop_interval_m;
                 ALTER TABLE pattern_versions DROP COLUMN trip_interval_h;
+                ALTER TABLE navigation_plans DROP COLUMN planned_distance_m;
                 PRAGMA user_version = 2;
                 """)
 
@@ -90,9 +96,112 @@ struct TripHistoryTests {
                                                 activeTripID: nil, after: nil).first)
             #expect(trip.id == id && trip.number == "4" && trip.name == "Downtown")
             #expect(try reader.detail(id: id).waypoints.isEmpty)
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 5)
+            let metrics = try reader.journalMetrics(routeID: route.id, since: nil, status: nil, activeTripID: nil)
+            #expect(metrics.plannedDistance == geometry.totalLength)
+            #expect(metrics.elapsedDuration == 60)
+            #expect(metrics.onTimePerformance == nil && metrics.accumulatedDelay == nil)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 6)
             #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
         }
+    }
+
+    @Test func journalMetricsSumHistoricalPlansAndOnlyTimedPassages() throws {
+        try withDatabase { database in
+            let route = try database.save(SavedRoute(routeNumber: "19", name: "Rideau", color: .blue,
+                                                     waypoints: [], polyline: []))
+            let start = Date(timeIntervalSince1970: 1_000)
+            let origin = GeoCoordinate(latitude: 45, longitude: -75)
+            let waypoints = (0..<9).map {
+                Waypoint(coordinate: origin.offset(eastMeters: 0, northMeters: Double($0) * 100),
+                         name: LocalizedText(), source: .manual)
+            }
+            let stops = waypoints.enumerated().map { index, waypoint in
+                let offset = Double(index) * 200
+                return StopPlan(waypointID: waypoint.id, index: index, chainage: Double(index) * 100,
+                                baselineOffset: offset, baselineArrival: start.addingTimeInterval(offset))
+            }
+            let legs = zip(waypoints, waypoints.dropFirst()).map { from, to in
+                RouteLeg(fromWaypointID: from.id, toWaypointID: to.id, distance: 150,
+                         expectedTravelTime: 200, fetchedAt: start)
+            }
+            let plan = RouteSnapshot(plannedDeparture: start, waypoints: waypoints, legs: legs,
+                                     geometry: RouteGeometry(vertices: waypoints.map(\.coordinate), legEndVertexIndices: Array(1...8)),
+                                     stops: stops, warnings: [])
+            let writer = DriveHistoryStore(database: database)
+            let first = UUID(), second = UUID(), other = UUID()
+            for (id, routeID) in [(first, route.id), (second, route.id), (other, nil)] as [(UUID, UUID?)] {
+                try writer.start(id: id, snapshot: plan, routeID: routeID, patternKey: nil,
+                                 number: "19", name: "Rideau", color: .blue, at: start)
+            }
+            let delays: [Double] = [0, 60, -60, 89, -89, 90, -90]
+            let timed = zip(stops, delays).map { stop, delay in
+                DriveHistoryStore.Visit(stop: stop, outcome: .passed,
+                                        observedAt: stop.baselineDeparture.addingTimeInterval(delay))
+            }
+            let skipped = DriveHistoryStore.Visit(stop: stops[7], outcome: .skipped)
+            let untimed = DriveHistoryStore.Visit(stop: stops[8], outcome: .passed)
+            try writer.record(id: first, visits: timed + [skipped, untimed], scheduleOffset: 0, progress: 800, at: start.addingTimeInterval(1_400))
+            try writer.record(id: second, visits: [.init(stop: stops[1], outcome: .passed,
+                                                         observedAt: stops[1].baselineDeparture.addingTimeInterval(-120))],
+                              scheduleOffset: 0, progress: 100, at: start.addingTimeInterval(100))
+            try writer.finish(id: first, reason: "destination_reached", at: start.addingTimeInterval(1_500))
+            try writer.finish(id: second, reason: "manual_end", at: start.addingTimeInterval(550))
+
+            let reader = TripHistoryStore(database: database)
+            let all = try reader.journalMetrics(routeID: nil, since: nil, status: nil, activeTripID: other)
+            #expect(all.plannedDistance == 3_600)
+            #expect(all.elapsedDuration == 2_050)
+            #expect(all.timedStops == 8 && all.onTimeStops == 5)
+            #expect(all.onTimePerformance == 0.625)
+            #expect(all.accumulatedDelay == -210)
+
+            let completed = try reader.journalMetrics(routeID: route.id, since: nil, status: .completed, activeTripID: other)
+            #expect(completed.plannedDistance == 1_200 && completed.elapsedDuration == 1_500)
+            #expect(completed.timedStops == 7 && completed.onTimeStops == 5)
+            #expect(completed.accumulatedDelay == -90)
+        }
+    }
+
+    @Test func journalDateRangeIncludesEndDayForBothTripsAndMetrics() throws {
+        try withDatabase { database in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+            let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 7)))
+            let endDay = try #require(calendar.date(byAdding: .day, value: 1, to: start))
+            let endExclusive = try #require(calendar.date(byAdding: .day, value: 1, to: endDay))
+            let plan = RouteSnapshot(plannedDeparture: start, waypoints: [], legs: [],
+                                     geometry: RouteGeometry(vertices: [], legEndVertexIndices: []), stops: [], warnings: [])
+            let writer = DriveHistoryStore(database: database)
+            let first = UUID(), last = UUID()
+            for (id, date) in [(UUID(), start.addingTimeInterval(-1)), (first, start),
+                               (last, endExclusive.addingTimeInterval(-1)), (UUID(), endExclusive)] {
+                try writer.start(id: id, snapshot: plan, routeID: nil, patternKey: nil,
+                                 number: "19", name: "Rideau", color: .blue, at: date)
+                try writer.finish(id: id, reason: "destination_reached", at: date.addingTimeInterval(60))
+            }
+
+            let reader = TripHistoryStore(database: database)
+            let trips = try reader.trips(routeID: nil, since: start, until: endExclusive,
+                                         status: nil, activeTripID: nil, after: nil)
+            let metrics = try reader.journalMetrics(routeID: nil, since: start, until: endExclusive,
+                                                    status: nil, activeTripID: nil)
+            #expect(trips.map(\.id) == [last, first])
+            #expect(metrics.elapsedDuration == 120)
+        }
+    }
+
+    @Test func onTimePerformanceBandBoundaries() {
+        func band(_ onTime: Int, outOf timed: Int = 100) -> JournalMetrics.PerformanceBand? {
+            JournalMetrics(plannedDistance: 0, elapsedDuration: 0, timedStops: timed, onTimeStops: onTime,
+                           accumulatedDelay: nil).performanceBand
+        }
+        #expect(band(0, outOf: 0) == nil)
+        #expect(band(33) == .low)
+        #expect(band(34) == .moderate)
+        #expect(band(66) == .moderate)
+        #expect(band(67) == .good)
+        #expect(band(90) == .good)
+        #expect(band(91) == .excellent)
     }
 
     @Test func deletesTripAndItsObservationsWhilePreservingReferencedPlans() throws {

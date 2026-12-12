@@ -173,7 +173,8 @@ extension RouteDatabase {
         );
         CREATE TABLE navigation_plans (
             id TEXT PRIMARY KEY NOT NULL, version_id TEXT REFERENCES pattern_versions(id),
-            planned_departure REAL NOT NULL, snapshot BLOB NOT NULL
+            planned_departure REAL NOT NULL, snapshot BLOB NOT NULL,
+            planned_distance_m REAL CHECK(planned_distance_m >= 0)
         );
         CREATE TABLE latest_navigation_plan (
             slot INTEGER PRIMARY KEY CHECK(slot = 1), plan_id TEXT NOT NULL REFERENCES navigation_plans(id)

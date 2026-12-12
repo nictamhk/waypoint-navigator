@@ -62,7 +62,7 @@ final class DriveSessionModel {
     private(set) var rejectedCount = 0
     private(set) var destinationTimeZone: TimeZone?
     private(set) var originTimeZone: TimeZone?
-    var arrivedAt: Date? { state == .arrived ? lastReliableObservation?.fix.timestamp : nil }
+    private(set) var arrivedAt: Date?
 
     // Session-local timetable shift; set only once on the first reliable match.
     private(set) var scheduleOffset: TimeInterval = 0
@@ -87,7 +87,7 @@ final class DriveSessionModel {
     private var announcementEngine = AnnouncementEngine()
     var announcementContent = AnnouncementContent()
     private(set) var announcementsMuted = false
-    private let scheduler = AnnouncementScheduler(playback: AudioPlaybackController())
+    private let scheduler: AnnouncementScheduler
     private var quebecLookupTask: Task<Bool, Never>?
     private var isInQuebec: Bool?
     private var announcementRequestGeneration = 0
@@ -293,6 +293,7 @@ final class DriveSessionModel {
 
     init(acquisitionTimeout: TimeInterval = 20,
          history: DriveHistoryStore? = nil, historyPatternKey: String? = nil,
+         playback: (any AnnouncementPlayback)? = nil,
          now: @escaping @Sendable () -> Date = { Date() },
          waitForWatchdog: @escaping @Sendable () async throws -> Void = {
              try await Task.sleep(for: .milliseconds(250))
@@ -301,6 +302,7 @@ final class DriveSessionModel {
         self.acquisitionTimeout = acquisitionTimeout
         self.history = history
         self.historyPatternKey = historyPatternKey
+        scheduler = AnnouncementScheduler(playback: playback ?? AudioPlaybackController())
         self.now = now
         self.waitForWatchdog = waitForWatchdog
         self.sourceFactory = sourceFactory
@@ -390,6 +392,7 @@ final class DriveSessionModel {
         let generation = UUID()
         sessionGeneration = generation
         scheduler.valid = { [weak self] in self?.validAnnouncement($0) == true }
+        scheduler.onCompleted = { [weak self] in self?.announcementCompleted($0) }
         Self.activeSession = self
         self.snapshot = snapshot
         let processor = DriveLocationProcessor(geometry: snapshot.geometry)
@@ -397,6 +400,7 @@ final class DriveSessionModel {
         latest = nil
         lastReliableObservation = nil
         lastReliableProgress = nil
+        arrivedAt = nil
         skippedStopIDs.removeAll()
         scheduleOffset = 0
         hasCalibratedSchedule = false
@@ -614,13 +618,13 @@ final class DriveSessionModel {
             }
             lastReliableObservation = observation
             lastReliableProgress = progress
+            if reachedDestination {
+                arrive(in: snapshot, at: observation.fix.timestamp, generation: generation, firstMatch: firstMatch)
+                return
+            }
             if recordingHistory {
                 recordHistory(in: snapshot, progress: progress, firstMatch: firstMatch,
-                              timestamp: observation.fix.timestamp, reachedDestination: reachedDestination)
-            }
-            if reachedDestination {
-                finishDrive(as: .arrived, reason: "destination_reached", generation: generation)
-                return
+                              timestamp: observation.fix.timestamp, reachedDestination: false)
             }
         }
         scheduler.revalidate()
@@ -645,6 +649,24 @@ final class DriveSessionModel {
                                                 progress: progress, speed: speed, stop: stop,
                                                 snapshot: snapshot, remaining: remaining)
         requestAnnouncement(calls, stop: stop)
+    }
+
+    private func announcementCompleted(_ event: Announcement) {
+        guard event.kinds.contains(.terminus), let snapshot, let destination = snapshot.stops.last,
+              event.stop == destination else { return }
+        arrive(in: snapshot, at: now(), generation: event.sessionID)
+    }
+
+    private func arrive(in snapshot: RouteSnapshot, at timestamp: Date, generation: UUID, firstMatch: Bool = false) {
+        guard isDriving, sessionGeneration == generation else { return }
+        let progress = snapshot.geometry.totalLength
+        arrivedAt = timestamp
+        lastReliableProgress = progress
+        if recordingHistory {
+            recordHistory(in: snapshot, progress: progress, firstMatch: firstMatch,
+                          timestamp: timestamp, reachedDestination: true)
+        }
+        finishDrive(as: .arrived, reason: "destination_reached", generation: generation)
     }
 
     private func isAtDestination(_ fix: LocationFix, matchedChainage: Double, in snapshot: RouteSnapshot) -> Bool {

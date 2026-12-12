@@ -5,15 +5,17 @@ struct TripHistoryRoute: Identifiable {
     let id: UUID
     let number: String
     let name: String
+    let color: SavedRouteColor
 
-    init(id: UUID, number: String, name: String) {
+    init(id: UUID, number: String, name: String, color: SavedRouteColor) {
         self.id = id
         self.number = number
         self.name = name
+        self.color = color
     }
 
     init(_ route: SavedRoute) {
-        self.init(id: route.id, number: route.routeNumber, name: route.name)
+        self.init(id: route.id, number: route.routeNumber, name: route.name, color: route.color)
     }
 
     var label: String { [number, name].filter { !$0.isEmpty }.joined(separator: " · ") }
@@ -21,7 +23,7 @@ struct TripHistoryRoute: Identifiable {
 
 struct TripHistoryRequest: Identifiable {
     let id = UUID()
-    let route: TripHistoryRoute?
+    let route: TripHistoryRoute
 }
 
 enum TripHistoryStatus: String, CaseIterable, Identifiable {
@@ -122,6 +124,31 @@ struct RouteTravelStatistics {
     let lastTravelledAt: Date
 }
 
+struct JournalMetrics {
+    static let onTimeWindowMinutes = 1
+
+    enum PerformanceBand: Equatable {
+        case low, moderate, good, excellent
+    }
+
+    let plannedDistance: Double
+    let elapsedDuration: TimeInterval
+    let timedStops: Int
+    let onTimeStops: Int
+    let accumulatedDelay: TimeInterval?
+
+    var onTimePerformance: Double? {
+        timedStops > 0 ? Double(onTimeStops) / Double(timedStops) : nil
+    }
+
+    var performanceBand: PerformanceBand? {
+        guard let performance = onTimePerformance else { return nil }
+        if performance < 0.34 { return .low }
+        if performance < 0.67 { return .moderate }
+        return performance <= 0.90 ? .good : .excellent
+    }
+}
+
 extension LocalizedText {
     var historyDisplayName: String? {
         resolved(preferring: Locale.preferredLanguages + ["default", "en", "fr"])
@@ -158,18 +185,65 @@ struct TripHistoryStore {
 
     func routes() throws -> [TripHistoryRoute] {
         let rows = try database.connection().query("""
-            SELECT r.id, r.number, r.name FROM routes r
+            SELECT r.id, r.number, r.name, COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
+                   COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
+            FROM routes r JOIN route_families f ON f.id = r.family_id
             WHERE EXISTS (SELECT 1 FROM runs WHERE route_id = r.id AND mode = 'live')
             """)
         return try rows.map { row in
             guard let id = row[0].string.flatMap(UUID.init(uuidString:)),
                   let number = row[1].string, let name = row[2].string else { throw Self.invalidRecord }
-            return TripHistoryRoute(id: id, number: number, name: name)
+            return TripHistoryRoute(id: id, number: number, name: name,
+                                    color: RouteDatabase.color(row, at: 3) ?? .blue)
         }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
-    func trips(routeID: UUID?, since: Date?, status: TripHistoryStatus?, activeTripID: UUID?,
+    func trips(routeID: UUID?, since: Date?, until: Date? = nil, status: TripHistoryStatus?, activeTripID: UUID?,
                after trip: TripHistorySummary?) throws -> [TripHistorySummary] {
+        var (conditions, values) = runFilter(routeID: routeID, since: since, until: until, status: status, activeTripID: activeTripID)
+        if let trip {
+            conditions.append("(d.started_at, d.id) < (?, ?)")
+            values += [.real(trip.startedAt.timeIntervalSince1970), .text(trip.id.uuidString)]
+        }
+        let sql = """
+            \(Self.summaryQuery) WHERE \(conditions.joined(separator: " AND "))
+            ORDER BY d.started_at DESC, d.id DESC LIMIT \(Self.pageSize + 1)
+            """
+        return try database.connection().query(sql, values).map(summary)
+    }
+
+    func journalMetrics(routeID: UUID?, since: Date?, until: Date? = nil,
+                        status: TripHistoryStatus?, activeTripID: UUID?) throws -> JournalMetrics {
+        let (conditions, values) = runFilter(routeID: routeID, since: since, until: until, status: status, activeTripID: activeTripID)
+        // A delay displayed as one minute rounds from anything below 90 seconds in either direction.
+        let onTimeLimit = (Double(JournalMetrics.onTimeWindowMinutes) + 0.5) * 60
+        let row = try database.connection().query("""
+            WITH selected_runs AS (
+                SELECT d.id, d.plan_id, d.started_at, d.ended_at FROM runs d
+                WHERE \(conditions.joined(separator: " AND "))
+            ), trip_totals AS (
+                SELECT TOTAL(p.planned_distance_m) AS distance,
+                       TOTAL(CASE WHEN d.ended_at >= d.started_at THEN d.ended_at - d.started_at END) AS elapsed
+                FROM selected_runs d JOIN navigation_plans p ON p.id = d.plan_id
+            ), timed_visits AS (
+                SELECT v.delay_s, ROW_NUMBER() OVER (PARTITION BY v.run_id ORDER BY v.sequence DESC) AS stop_rank
+                FROM selected_runs d JOIN run_visits v ON v.run_id = d.id
+                WHERE v.status = 'passed' AND v.actual_at IS NOT NULL AND ABS(v.delay_s) <= ?
+            ), stop_totals AS (
+                SELECT COUNT(*) AS timed, COUNT(CASE WHEN ABS(delay_s) < ? THEN 1 END) AS on_time,
+                       SUM(CASE WHEN stop_rank = 1 THEN delay_s END) AS delay
+                FROM timed_visits
+            )
+            SELECT distance, elapsed, timed, on_time, delay FROM trip_totals CROSS JOIN stop_totals
+            """, values + [.real(.greatestFiniteMagnitude), .real(onTimeLimit)]).first
+        guard let row, let distance = row[0].double, let elapsed = row[1].double,
+              let timed = row[2].int, let onTime = row[3].int else { throw Self.invalidRecord }
+        return JournalMetrics(plannedDistance: distance, elapsedDuration: elapsed,
+                              timedStops: Int(timed), onTimeStops: Int(onTime), accumulatedDelay: row[4].double)
+    }
+
+    private func runFilter(routeID: UUID?, since: Date?, until: Date?, status: TripHistoryStatus?, activeTripID: UUID?)
+        -> ([String], [SQLiteDatabase.Value]) {
         var conditions = ["d.mode = 'live'"]
         var values: [SQLiteDatabase.Value] = []
         if let routeID {
@@ -180,13 +254,17 @@ struct TripHistoryStore {
             conditions.append("d.started_at >= ?")
             values.append(.real(since.timeIntervalSince1970))
         }
+        if let until {
+            conditions.append("d.started_at < ?")
+            values.append(.real(until.timeIntervalSince1970))
+        }
         switch status {
         case .completed: conditions.append("d.ended_at IS NOT NULL AND d.end_reason = 'destination_reached'")
         case .endedEarly: conditions.append("d.ended_at IS NOT NULL AND d.end_reason = 'manual_end'")
         case .interrupted:
             conditions.append("d.ended_at IS NOT NULL AND COALESCE(d.end_reason, '') NOT IN ('destination_reached', 'manual_end')")
         case .inProgress:
-            guard let activeTripID else { return [] }
+            guard let activeTripID else { return (["0"], []) }
             conditions.append("d.ended_at IS NULL AND d.id = ?")
             values.append(.text(activeTripID.uuidString))
         case .endNotRecorded:
@@ -194,15 +272,7 @@ struct TripHistoryStore {
             values.append(RouteDatabase.text(activeTripID?.uuidString))
         case nil: break
         }
-        if let trip {
-            conditions.append("(d.started_at, d.id) < (?, ?)")
-            values += [.real(trip.startedAt.timeIntervalSince1970), .text(trip.id.uuidString)]
-        }
-        let sql = """
-            \(Self.summaryQuery) WHERE \(conditions.joined(separator: " AND "))
-            ORDER BY d.started_at DESC, d.id DESC LIMIT \(Self.pageSize + 1)
-            """
-        return try database.connection().query(sql, values).map(summary)
+        return (conditions, values)
     }
 
     func detail(id: UUID) throws -> TripHistoryDetail {
@@ -264,10 +334,7 @@ struct TripHistoryStore {
         guard let id = row[0].string.flatMap(UUID.init(uuidString:)), let start = row[8].double else {
             throw Self.invalidRecord
         }
-        var color = SavedRouteColor.blue
-        if let red = row[4].double, let green = row[5].double, let blue = row[6].double, let alpha = row[7].double {
-            color = SavedRouteColor(red: red, green: green, blue: blue, alpha: alpha)
-        }
+        let color = RouteDatabase.color(row, at: 4) ?? .blue
         return TripHistorySummary(id: id, number: row[1].string ?? "", name: row[2].string ?? "",
                                   destination: row[3].string, color: color, startedAt: Date(timeIntervalSince1970: start),
                                   endedAt: row[9].double.map(Date.init(timeIntervalSince1970:)),

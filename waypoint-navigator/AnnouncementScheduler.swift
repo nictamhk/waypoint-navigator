@@ -3,6 +3,7 @@ import Foundation
 @MainActor final class AnnouncementScheduler {
     private let playback: any AnnouncementPlayback
     var valid: (Announcement) -> Bool = { _ in false }
+    var onCompleted: (Announcement) -> Void = { _ in }
     private(set) var active: Announcement?
     private(set) var pending: Announcement?
     private(set) var lastOutcome: Announcement?
@@ -51,19 +52,28 @@ import Foundation
     private func play(_ event: Announcement) {
         active = event
         active?.status = .playing
+        let previousTerminusSessionID = startedTerminusSessionID
+        if event.kinds.contains(.terminus) { startedTerminusSessionID = event.sessionID }
         do {
             try playback.play(event.parts) { [weak self] success in
                 self?.finished(event, success: success)
             }
-            if event.kinds.contains(.terminus) { startedTerminusSessionID = event.sessionID }
-        } catch { finished(event, success: false) }
+        } catch {
+            startedTerminusSessionID = previousTerminusSessionID
+            finished(event, success: false)
+        }
     }
 
     private func finished(_ event: Announcement, success: Bool) {
         guard active?.id == event.id else { return }
         active = nil
         record(event, success ? .completed : .discarded)
-        if !success { clearPending() }
+        if success {
+            // Arrival may clear pending speech before the next event can play.
+            onCompleted(event)
+        } else {
+            clearPending()
+        }
         revalidate()
         if let next = pending {
             pending = nil

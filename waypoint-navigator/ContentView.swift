@@ -26,6 +26,11 @@ struct ContentView: View {
                 RouteLibraryView(navigation: navigation, locationManager: locationManager)
                     .routeGenerationFooter(navigation)
             }
+            Tab("Journal", systemImage: "book.closed", value: MainTab.journal) {
+                TripHistoryView(navigation: navigation, request: navigation.tripHistoryRequest)
+                    .id(navigation.tripHistoryRequest?.id)
+                    .routeGenerationFooter(navigation)
+            }
             Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
                 SettingsView()
                     .routeGenerationFooter(navigation)
@@ -37,10 +42,6 @@ struct ContentView: View {
             navigation.reloadRoutes()
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
-        .sheet(item: $navigation.tripHistoryRequest) { request in
-            TripHistoryView(navigation: navigation, request: request)
-                .routeGenerationFooter(navigation)
-        }
         .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
             if let drive = navigation.activeDrive {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,

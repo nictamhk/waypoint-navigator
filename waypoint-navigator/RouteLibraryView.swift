@@ -17,7 +17,7 @@ struct RouteLibraryView: View {
     @State private var mapWidth: CGFloat = 0
     @State private var mapLayout: [LibraryMapLayout.Line] = []
     @State private var mapStops: [NetworkMapStop] = []
-    @State private var expandedFamilies = Set<String>()
+    @State private var familyExpansion: [String: Bool] = [:]
     @State private var query = LibraryRouteQuery()
     @State private var showsNumberPad = false
     @State private var travelStatistics: [UUID: RouteTravelStatistics] = [:]
@@ -25,7 +25,7 @@ struct RouteLibraryView: View {
 
     private var matchingRoutes: [SavedRoute] { navigation.routes.filter(query.matches) }
     private var isLibraryVisible: Bool {
-        navigation.tab == .library && navigation.tripHistoryRequest == nil && !navigation.showsDrive
+        navigation.tab == .library && !navigation.showsDrive
     }
     private var isMapVisible: Bool {
         isLibraryVisible && navigation.libraryError == nil && !matchingRoutes.isEmpty
@@ -33,16 +33,9 @@ struct RouteLibraryView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                AppPageTitle("Route Library")
-                Button { navigation.openTripHistory() } label: {
-                    Label("Trip History", systemImage: "clock.arrow.circlepath")
-                        .frame(minHeight: 36)
-                }
-                .font(.subheadline.weight(.semibold))
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            AppPageTitle("Route Library")
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
 
             Group {
                 if let loadError = navigation.libraryError {
@@ -63,11 +56,11 @@ struct RouteLibraryView: View {
                                     if isMapVisible {
                                         MapReader { map in
                                                 routeMap(using: map, onSelect: { route in
-                                                    if !route.branchSuffix.isEmpty { expandedFamilies.insert(route.familyKey) }
+                                                    familyExpansion[route.familyKey] = true
                                                     pendingMapScrollID = route.id
                                                     selectRoute(route)
                                                     withAnimation(.easeInOut(duration: 0.25)) {
-                                                        list.scrollTo(route.id, anchor: .top)
+                                                        list.scrollTo(route.familyKey, anchor: .top)
                                                     }
                                                 }, onMapSettled: {
                                                     let id = pendingMapScrollID
@@ -118,6 +111,7 @@ struct RouteLibraryView: View {
                 showsNumberPad = true
             }
             .onChange(of: query) { _, _ in
+                familyExpansion.removeAll()
                 updateVisibleRoutes()
             }
             .onChange(of: locationManager.hasFix && locationManager.isAuthorized) { _, _ in
@@ -182,36 +176,9 @@ struct RouteLibraryView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityAddTraits(.isHeader)
                     }
-                    if let members = families[key], let first = members.first {
-                        let base = members.first { $0.branchSuffix.isEmpty }
-                        let head = base ?? first
-                        let branches = members.filter { !$0.branchSuffix.isEmpty }
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !branches.isEmpty {
-                                HStack {
-                                    RouteNumberChip(number: key, color: head.color)
-                                    Text(base?.name ?? key).font(.headline)
-                                    Spacer()
-                                    if let base { newBranchButton(base) }
-                                }
-                                Button {
-                                    if expandedFamilies.contains(key) { expandedFamilies.remove(key) }
-                                    else { expandedFamilies.insert(key) }
-                                } label: {
-                                    Label(branches.count == 1 ? "1 branch" : "\(branches.count) branches",
-                                          systemImage: expandedFamilies.contains(key) ? "chevron.down" : "chevron.right")
-                                }
-                                .font(.caption.weight(.semibold))
-                            }
-                            if let base, query.matches(base) {
-                                row(for: base, canBranch: branches.isEmpty)
-                            }
-                            if expandedFamilies.contains(key) || base == nil || !query.matches(head) {
-                                ForEach(branches.filter(query.matches)) { row(for: $0, canBranch: false) }
-                            }
-                        }
-                        .padding(8)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    if let members = families[key], !members.isEmpty {
+                        familyCard(key: key, members: members)
+                            .id(key)
                     }
                 }
             }
@@ -221,14 +188,77 @@ struct RouteLibraryView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    private func newBranchButton(_ base: SavedRoute) -> some View {
-        Button("New Branch", systemImage: "plus") { navigation.createBranch(of: base) }
-            .labelStyle(.iconOnly)
-            .disabled(RouteNumberParts(base.routeNumber).digits.isEmpty)
+    private func familyCard(key: String, members: [SavedRoute]) -> some View {
+        let base = members.first { $0.branchSuffix.isEmpty }
+        let branchCount = members.count(where: { !$0.branchSuffix.isEmpty })
+        let visibleMembers = members.filter(query.matches)
+        let isExpanded = familyExpansion[key] ?? (visibleMembers.count < members.count)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if let base, branchCount == 0 {
+                row(for: base)
+            } else if let heading = base ?? members.first {
+                RouteCardHeading(number: key, color: heading.color, title: Text(heading.name))
+                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 8) {
+                    Button {
+                        familyExpansion[key] = !isExpanded
+                    } label: {
+                        Label {
+                            familyDisclosureTitle(branchCount: branchCount, hasBase: base != nil)
+                        } icon: {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        }
+                        .frame(minHeight: 36)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+                    Spacer(minLength: 0)
+                    if let base {
+                        CreateBranchButton { navigation.createBranch(of: base) }
+                    }
+                }
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(visibleMembers) { route in
+                            row(for: route, memberTitle: memberTitle(for: route, base: base, familyName: heading.name))
+                            if route.id != visibleMembers.last?.id { Divider() }
+                        }
+                    }
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Color(uiColor: .separator)).frame(width: 1).allowsHitTesting(false)
+                    }
+                    .padding(.leading, 4)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func row(for route: SavedRoute, canBranch: Bool) -> some View {
-        SavedRouteCard(route: route, isSelected: selectedMapRouteID == route.id,
+    private func familyDisclosureTitle(branchCount: Int, hasBase: Bool) -> Text {
+        if hasBase { return branchCount == 1 ? Text("Base + 1 branch") : Text("Base + \(branchCount) branches") }
+        return branchCount == 1 ? Text("1 branch") : Text("\(branchCount) branches")
+    }
+
+    private func memberTitle(for route: SavedRoute, base: SavedRoute?, familyName: String) -> Text {
+        if route.id == base?.id { return Text("Base route") }
+        if let qualifier = route.branchNames?.forward.trimmingCharacters(in: .whitespacesAndNewlines),
+           !qualifier.isEmpty {
+            return Text(qualifier)
+        }
+        if route.name == familyName { return Text("Branch") }
+        if !familyName.isEmpty, route.name.hasPrefix(familyName + " ") {
+            return Text(route.name.dropFirst(familyName.count).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return Text(route.name)
+    }
+
+    private func row(for route: SavedRoute, memberTitle: Text? = nil) -> some View {
+        SavedRouteCard(route: route, memberTitle: memberTitle, isSelected: selectedMapRouteID == route.id,
                        travelStatistics: travelStatistics[route.id],
                        travelStatisticsUnavailable: travelStatisticsUnavailable,
                        onHistory: { navigation.openTripHistory(for: route) },
@@ -236,7 +266,8 @@ struct RouteLibraryView: View {
                        onEdit: { navigation.edit(route) },
                        onReverse: { navigation.edit(route, reversed: true) },
                        onDrive: { navigation.startDrive(route, reversed: $0) },
-                       onBranch: canBranch && !RouteNumberParts(route.routeNumber).digits.isEmpty ? { navigation.createBranch(of: route) } : nil,
+                       onBranch: memberTitle == nil && !RouteNumberParts(route.routeNumber).digits.isEmpty
+                           ? { navigation.createBranch(of: route) } : nil,
                        onDelete: { routePendingDeletion = route; isConfirmingDelete = true })
             .id(route.id)
     }
@@ -739,8 +770,40 @@ enum LibraryMapLayout {
     }
 }
 
-struct SavedRouteCard: View {
+private struct RouteCardHeading: View {
+    let number: String
+    let color: SavedRouteColor
+    let title: Text
+    var isMember = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            RouteNumberChip(number: number, color: color, compact: isMember)
+                .layoutPriority(1)
+            title
+                .font(isMember ? .subheadline.weight(.semibold) : .title3.bold())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct CreateBranchButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Create a Branch", systemImage: "arrow.triangle.branch")
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+private struct SavedRouteCard: View {
     let route: SavedRoute
+    let memberTitle: Text?
     var isSelected = false
     let travelStatistics: RouteTravelStatistics?
     let travelStatisticsUnavailable: Bool
@@ -764,30 +827,17 @@ struct SavedRouteCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                RouteNumberChip(number: route.routeNumber, color: route.color)
-                Text(route.name)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let onBranch { Button("New Branch", systemImage: "plus", action: onBranch).labelStyle(.iconOnly) }
-            }
-            HStack(spacing: 16) {
-                directionMenu(drive: false)
-                directionMenu(drive: true)
-                Button("Trip History", systemImage: "clock.arrow.circlepath", action: onHistory)
-                    .labelStyle(.iconOnly)
-                Spacer()
-                routeActions
-            }
+            RouteCardHeading(number: route.routeNumber, color: route.color,
+                             title: memberTitle ?? Text(route.name), isMember: memberTitle != nil)
 
-            HStack(spacing: 5) {
-                Text(route.reverseDirection?.destinationName ?? origin).lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(route.reverseDirection?.destinationName ?? origin)
                 Text(isOneWay ? "→" : "↔").foregroundStyle(.secondary)
                     .accessibilityLabel(isOneWay ? "toward" : "to and from")
-                Text(destination).lineLimit(1)
+                Text(destination)
             }
             .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
 
             if isOneWay {
@@ -796,7 +846,8 @@ struct SavedRouteCard: View {
                 Text("\(count) reverse stops need review").font(.caption).foregroundStyle(.orange)
             }
 
-            DisclosureGroup(isExpanded: $isWaypointListExpanded) {
+            statisticsRow
+            if isWaypointListExpanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, waypoint in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -806,28 +857,11 @@ struct SavedRouteCard: View {
                         }
                     }
                 }
-                .padding(.top, 4)
-            } label: {
-                Text("\(route.drivingLegs.reduce(0) { $0 + $1.distance } / 1000, specifier: "%.1f") km · \(plannedDurationLabel) · \(route.waypoints.count) waypoints")
+                .font(.caption)
             }
-            .font(.caption)
 
-            Button(action: onHistory) {
-                Label {
-                    Text(historySummary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .frame(minHeight: 32)
-            }
-            .font(.caption.weight(.medium))
-            .buttonStyle(.borderless)
-            .accessibilityHint("Opens trip history for this route")
+            actionRow
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
         .overlay {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(isSelected ? route.color.swiftUIColor : Color.clear, lineWidth: 2)
@@ -839,13 +873,68 @@ struct SavedRouteCard: View {
         .accessibilityAction(named: Text("Show route on map"), onSelect)
     }
 
-    private var historySummary: String {
-        if travelStatisticsUnavailable { return "Trip history · Statistics unavailable" }
-        guard let travelStatistics else { return "0 trips · Never travelled" }
+    private var statisticsRow: some View {
+        let distance = route.drivingLegs.reduce(0) { $0 + $1.distance }
+        let count = route.waypoints.count
+        return HStack(spacing: 8) {
+            RouteFact(value: Text("\(distance / 1_000, specifier: "%.1f") km"), icon: "ruler", name: "Distance")
+            RouteFact(value: Text(plannedDurationLabel), icon: "clock", name: "Planned duration")
+            Button {
+                isWaypointListExpanded.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Label("\(count) stops", systemImage: "mappin.circle")
+                        .labelStyle(.titleAndIcon)
+                    Image(systemName: isWaypointListExpanded ? "chevron.down" : "chevron.right")
+                        .fontWeight(.semibold)
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isWaypointListExpanded ? "Hide waypoints" : "Show waypoints")
+            .accessibilityValue(Text("\(count) stops"))
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 5) {
+            directionMenu(drive: true)
+            directionMenu(drive: false)
+            Button(action: onHistory) {
+                HStack(spacing: 6) {
+                    actionIcon("clock.arrow.circlepath")
+                    historySummary
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Trip History")
+            .accessibilityValue(historySummary)
+            Spacer(minLength: 0)
+            routeActions
+        }
+    }
+
+    private var historySummary: Text {
+        if travelStatisticsUnavailable { return Text("Statistics unavailable") }
+        guard let travelStatistics else { return Text("0 trips · Never travelled") }
         let count = travelStatistics.count
-        let countLabel = count == 1 ? "1 trip" : "\(count) trips"
         let date = travelStatistics.lastTravelledAt.formatted(.dateTime.day().month(.abbreviated).year())
-        return "\(countLabel) · Last travelled \(date)"
+        return count == 1 ? Text("1 trip · \(date)") : Text("\(count) trips · \(date)")
+    }
+
+    private func actionIcon(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.subheadline.weight(.semibold))
+            .frame(width: 32, height: 32)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     private func directionMenu(drive: Bool) -> some View {
@@ -855,19 +944,28 @@ struct SavedRouteCard: View {
                 Button("→ \(reverse.destinationName ?? origin)") { if drive { onDrive(true) } else { onReverse() } }
             }
         } label: {
-            Label(drive ? "Drive" : "Edit", systemImage: drive ? "car.fill" : "pencil")
-                .labelStyle(.iconOnly).frame(minWidth: 32, minHeight: 32)
+            if drive {
+                Image(systemName: "car.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .modifier(RouteActionSurface(prominent: true))
+            } else {
+                actionIcon("pencil")
+            }
         }
+        .accessibilityLabel(drive ? "Drive" : "Edit")
     }
 
     private var routeActions: some View {
         Menu {
+            if let onBranch {
+                Button("Create a Branch", systemImage: "arrow.triangle.branch", action: onBranch)
+            }
             if isOneWay { Button("Calculate Reverse", action: onReverse) }
             Button("Delete Route", systemImage: "trash", role: .destructive, action: onDelete)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.headline)
-                .frame(minWidth: 32, minHeight: 32)
+                .frame(minWidth: 30, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("More actions for route \(route.routeNumber)")

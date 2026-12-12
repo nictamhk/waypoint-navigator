@@ -5,8 +5,6 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
-    @State private var cache: OSMCache.Usage?
-    @State private var cacheRevision = 0
 
     var body: some View {
         NavigationStack {
@@ -24,30 +22,76 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    LabeledContent("Storage used", value: cache.map {
-                        ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)
-                    } ?? "—")
-                    LabeledContent("Cached responses", value: cache.map { $0.responses.formatted() } ?? "—")
-                    LabeledContent("Cached areas", value: cache.map { $0.areaCells.formatted() } ?? "—")
-                    TimelineView(.periodic(from: .now, by: 60)) { time in
-                        LabeledContent("Next expiry", value: expiry(at: time.date))
-                    }
-                    LabeledContent("Retention", value: "\(OSMCache.retentionDays) days")
                     NavigationLink {
-                        OSMCacheCoverageView()
+                        OSMCacheSettingsView()
                     } label: {
-                        Label("Cache Coverage", systemImage: "map")
+                        Label("OpenStreetMap Cache", systemImage: "externaldrive")
                     }
-                } header: {
-                    Text("OSM Cache")
-                } footer: {
-                    Text("Missing data for the area around you downloads automatically on Wi-Fi. OpenStreetMap data is used for finding stops and naming exits.")
                 }
                 Section("Audio") {
                     NavigationLink("Announcements") { AnnouncementSettingsView() }
                 }
             }
             .navigationTitle("Settings")
+        }
+    }
+}
+
+private struct OSMCacheSettingsView: View {
+    @State private var cache: OSMCache.Usage?
+    @State private var cacheRevision = 0
+    @State private var isConfirmingClear = false
+    @State private var isClearing = false
+    @State private var clearError: String?
+
+    var body: some View {
+        Form {
+            Section("Storage") {
+                LabeledContent("Storage used", value: cache.map { formattedBytes($0.storageBytes) } ?? "—")
+                LabeledContent("Storage limit", value: formattedBytes(OSMCache.maximumStorageBytes))
+                LabeledContent("Cached responses", value: cache.map { $0.responses.formatted() } ?? "—")
+                LabeledContent("Cached areas", value: cache.map { $0.areaCells.formatted() } ?? "—")
+                TimelineView(.periodic(from: .now, by: 60)) { time in
+                    LabeledContent("Next expiry", value: expiry(at: time.date))
+                }
+                LabeledContent("Retention", value: "\(OSMCache.retentionDays) days")
+                NavigationLink {
+                    OSMCacheCoverageView()
+                } label: {
+                    Label("Cache Coverage", systemImage: "map")
+                }
+            }
+            Section {
+                LabeledContent("Mobile cache data in the last 24 hours", value: cache.map { formattedBytes($0.mobileBytes) } ?? "—")
+                LabeledContent("Mobile download limit", value: formattedBytes(OSMCache.mobileDownloadLimit))
+            } header: {
+                Text("Automatic Downloads")
+            } footer: {
+                Text("Nearby OpenStreetMap data downloads when you open the app, starting with areas closest to you and extending up to 20 km. Automatic downloads pause on mobile data when they reach the limit.")
+            }
+            Section {
+                Button("Clear Cache", systemImage: "trash", role: .destructive) { isConfirmingClear = true }
+                    .disabled(isClearing)
+            }
+        }
+        .navigationTitle("OpenStreetMap Cache")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Clear OpenStreetMap cache?", isPresented: $isConfirmingClear, titleVisibility: .visible) {
+            Button("Clear Cache", role: .destructive) {
+                isClearing = true
+                Task {
+                    defer { isClearing = false }
+                    do { try await OSMCachePrefetcher.shared.clear() }
+                    catch { clearError = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("This removes downloaded OpenStreetMap data. Nearby downloads will resume the next time you open the app.")
+        }
+        .alert("Could Not Clear Cache", isPresented: Binding(get: { clearError != nil }, set: { if !$0 { clearError = nil } })) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(clearError ?? "")
         }
         .task(id: cacheRevision) {
             let usage = await Task.detached(priority: .utility) { OSMCache.usage() }.value
@@ -56,6 +100,10 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: OSMCachePrefetcher.cacheChanged)) { _ in
             cacheRevision += 1
         }
+    }
+
+    private func formattedBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
     }
 
     private func expiry(at date: Date) -> String {
@@ -81,7 +129,7 @@ private struct OSMCacheCoverageView: View {
             if coverage.isEmpty {
                 if loaded {
                     ContentUnavailableView("No Cached Areas", systemImage: "map",
-                                           description: Text("Nearby areas will appear here after a Wi-Fi download."))
+                                           description: Text("Nearby areas will appear here after an automatic download."))
                 } else {
                     ProgressView()
                 }

@@ -12,40 +12,50 @@ final class OSMCachePrefetcher {
     nonisolated static let cacheChanged = Notification.Name("WaypointOSMCacheChanged")
     private let log = Logger(subsystem: "WaypointNavigator", category: "OSMCache")
     private let network = NWPathMonitor()
-    private var onWiFi = false
+    private enum Connection: Sendable { case offline, unmetered, mobile }
+
+    private var connection = Connection.offline
     private var isActive = false
     private var target: GeoCoordinate?
     private var check: Task<Void, Never>?
     private var shouldRecheck = false
+    private var clearedThisActivation = false
+    private var isClearing = false
 
     private init() {
         network.pathUpdateHandler = { [weak self] path in
-            let eligible = path.status == .satisfied && path.usesInterfaceType(.wifi)
-                && !path.isExpensive && !path.isConstrained
+            let connection: Connection
+            if path.status != .satisfied || path.isConstrained {
+                connection = .offline
+            } else if path.isExpensive || path.usesInterfaceType(.cellular) {
+                connection = .mobile
+            } else {
+                connection = .unmetered
+            }
             Task { @MainActor [weak self] in
-                guard let self, onWiFi != eligible else { return }
-                onWiFi = eligible
-                if eligible {
-                    schedule()
-                } else {
-                    shouldRecheck = false
-                    check?.cancel()
-                }
+                guard let self, self.connection != connection else { return }
+                self.connection = connection
+                shouldRecheck = false
+                check?.cancel()
+                schedule()
             }
         }
         network.start(queue: DispatchQueue(label: "WaypointNavigator.OSMCacheNetwork"))
     }
 
     func setActive(_ active: Bool) {
+        guard isActive != active else { return }
         isActive = active
-        target = nil
-        shouldRecheck = false
         if active {
-            // Expire old files even offline or while waiting for a location fix.
+            clearedThisActivation = false
             Task {
                 await Task.detached(priority: .utility) { OSMCache.prune() }.value
                 notifyCacheChanged()
             }
+        } else {
+            target = nil
+            shouldRecheck = false
+            // An in-progress download may finish during the short background task.
         }
     }
 
@@ -60,29 +70,41 @@ final class OSMCachePrefetcher {
         check?.cancel()
     }
 
+    func clear() async throws {
+        isClearing = true
+        clearedThisActivation = true
+        shouldRecheck = false
+        check?.cancel()
+        defer {
+            isClearing = false
+            notifyCacheChanged()
+            schedule()
+        }
+        try await Task.detached(priority: .utility) { try OSMCache.clear() }.value
+    }
+
     private func schedule() {
-        guard isActive, onWiFi, let target else { return }
+        guard isActive, !isClearing, !clearedThisActivation, connection != .offline, let target else { return }
         guard check == nil else {
             shouldRecheck = true
             return
         }
+        let allowsMobileData = connection == .mobile
         check = Task(priority: .utility) {
-            let cells = await Task.detached(priority: .utility) { OSMCache.missingCells(near: target) }.value
-            if !Task.isCancelled, !cells.isEmpty, isActive, onWiFi {
-                await download(cells)
+            defer {
                 notifyCacheChanged()
+                check = nil
+                if shouldRecheck {
+                    shouldRecheck = false
+                    schedule()
+                }
             }
-            check = nil
-            if shouldRecheck {
-                shouldRecheck = false
-                schedule()
-            }
+            guard !Task.isCancelled else { return }
+            await download(near: target, allowsMobileData: allowsMobileData)
         }
     }
 
-    private func download(_ cells: [OSMAreaCell]) async {
-        // A multi-request import can finish during iOS's short background execution window.
-        // Any cells still missing after suspension are checked again when the app opens.
+    private func download(near target: GeoCoordinate, allowsMobileData: Bool) async {
         let background = UIApplication.shared.beginBackgroundTask(withName: "Nearby OpenStreetMap cache") { [weak self] in
             self?.check?.cancel()
         }
@@ -90,8 +112,12 @@ final class OSMCachePrefetcher {
             if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
         do {
-            let bytes = try await OpenPlanetData.cache(cells)
-            log.info("OpenPlanetData cache request finished after transferring \(bytes, privacy: .public) bytes.")
+            let bytes = try await OpenPlanetData.cacheNearby(target, allowsMobileData: allowsMobileData)
+            if bytes > 0 {
+                log.info("OpenPlanetData cached nearby areas after transferring \(bytes, privacy: .public) bytes.")
+            }
+        } catch OpenPlanetData.ImportError.mobileLimitReached {
+            log.info("OpenStreetMap automatic downloads reached the mobile data limit.")
         } catch {
             if !Task.isCancelled {
                 log.error("OpenPlanetData import failed: \(String(describing: error), privacy: .public)")
@@ -112,9 +138,11 @@ struct OSMCacheOnOpen: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: scenePhase, initial: true) { _, phase in
-                OSMCachePrefetcher.shared.setActive(phase == .active)
-                if phase == .active {
+                if phase == .background {
                     checked = false
+                    OSMCachePrefetcher.shared.setActive(false)
+                } else if phase == .active {
+                    OSMCachePrefetcher.shared.setActive(true)
                     check()
                 }
             }

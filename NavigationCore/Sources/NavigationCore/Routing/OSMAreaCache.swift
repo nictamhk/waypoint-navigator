@@ -113,6 +113,8 @@ public enum OSMCache {
 
     public struct Usage: Sendable {
         public let bytes: Int64
+        public let storageBytes: Int64
+        public let mobileBytes: Int64
         public let responses: Int
         public let areaCells: Int
         public let expiredResponses: Int
@@ -120,19 +122,47 @@ public enum OSMCache {
     }
 
     public static let retentionDays = 30
+    public static let maximumStorageBytes: Int64 = 500_000_000
+    public static let mobileDownloadLimit: Int64 = 64_000_000
+    public static let nearbyRadius = 20_000.0
     public static let maximumAreaResponseBytes: Int64 = 16 * 1024 * 1024
     private static let store = OSMCacheStore.local
 
     public static func usage(now: Date = .now) -> Usage {
-        (try? store.usage(now: now)) ?? Usage(bytes: 0, responses: 0, areaCells: 0, expiredResponses: 0, nextExpiry: nil)
+        (try? store.usage(now: now)) ?? Usage(bytes: 0, storageBytes: 0, mobileBytes: 0,
+                                             responses: 0, areaCells: 0, expiredResponses: 0, nextExpiry: nil)
     }
 
     public static func missingCells(near location: GeoCoordinate, now: Date = .now) -> [OSMAreaCell] {
-        guard let bounds = OSMBounds.around(location, location, padding: 5_000),
-              let needed = OSMAreaCell.covering(bounds, limit: 36) else { return [] }
-        return needed.subtracting(availableCells(now: now)).sorted {
-            ($0.row, $0.column) < ($1.row, $1.column)
-        }
+        let available = availableCells(now: now)
+        return nearbyCells(around: location).filter { !available.contains($0) }
+    }
+
+    static func nearbyCells(around location: GeoCoordinate) -> [OSMAreaCell] {
+        guard let bounds = OSMBounds.around(location, location, padding: nearbyRadius),
+              let cells = OSMAreaCell.covering(bounds, limit: 256) else { return [] }
+        return cells.compactMap { cell -> (cell: OSMAreaCell, distance: Double)? in
+            let bounds = cell.bounds
+            guard bounds.south >= -85.05, bounds.north <= 85.05 else { return nil }
+            let centre = (bounds.west + bounds.east) / 2
+            let longitude = centre + (location.longitude - centre).remainder(dividingBy: 360)
+            let closest = GeoCoordinate(latitude: min(max(location.latitude, bounds.south), bounds.north),
+                                        longitude: min(max(longitude, bounds.west), bounds.east))
+            let wrappedLocation = GeoCoordinate(latitude: location.latitude, longitude: longitude)
+            let distance = wrappedLocation.distance(to: closest)
+            return distance <= nearbyRadius ? (cell, distance) : nil
+        }.sorted {
+            if $0.distance != $1.distance { return $0.distance < $1.distance }
+            return ($0.cell.row, $0.cell.column) < ($1.cell.row, $1.cell.column)
+        }.map(\.cell)
+    }
+
+    public static func clear() throws { try store.clear() }
+
+    static func generation() throws -> Int64 { try store.generation() }
+
+    static func reserveMobileDownload(bytes: Int, generation: Int64) throws -> Bool {
+        try store.reserveMobileDownload(bytes: Int64(bytes), generation: generation, now: .now)
     }
 
     public static func coverage(now: Date = .now) -> [Coverage] {
@@ -155,14 +185,16 @@ public enum OSMCache {
         try? store.response(key: key, kind: .query, now: .now)
     }
 
-    static func storeQueryResponse(_ data: Data, key: String) {
-        try? store.put(data, key: key, kind: .query, fetchedAt: .now)
+    static func storeQueryResponse(_ data: Data, key: String, generation: Int64, mobileBytes: Int64) {
+        try? store.put(data, key: key, kind: .query, fetchedAt: .now, generation: generation, mobileBytes: mobileBytes)
     }
 
-    static func storeAreaData(_ data: Data, for cell: OSMAreaCell, profile: AreaProfile = .regular) throws {
+    static func storeAreaData(_ data: Data, for cell: OSMAreaCell, profile: AreaProfile = .regular,
+                              generation: Int64, preserving: Set<String> = []) throws {
         guard data.count <= maximumAreaResponseBytes else { throw OSMFeatureProviderError.invalidResponse }
         _ = try OSMFeatureProvider.responseElements(data)
-        try store.put(data, key: profile.key(for: cell), kind: .area, fetchedAt: .now)
+        try store.put(data, key: profile.key(for: cell), kind: .area, fetchedAt: .now,
+                      generation: generation, preserving: preserving)
     }
 
     public static func prune(now: Date = .now) {

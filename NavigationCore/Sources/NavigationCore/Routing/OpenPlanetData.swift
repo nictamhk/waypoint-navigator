@@ -7,13 +7,32 @@ public enum OpenPlanetData {
     private static let endpoint = URL(string: "https://download.openplanetdata.com/osm/planet/gob/v1/planet-latest.osm.gob")!
     private static let maximumImportBytes = 64 * 1024 * 1024
 
-    enum ImportError: Error {
+    public enum ImportError: Error {
         case invalidArchive
         case invalidRangeResponse
         case importTooLarge
+        case mobileLimitReached
     }
 
-    /// A download reports bytes transferred, including the shared catalog and metadata.
+    /// Cache missing cells in order of distance. Keep the nearby cells already
+    /// stored if this download reaches the device storage limit.
+    @discardableResult
+    public static func cacheNearby(_ location: GeoCoordinate, allowsMobileData: Bool) async throws -> Int {
+        let generation = try OSMCache.generation()
+        let nearby = OSMCache.nearbyCells(around: location)
+        let available = OSMCache.availableCells()
+        let missing = nearby.filter { !available.contains($0) }
+        let preserving = Set(nearby.map(\.identifier))
+        return try await download(missing, maximumBytes: .max, allowsMobileData: allowsMobileData) { length in
+            if allowsMobileData, try !OSMCache.reserveMobileDownload(bytes: length, generation: generation) {
+                throw ImportError.mobileLimitReached
+            }
+        } store: { data, cell in
+            try OSMCache.storeAreaData(data, for: cell, generation: generation, preserving: preserving)
+        }
+    }
+
+    /// Reports bytes transferred, including the archive catalog and metadata.
     @discardableResult
     public static func cache(_ cells: [OSMAreaCell]) async throws -> Int {
         try await cache(cells, profile: .regular)
@@ -21,13 +40,16 @@ public enum OpenPlanetData {
 
     @discardableResult
     static func cache(_ cells: [OSMAreaCell], profile: OSMCache.AreaProfile) async throws -> Int {
-        try await download(cells, profile: profile) { data, cell in
-            try OSMCache.storeAreaData(data, for: cell, profile: profile)
+        let generation = try OSMCache.generation()
+        return try await download(cells, profile: profile) { data, cell in
+            try OSMCache.storeAreaData(data, for: cell, profile: profile, generation: generation)
         }
     }
 
-    static func download(_ cells: [OSMAreaCell], profile: OSMCache.AreaProfile = .regular,
-                         store: (Data, OSMAreaCell) throws -> Void) async throws -> Int {
+    private static func download(_ cells: [OSMAreaCell], profile: OSMCache.AreaProfile = .regular,
+                                 maximumBytes: Int = maximumImportBytes, allowsMobileData: Bool = false,
+                                 beforeRead: (Int) throws -> Void = { _ in },
+                                 store: (Data, OSMAreaCell) throws -> Void) async throws -> Int {
         var seen = Set<OSMAreaCell>()
         let supported = cells.filter {
             abs($0.bounds.south) <= 85.05 && abs($0.bounds.north) <= 85.05 && seen.insert($0).inserted
@@ -35,8 +57,8 @@ public enum OpenPlanetData {
             .map { ($0, ProjectedBox($0.bounds)) }
         guard !supported.isEmpty else { return 0 }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.allowsCellularAccess = false
-        configuration.allowsExpensiveNetworkAccess = false
+        configuration.allowsCellularAccess = allowsMobileData
+        configuration.allowsExpensiveNetworkAccess = allowsMobileData
         configuration.allowsConstrainedNetworkAccess = false
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 30
@@ -46,8 +68,11 @@ public enum OpenPlanetData {
 
         var etag: String?
         var fileLength: Int?
+        var transferred = 0
         func read(_ start: Int, _ length: Int) async throws -> Data {
             try Task.checkCancellation()
+            guard length <= maximumBytes - transferred else { throw ImportError.importTooLarge }
+            try beforeRead(length)
             let end = start + length - 1
             var request = URLRequest(url: endpoint)
             request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
@@ -63,6 +88,7 @@ public enum OpenPlanetData {
                   total > end, fileLength == nil || fileLength == total else { throw ImportError.invalidRangeResponse }
             etag = validator
             fileLength = total
+            transferred += data.count
             return data
         }
 
@@ -70,7 +96,6 @@ public enum OpenPlanetData {
         let catalog = try Catalog(header)
         let tail = try await read(64, catalog.catalogSize - 64 + catalog.metadataSize)
         let tiles = try catalog.tiles(header: header, tail: tail, fileLength: fileLength ?? 0)
-        var size = header.count + tail.count
         var features = Dictionary(uniqueKeysWithValues: supported.map { ($0.0, [FeatureKey: CacheFeature]()) })
         var remaining = Dictionary(uniqueKeysWithValues: supported.map { ($0.0, 0) })
         let ranks = Dictionary(uniqueKeysWithValues: supported.enumerated().map { ($0.element.0, $0.offset) })
@@ -89,17 +114,27 @@ public enum OpenPlanetData {
             do {
                 let data = try JSONEncoder().encode(CacheResponse(elements: Array(objects.values)))
                 try store(data, cell)
+            } catch let error as OSMCacheStore.WriteError {
+                throw error
             } catch {
                 // An unusually dense cell must not prevent adjacent cells from being stored.
                 writeError = error
             }
         }
 
-        for (cell, _) in supported where remaining[cell] == 0 { try saveCompletedCell(cell) }
+        // Some tiles cover several cells. Publish a cell only after all of
+        // its tiles and all nearer cells have finished.
+        var nextCell = 0
+        func publishReadyCells() throws {
+            while nextCell < supported.count, remaining[supported[nextCell].0] == 0 {
+                try saveCompletedCell(supported[nextCell].0)
+                nextCell += 1
+            }
+        }
+
+        try publishReadyCells()
         for (tile, tileCells, _) in work {
             try Task.checkCancellation()
-            size += tile.length
-            guard size <= maximumImportBytes else { throw ImportError.importTooLarge }
             let compressed = try await read(tile.offset, tile.length)
             var decoder = TileDecoder(data: try unpack(compressed), tile: tile.tile,
                                       globalStrings: tiles.strings, targetBoxes: tileCells.map(\.1), profile: profile)
@@ -108,15 +143,11 @@ public enum OpenPlanetData {
                     features[cell]?[FeatureKey(type: feature.type, id: feature.id)] = feature
                 }
             }
-            // Publish only whole cells, so a timeout can keep the completed portion without
-            // advertising partial coverage to the fallback planner.
-            for (cell, _) in tileCells {
-                remaining[cell, default: 0] -= 1
-                if remaining[cell] == 0 { try saveCompletedCell(cell) }
-            }
+            for (cell, _) in tileCells { remaining[cell, default: 0] -= 1 }
+            try publishReadyCells()
         }
         if let writeError { throw writeError }
-        return size
+        return transferred
     }
 
     private final class RangeDelegate: NSObject, URLSessionDataDelegate {
