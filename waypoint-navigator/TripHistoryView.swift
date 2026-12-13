@@ -318,7 +318,7 @@ struct TripHistoryView: View {
                     .font(.headline)
             }
             if let destination = trip.destination, !trip.name.isEmpty, destination != trip.name {
-                Text("Toward \(destination)").font(.subheadline)
+                Text("Towards \(destination)").font(.subheadline)
             }
             HStack {
                 Text(trip.startedAt, style: .time)

@@ -55,22 +55,22 @@
         }
       }
     },
-    "%@ • %@ in view" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ • %2$@ in view"
-          }
-        }
-      }
-    },
     "%@ | %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@ | %2$@"
+          }
+        }
+      }
+    },
+    "%@ | %@ in view" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ | %2$@ in view"
           }
         }
       }
@@ -622,6 +622,12 @@
         }
       }
     },
+    "Hello" : {
+
+    },
+    "Hello, %@" : {
+
+    },
     "Hide waypoints" : {
 
     },
@@ -751,7 +757,7 @@
     "Nearby areas will appear here after an automatic download." : {
 
     },
-    "Nearby network" : {
+    "Nearby Network" : {
 
     },
     "Nearby OpenStreetMap data downloads when you open the app, starting with areas closest to you and extending up to 20 km. Automatic downloads pause on mobile data when they reach the limit." : {
@@ -1200,7 +1206,7 @@
     "toward" : {
 
     },
-    "Toward %@" : {
+    "Towards %@" : {
 
     },
     "Travel time %@" : {
@@ -1257,9 +1263,6 @@
     "Waypoint List" : {
 
     },
-    "Waypoint Navigator" : {
-
-    },
     "Waypoint timing legend" : {
 
     },
@@ -1267,6 +1270,9 @@
 
     },
     "Welcome aboard" : {
+
+    },
+    "Where are we going today?" : {
 
     },
     "Within ±%lld min (rounded)" : {

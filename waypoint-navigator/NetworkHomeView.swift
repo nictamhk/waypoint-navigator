@@ -43,9 +43,32 @@ struct NetworkHomeView: View {
         GeometryReader { viewport in
             let horizontalInset: CGFloat = 16
             let chipWidth = max(1, viewport.size.width - 2 * (horizontalInset + homeHorizontalPadding))
+            
+            /*
             VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 8) {
                     AppPageTitle("Waypoint Navigator")
+                    networkCard
+                    homeActions
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                cardArea(chipWidth: chipWidth)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+            }
+            .padding(.horizontal, horizontalInset)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+             */
+            
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(greeting)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        AppPageTitle("Where are we going today?")
+                    }
                     networkCard
                     homeActions
                 }
@@ -207,7 +230,7 @@ struct NetworkHomeView: View {
                 refreshMapPreview()
             }
             .overlay(alignment: .topLeading) {
-                Text("Nearby network")
+                Text("Nearby Network")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -215,7 +238,7 @@ struct NetworkHomeView: View {
                     .padding(8)
                     .allowsHitTesting(false)
             }
-            Text("\(routes) • \(stops) in view")
+            Text("\(routes) | \(stops) in view")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -226,6 +249,12 @@ struct NetworkHomeView: View {
         .clipShape(RoundedRectangle(cornerRadius: 15))
     }
 
+    private var greeting: LocalizedStringKey {
+        let name = DrivePreferences.defaultDriver
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Hello" : "Hello, \(name)"
+    }
+    
     private var homeActions: some View {
         HStack(spacing: 8) {
             Button(action: navigation.openRouteSearch) {
@@ -250,8 +279,9 @@ struct NetworkHomeView: View {
 
     private func homeActionLabel(_ title: LocalizedStringKey, icon: String, prominent: Bool) -> some View {
         Label(title, systemImage: icon)
-            .font(.subheadline.weight(.semibold))
+            .font(.title3.weight(.semibold)) // was .subheadline
             .multilineTextAlignment(.center)
+            .minimumScaleFactor(0.85)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
             .modifier(RouteActionSurface(prominent: prominent))
@@ -260,7 +290,7 @@ struct NetworkHomeView: View {
     private func startsHereCard(limit: Int, compact: Bool) -> some View {
         let starts = matches.starts
         let visibleStarts = showsAllStarts ? starts[...] : starts.prefix(limit)
-        return HomeCard("Starts Here", compact: compact, accessory: {
+        return HomeCard("Routes Starting Here", compact: compact, accessory: {
             if showsAllStarts || starts.count > limit {
                 Button {
                     showsAllStarts.toggle()
