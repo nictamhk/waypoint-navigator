@@ -3,13 +3,41 @@ import NavigationCore
 
 enum AnnouncementKind: Equatable {
     case welcome, nextStop, reminder, terminus, detour, recovery, manual, preset(Int)
+    case layover(minutes: Int), departShortly
+
+    var isStopover: Bool {
+        switch self {
+        case .layover, .departShortly: true
+        default: false
+        }
+    }
+}
+
+/// A departure needs confirmed forward progress as well as sustained movement.
+struct DepartureEvidence {
+    static let minimumSpeed = 5.0 / 3.6
+    static let minimumDistance = 30.0
+    private var movingSince: Date?
+    private var previousFix: Date?
+
+    mutating func observe(time: Date, progress: Double, speed: Double?) -> Bool {
+        if let previousFix, !(0...5).contains(time.timeIntervalSince(previousFix)) { movingSince = nil }
+        previousFix = time
+        guard let speed, speed > Self.minimumSpeed else {
+            movingSince = nil
+            return false
+        }
+        let start = movingSince ?? time
+        movingSince = start
+        return progress >= Self.minimumDistance && time.timeIntervalSince(start) >= 3
+    }
 }
 
 /// Decisions consume the session's confirmed next stop and timetable. Times are fix timestamps.
 struct AnnouncementEngine {
     static let terminusLeadTime: TimeInterval = 30
 
-    private var movingSince: Date?
+    private var departure = DepartureEvidence()
     private var previousFix: Date?
     private var welcomed = false
     private var detouring = false
@@ -25,7 +53,7 @@ struct AnnouncementEngine {
     private var eligible = false
 
     mutating func suspend() {
-        movingSince = nil
+        departure = DepartureEvidence()
         previousFix = nil
         detourSince = nil
     }
@@ -38,7 +66,7 @@ struct AnnouncementEngine {
         if let previousFix, !(0...5).contains(time.timeIntervalSince(previousFix)) { suspend() }
         previousFix = time
         if offRoute {
-            movingSince = nil
+            departure = DepartureEvidence()
             detourSince = detourSince ?? time
             if (welcomed || calledStop != nil), !detourCalled, let detourSince, time.timeIntervalSince(detourSince) > 60 {
                 detourCalled = true
@@ -58,16 +86,11 @@ struct AnnouncementEngine {
                 lastRecovery = (stop.index, time)
             }
         }
-        if progress <= 30 { observedOrigin = true }
-        if !welcomed && observedOrigin {
-            if let speed, speed > 5.0 / 3.6 {
-                movingSince = movingSince ?? time
-                if progress >= 30, let movingSince, time.timeIntervalSince(movingSince) >= 3 {
-                    welcomed = true
-                    calls = [.welcome, .nextStop]
-                    calledStop = stop.index
-                }
-            } else { movingSince = nil }
+        if progress <= DepartureEvidence.minimumDistance { observedOrigin = true }
+        if !welcomed, observedOrigin, departure.observe(time: time, progress: progress, speed: speed) {
+            welcomed = true
+            calls = [.welcome, .nextStop]
+            calledStop = stop.index
         }
         if target != stop.index {
             target = stop.index
@@ -161,6 +184,11 @@ struct AnnouncementContent {
                     values["destination"] = name(snapshot.waypoints.count - 1)
                 case .detour:
                     message = .detour
+                case .layover(let minutes):
+                    message = .layover
+                    values["minutes"] = minutes.formatted(.number.locale(Locale(identifier: voice)))
+                case .departShortly:
+                    message = .departShortly
                 case .preset(let i):
                     guard AnnouncementMessage.presets.indices.contains(i) else { return [] }
                     message = AnnouncementMessage.presets[i]

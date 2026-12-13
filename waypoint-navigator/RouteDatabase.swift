@@ -22,12 +22,14 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 6, schema: Self.schema) { version in
+        try db.initialize(version: 8, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
             if version < 3 { try db.script(Self.tripHistorySchema) }
             if version < 4 { try db.script(Self.directionOptionsUpgrade) }
             if version < 5 { try db.script(Self.branchSchema) }
-            try backfillPlanDistances(in: db)
+            if version < 6 { try backfillPlanDistances(in: db) }
+            if version < 7 { try db.script(Self.specialRouteNumberSchema) }
+            if version < 8 { try db.script(Self.branchNameOverridesUpgrade) }
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
@@ -152,7 +154,8 @@ struct RouteDatabase: Sendable {
             SELECT r.id, r.number, r.name, r.saved_at, r.reverse_failure,
                    COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
                    COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha),
-                   COALESCE(base.name, b.base_name), b.forward_qualifier, b.reverse_qualifier
+                   COALESCE(base.name, b.base_name), b.forward_qualifier, b.reverse_qualifier,
+                   b.forward_name_override, b.reverse_name_override
             FROM routes r JOIN route_families f ON f.id = r.family_id
             LEFT JOIN branch_names b ON b.route_id = r.id
             LEFT JOIN routes base ON base.id = (SELECT id FROM routes
@@ -180,7 +183,10 @@ struct RouteDatabase: Sendable {
                         spokenNames[language] = translation[2].string
                     }
                 }
-                let branch = row[10].string.map { BranchNames(base: row[9].string ?? name, forward: $0, reverse: row[11].string ?? "") }
+                let branch = row[10].string.map {
+                    BranchNames(base: row[9].string ?? name, forward: $0, reverse: row[11].string ?? "",
+                                forwardNameOverride: row[12].string, reverseNameOverride: row[13].string)
+                }
                 return SavedRoute(id: id, routeNumber: number, name: branch?.name(reversed: false) ?? name, color: color,
                                   savedAt: Date(timeIntervalSince1970: date), waypoints: direction.waypoints,
                                   polyline: direction.polyline, manualRoadSnapping: forward[2].int == 1,
@@ -190,13 +196,13 @@ struct RouteDatabase: Sendable {
             }
     }
 
-    func save(_ route: SavedRoute, newBranch: Bool = false) throws -> SavedRoute {
+    func save(_ route: SavedRoute, newBranch: Bool = false, replacingSpecialTripID: UUID? = nil) throws -> SavedRoute {
         let db = try connection()
         return try db.transaction {
             var stored = route
             if newBranch, try !db.query("SELECT 1 FROM routes WHERE number = ? COLLATE NOCASE AND archived = 0",
                                         [.text(route.routeNumber)]).isEmpty {
-                throw SQLiteDatabase.Failure("This branch number has just been used. Reopen Save Line for the next available letter.")
+                throw SQLiteDatabase.Failure("This branch number is already in use. Choose an available route number.")
             }
             stored.id = try existingID(for: route, in: db) ?? route.id
             try write(stored, to: db, importing: false)
@@ -207,8 +213,22 @@ struct RouteDatabase: Sendable {
                 """, [.text(stored.id.uuidString)]).first {
                 stored.color = Self.color(colors, at: 0) ?? stored.color
             }
+            if let replacingSpecialTripID {
+                try linkSpecialTrip(replacingSpecialTripID, to: stored, in: db)
+            }
             return stored
         }
+    }
+
+    private func linkSpecialTrip(_ tripID: UUID, to route: SavedRoute, in db: SQLiteDatabase) throws {
+        let run = Value.text(tripID.uuidString)
+        guard try !db.query("SELECT 1 FROM runs WHERE id = ? AND mode = 'live' AND route_id IS NULL", [run]).isEmpty else { return }
+        try db.execute("UPDATE runs SET route_id = ? WHERE id = ?", [.text(route.id.uuidString), run])
+        try db.execute("""
+            UPDATE run_route_identity SET number = ?, name = ?, red = ?, green = ?, blue = ?, alpha = ?
+            WHERE run_id = ?
+            """, [.text(route.routeNumber), .text(route.displayName(reversed: false)), .real(route.color.red),
+                  .real(route.color.green), .real(route.color.blue), .real(route.color.alpha), run])
     }
 
     /// Updates only the edited direction. Route metadata and the other direction's current revision stay intact.
@@ -343,8 +363,12 @@ struct RouteDatabase: Sendable {
                   Self.text(route.reverseFailure)] + legacyColor)
 
         if let names = route.branchNames {
-            try db.execute("INSERT OR REPLACE INTO branch_names VALUES (?, ?, ?, ?)",
-                           [id, .text(names.base), .text(names.forward), .text(names.reverse)])
+            try db.execute("""
+                INSERT OR REPLACE INTO branch_names
+                (route_id, base_name, forward_qualifier, reverse_qualifier, forward_name_override, reverse_name_override)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, [id, .text(names.base), .text(names.forward), .text(names.reverse),
+                      Self.text(names.forwardNameOverride), Self.text(names.reverseNameOverride)])
         } else {
             try db.execute("DELETE FROM branch_names WHERE route_id = ?", [id])
         }

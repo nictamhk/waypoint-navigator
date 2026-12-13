@@ -4,9 +4,31 @@ struct BranchNames: Codable {
     var base: String
     var forward: String
     var reverse: String
+    var forwardNameOverride: String? = nil
+    var reverseNameOverride: String? = nil
 
     func name(reversed: Bool) -> String {
-        [base, reversed ? reverse : forward].filter { !$0.isEmpty }.joined(separator: " ")
+        let customName = reversed ? reverseNameOverride : forwardNameOverride
+        return customName ?? [base, reversed ? reverse : forward].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    mutating func setName(_ name: String, reversed: Bool) {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let qualifier: String?
+        if title == base {
+            qualifier = ""
+        } else if title.hasPrefix(base + " ") {
+            qualifier = String(title.dropFirst(base.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            qualifier = nil
+        }
+        if reversed {
+            reverse = qualifier ?? ""
+            reverseNameOverride = qualifier == nil ? title : nil
+        } else {
+            forward = qualifier ?? ""
+            forwardNameOverride = qualifier == nil ? title : nil
+        }
     }
 }
 
@@ -18,10 +40,9 @@ extension SavedRoute {
     var branchSuffix: String { RouteNumberParts(routeNumber).suffix }
     func displayName(reversed: Bool) -> String { branchNames?.name(reversed: reversed) ?? name }
 
-    func nextBranchNumber(in routes: [SavedRoute]) -> String {
+    func nextBranchNumber(in routes: [SavedRoute]) -> String? {
         let used = Set(routes.map { $0.routeNumber.uppercased() })
-        var index = 0
-        while true {
+        for index in 0..<(26 + 26 * 26) {
             var n = index
             var suffix = ""
             repeat {
@@ -30,8 +51,8 @@ extension SavedRoute {
             } while n >= 0
             let candidate = familyKey + suffix
             if !used.contains(candidate) { return candidate }
-            index += 1
         }
+        return nil
     }
 
     static func segmentNumber(family: String, suffixes: Set<String>, members: Set<String>) -> String {

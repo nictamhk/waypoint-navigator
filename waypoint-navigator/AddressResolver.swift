@@ -23,10 +23,11 @@ struct PlaceInfo {
 /// at least 1.2 s apart, and successful placemark components are remembered for the life of the app.
 /// Callers choose the naming order so Regular and Road Trip stops can share the same cache.
 actor AddressResolver {
-    static let driveTimeZones = AddressResolver()
+    static let shared = AddressResolver()
 
     private var cache: [String: PlaceInfo] = [:]
     private var timeZones: [GeoCoordinate: TimeZone] = [:]
+    private var quebecStatus: [String: Bool] = [:]
     private var nextSlot = Date.distantPast
     private let minimumGap: TimeInterval = 1.2
 
@@ -63,6 +64,21 @@ actor AddressResolver {
         await placeInfo(at: coordinate)?.neighbourhood
     }
 
+    func isInQuebec(at coordinate: GeoCoordinate) async -> Bool? {
+        let key = Self.coordinateKey(coordinate.clCoordinate)
+        if let result = quebecStatus[key] { return result }
+        _ = await placeInfo(at: coordinate.clCoordinate)
+        return quebecStatus[key]
+    }
+
+    private static func isInQuebec(countryCode: String?, administrativeArea: String?) -> Bool? {
+        guard let countryCode = cleaned(countryCode) else { return nil }
+        guard countryCode.uppercased() == "CA" else { return false }
+        guard let province = cleaned(administrativeArea) else { return nil }
+        let name = province.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_CA")).uppercased()
+        return name == "QC" || name == "QUEBEC"
+    }
+
     func timeZone(at coordinate: GeoCoordinate) async -> TimeZone? {
         if let zone = timeZones[coordinate] { return zone }
         guard CLLocationCoordinate2DIsValid(coordinate.clCoordinate), !Task.isCancelled else { return nil }
@@ -87,8 +103,8 @@ actor AddressResolver {
     }
 
     func placeInfo(at coordinate: CLLocationCoordinate2D, locale: Locale? = nil) async -> PlaceInfo? {
-        let key = String(format: "%.5f,%.5f", coordinate.latitude, coordinate.longitude)
-            + "|" + (locale?.identifier ?? Locale.current.identifier)
+        let position = Self.coordinateKey(coordinate)
+        let key = position + "|" + (locale?.identifier ?? Locale.current.identifier)
         if let cached = cache[key] { return cached }
 
         // Reserve a time slot before waiting, so overlapping callers still end up spaced apart.
@@ -115,10 +131,17 @@ actor AddressResolver {
                 timeZone: placemark.timeZone
             )
             cache[key] = info
+            if let inQuebec = Self.isInQuebec(countryCode: placemark.isoCountryCode, administrativeArea: placemark.administrativeArea) {
+                quebecStatus[position] = inQuebec
+            }
             return info
         } catch {
             return nil
         }
+    }
+
+    private static func coordinateKey(_ coordinate: CLLocationCoordinate2D) -> String {
+        String(format: "%.5f,%.5f", coordinate.latitude, coordinate.longitude)
     }
 
     static func name(streetAddress: String?,

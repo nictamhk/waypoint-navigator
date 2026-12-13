@@ -16,7 +16,7 @@ struct SettingsView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     LabeledContent("Transportation company") {
-                        TextField("Transportation company", text: $company, prompt: Text(DrivePreferences.defaultCompany))
+                        TextField("Company Name", text: $company, prompt: Text(DrivePreferences.defaultCompany))
                             .textInputAutocapitalization(.words)
                             .multilineTextAlignment(.trailing)
                     }
@@ -228,7 +228,7 @@ private struct AnnouncementSettingsView: View {
             } header: {
                 Text("Languages")
             } footer: {
-                Text("Automatic plays French first in Québec and English first elsewhere.")
+                Text("Automatic plays French first for stops in Québec and English first elsewhere.")
             }
             Section("Automatic Messages") {
                 ForEach(AnnouncementMessage.automatic) { message in

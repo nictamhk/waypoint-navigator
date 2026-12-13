@@ -42,12 +42,27 @@ struct ContentView: View {
             navigation.reloadRoutes()
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
+        .onChange(of: navigation.activeDrive?.session.state) { _, state in
+            if state == .arrived || state == .finished { navigation.offerToSaveSpecialDrive() }
+        }
         .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
             if let drive = navigation.activeDrive {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
                            routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
                            navigation: navigation, onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
+                    .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: true))
             }
+        }
+        .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: false))
+        .fullScreenCover(item: Binding(
+            get: { navigation.specialSaveRequest },
+            set: { request in
+                if request == nil, let current = navigation.specialSaveRequest {
+                    navigation.consumeSpecialSaveRequest(current)
+                }
+            }
+        )) { request in
+            WaypointMapView(navigation: navigation, locationManager: locationManager, specialSaveRequest: request)
         }
         .alert("Route Can't Start", isPresented: Binding(
             get: { navigation.driveError != nil },
@@ -56,6 +71,26 @@ struct ContentView: View {
             Button("OK", role: .cancel) { navigation.driveError = nil }
         } message: {
             Text(navigation.driveError ?? "")
+        }
+    }
+}
+
+private struct SpecialRouteSavePrompt: ViewModifier {
+    let navigation: AppNavigation
+    let onDriveScreen: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Save route permanently?", isPresented: Binding(
+            get: {
+                let canPresent = onDriveScreen ? navigation.showsDrive : !navigation.isDriveCoverOpen
+                return canPresent && navigation.specialSaveOffer != nil
+            },
+            set: { _ in }
+        ), presenting: navigation.specialSaveOffer) { request in
+            Button("Save Route") { navigation.respondToSpecialSaveOffer(request, save: true) }
+            Button("Keep Temporary", role: .cancel) { navigation.respondToSpecialSaveOffer(request, save: false) }
+        } message: { request in
+            Text("Save \(request.number) to the Route Library and use its permanent number and name in the Trip Journal.")
         }
     }
 }

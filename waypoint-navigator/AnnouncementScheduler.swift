@@ -29,11 +29,15 @@ import Foundation
         if let pending, !valid(pending) { clearPending() }
     }
 
+    func needsTerminus(for sessionID: UUID) -> Bool {
+        startedTerminusSessionID != sessionID
+    }
+
     func finishAtDestination(with terminus: Announcement?) {
         clearPending()
         if active?.kinds.contains(.terminus) == true { return }
         stop()
-        if let terminus, startedTerminusSessionID != terminus.sessionID { play(terminus) }
+        if let terminus, needsTerminus(for: terminus.sessionID) { play(terminus) }
     }
 
     func stop() {

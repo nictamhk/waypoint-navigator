@@ -26,11 +26,24 @@ extension RouteDatabase {
         ALTER TABLE pattern_versions ADD COLUMN trip_interval_h REAL;
         """
 
+    static let specialRouteNumberSchema = """
+        CREATE TABLE special_route_number_cycle (
+            slot INTEGER PRIMARY KEY CHECK(slot = 1),
+            started_at REAL NOT NULL,
+            last_number INTEGER NOT NULL CHECK(last_number BETWEEN 1 AND 999)
+        );
+        """
+
     static let branchSchema = """
         CREATE TABLE IF NOT EXISTS branch_names (
             route_id TEXT PRIMARY KEY REFERENCES routes(id), base_name TEXT NOT NULL,
             forward_qualifier TEXT NOT NULL, reverse_qualifier TEXT NOT NULL
         );
+        """
+
+    static let branchNameOverridesUpgrade = """
+        ALTER TABLE branch_names ADD COLUMN forward_name_override TEXT;
+        ALTER TABLE branch_names ADD COLUMN reverse_name_override TEXT;
         """
 
     static let schema = """
@@ -188,7 +201,9 @@ extension RouteDatabase {
         );
         CREATE INDEX runs_route_start ON runs(route_id, started_at);
         \(tripHistorySchema)
+        \(specialRouteNumberSchema)
         \(branchSchema)
+        \(branchNameOverridesUpgrade)
         CREATE TABLE run_visits (
             run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL, visit_id TEXT NOT NULL,
             location_id TEXT REFERENCES waypoint_locations(id),

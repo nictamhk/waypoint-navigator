@@ -259,6 +259,10 @@ nonisolated struct RouteNumberParts {
     let digits: String
     let suffix: String
 
+    static func sanitizedAffix(_ input: String) -> String {
+        String(input.lazy.filter { $0.isASCII && $0.isLetter }.prefix(2)).uppercased()
+    }
+
     init(_ value: String) {
         let characters = Array(value)
         digits = String(characters.filter(\.isNumber))

@@ -6,7 +6,9 @@ struct WaypointNameEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var names: [String: String]
-    @State private var dwellMinutes: Int
+    @State private var dwellInput: String
+    @FocusState private var isDwellFocused: Bool
+    private static let dwellRange = 0...1440
     private let allowsDwell: Bool
     @State private var managedWaypointID: UUID?
     @State private var nearby: [NearbyWaypoint] = []
@@ -20,7 +22,8 @@ struct WaypointNameEditor: View {
         languages = ["en", "fr"] + waypoint.names.keys.filter {
             !["default", "en", "fr"].contains($0)
         }.sorted()
-        _dwellMinutes = State(initialValue: waypoint.plannedDwellSeconds / 60)
+        let minutes = min(max(waypoint.plannedDwellSeconds / 60, Self.dwellRange.lowerBound), Self.dwellRange.upperBound)
+        _dwellInput = State(initialValue: String(minutes))
         self.allowsDwell = allowsDwell
         self.waypoint = waypoint
         _managedWaypointID = State(initialValue: waypoint.managedWaypointID)
@@ -69,7 +72,34 @@ struct WaypointNameEditor: View {
                 }
                 if allowsDwell {
                     Section("Planned stopover") {
-                        Stepper("Duration · \(dwellMinutes) min", value: $dwellMinutes, in: 0...1440)
+                        LabeledContent("Duration") {
+                            HStack(spacing: 8) {
+                                TextField("0", text: $dwellInput)
+                                    .keyboardType(.numberPad)
+                                    .focused($isDwellFocused)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 48)
+                                    .accessibilityLabel("Stopover duration in minutes")
+                                    .onChange(of: dwellInput) { _, input in
+                                        let digits = input.compactMap(\.wholeNumberValue).filter { (0...9).contains($0) }
+                                        let normalized = digits.map { String($0) }.joined()
+                                        let maximum = Self.dwellRange.upperBound
+                                        if !normalized.isEmpty, (Int(normalized) ?? Int.max) > maximum {
+                                            dwellInput = String(maximum)
+                                        } else if input != normalized {
+                                            dwellInput = normalized
+                                        }
+                                    }
+                                Text("min")
+                                Stepper(value: Binding(
+                                    get: { dwellMinutes },
+                                    set: { dwellInput = String($0) }
+                                ), in: Self.dwellRange) {
+                                    Text("Adjust stopover duration")
+                                }
+                                .labelsHidden()
+                            }
+                        }
                     }
                 }
             }
@@ -91,9 +121,17 @@ struct WaypointNameEditor: View {
                     }
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if isDwellFocused {
+                        Spacer()
+                        Button("Done") { isDwellFocused = false }
+                    }
+                }
             }
         }
     }
+
+    private var dwellMinutes: Int { Int(dwellInput) ?? 0 }
 
     private func languageLabel(_ language: String) -> String {
         switch language {

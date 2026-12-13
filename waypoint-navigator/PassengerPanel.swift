@@ -37,10 +37,12 @@ struct PassengerPanel: View {
     }
 
     private var tripTimeline: some View {
+        let stopover = session.stopoverDeparture == nil ? nil : session.activeStopover
         let upcoming = snapshot.stops.filter {
             let ahead = $0.chainage > (progress ?? 0) + 1
             let awaitingArrival = $0.index == snapshot.waypoints.count - 1 && session.isDriving
-            return $0.index > 0 && (ahead || awaitingArrival) && !session.skippedStopIDs.contains($0.id)
+            return $0.index > 0 && $0.id != stopover?.id
+                && (ahead || awaitingArrival) && !session.skippedStopIDs.contains($0.id)
         }
         let firstThree = Array(upcoming.prefix(3))
         let visible = upcoming.count > 3 ? firstThree + upcoming.suffix(1) : firstThree
@@ -72,9 +74,12 @@ struct PassengerPanel: View {
                             }
                         }
                     }
-                    if visible.isEmpty {
+                    if let stopover, let departure = session.stopoverDeparture {
+                        stopoverCard(stopover, departure: departure)
+                    }
+                    if visible.isEmpty && stopover == nil {
                         Text("Terminus reached").font(.title.bold())
-                    } else {
+                    } else if !visible.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(visible) { stop in
                                 if stop.id != visible.first?.id {
@@ -92,6 +97,24 @@ struct PassengerPanel: View {
             }
         }
         .task { await refreshWeather() }
+    }
+
+    private func stopoverCard(_ stop: StopPlan, departure: Date) -> some View {
+        let name = snapshot.waypoints[stop.index].name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"])
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(isFrench ? "Escale" : "Layover").font(.subheadline.bold()).foregroundStyle(.tint)
+            if let name { Text(name).font(.title2.bold()) }
+            HStack {
+                Text(isFrench ? "Départ dans" : "Departs in")
+                StopoverCountdown(departure: departure)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(.title2.bold())
+            .accessibilityElement(children: .combine)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.background, in: RoundedRectangle(cornerRadius: 16))
     }
 
     /// A long connector fills spare height only when the timeline elides stops.

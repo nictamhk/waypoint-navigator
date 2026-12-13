@@ -64,7 +64,7 @@ final class RouteViewModel {
     private var avoidHighwaysForCurrentRoute = false
     private var automaticOptions: AutomaticRouteOptions?
     private let osmFeatureProvider = OSMFeatureProvider()
-    private let addressResolver = AddressResolver()
+    private let addressResolver = AddressResolver.shared
     // Preserve the actual taps so editing/reordering does not progressively move a stop.
     private var manualPins: [UUID: CLLocationCoordinate2D] = [:]
     private var manualRoadSnappingEnabled = false
@@ -77,6 +77,8 @@ final class RouteViewModel {
         let usesManualSnapping: Bool
         let isReverse: Bool
         let savedRoute: SavedRoute?
+        let previousGeometry: SavedRouteDirection?
+        let usesIntervalEstimates: Bool
     }
     private var waypointUndoStack: [WaypointEditState] = []
     var canUndoWaypointEdit: Bool { !waypointUndoStack.isEmpty }
@@ -147,11 +149,15 @@ final class RouteViewModel {
     /// Reuses the calculated timetable when the drive starts in its departure minute.
     func prepareDrive(in session: DriveSessionModel, liveGPS: Bool = true,
                       plannedDeparture: Date? = nil) async throws -> RouteSnapshot {
+        let snapshot = try await prepareDriveSnapshot(plannedDeparture: plannedDeparture)
+        try session.startDrive(snapshot: snapshot, liveGPS: liveGPS)
+        return snapshot
+    }
+
+    func prepareDriveSnapshot(plannedDeparture: Date? = nil) async throws -> RouteSnapshot {
         guard hasCompleteRoute else { throw RouteSnapshotConversionError.incompleteRoute }
         if usesIntervalEstimates {
-            let snapshot = try navigationSnapshot(plannedDeparture: plannedDeparture ?? .now)
-            try session.startDrive(snapshot: snapshot, liveGPS: liveGPS)
-            return snapshot
+            return try navigationSnapshot(plannedDeparture: plannedDeparture ?? .now)
         }
         let startingWaypointIDs = waypointIDs
         guard !isRefreshingRoute else { throw DrivePreparationError.refreshFailed("A refresh is already in progress.") }
@@ -169,9 +175,29 @@ final class RouteViewModel {
         }
         if let routeRefreshError { throw DrivePreparationError.refreshFailed(routeRefreshError) }
 
-        let snapshot = try navigationSnapshot(plannedDeparture: departure)
-        try session.startDrive(snapshot: snapshot, liveGPS: liveGPS)
-        return snapshot
+        return try navigationSnapshot(plannedDeparture: departure)
+    }
+
+    /// The planner can change while a drive is in progress. Preserve the route that actually started.
+    func draftForSavingDrive(departure: Date) -> RouteViewModel {
+        let draft = RouteViewModel(legFetcher: legFetcher)
+        draft.waypoints = waypoints
+        draft.legCache = Dictionary(uniqueKeysWithValues: legs.map { ($0.key, $0) })
+        draft.manualPins = manualPins
+        draft.manualRoadSnappingEnabled = manualRoadSnappingEnabled
+        if manualRoadSnappingEnabled {
+            draft.manualCalculatedRouteID = draft.routeTaskID
+            draft.manualCalculatedWaypointIDs = waypointIDs
+        }
+        draft.automaticOptions = automaticOptions
+        draft.avoidHighwaysForCurrentRoute = avoidHighwaysForCurrentRoute
+        draft.hasSetDefaultStart = hasSetDefaultStart
+        draft.isLoadedReverse = isLoadedReverse
+        draft.branchSource = branchSource
+        draft.fixedGeometryRouteID = draft.routeTaskID
+        if usesIntervalEstimates { draft.intervalRouteID = draft.routeTaskID }
+        draft.calculatedSchedule = (draft.routeTaskID, departure)
+        return draft
     }
 
     /// Converts the current calculated planner route without requesting directions again.
@@ -715,6 +741,74 @@ final class RouteViewModel {
         protectsRouteEndpoints = false
     }
 
+    /// Build in a separate draft so failed or cancelled recalculations leave the editor usable.
+    @discardableResult
+    func recalculateEditedRoute() async -> Bool {
+        guard protectsRouteEndpoints, let start = waypoints.first, let end = waypoints.last,
+              waypoints.count >= 2, !isSavingRoute, !isRefreshingRoute, !isCalculating else { return false }
+
+        let revision = routeTaskID
+        let previousMessage = saveMessage
+        let worker = RouteViewModel(legFetcher: legFetcher)
+        let via = waypoints.dropFirst().dropLast().filter { $0.isSelected || $0.plannedDwellSeconds > 0 }
+        isRefreshingRoute = true
+        routeRefreshError = nil
+        saveMessage = "Recalculating route and stops…"
+        defer {
+            if routeTaskID == revision {
+                isRefreshingRoute = false
+                if Task.isCancelled { saveMessage = previousMessage }
+            }
+        }
+
+        if let options = automaticOptions, !manualRoadSnappingEnabled, via.count <= Self.maximumAutomaticWaypoints {
+            let result = await worker.generateAutomaticRoute(from: start, through: via, to: end,
+                stopInterval: options.stopInterval, expressMode: !avoidHighwaysForCurrentRoute,
+                stopMode: options.mode, tripHours: options.tripHours, skipModePrompt: true, keepsSelectedNames: true)
+            guard !Task.isCancelled, revision == routeTaskID else { return false }
+            guard result != nil else {
+                saveMessage = "Could not recalculate the route: \(worker.errorMessage ?? "Stop placement did not finish.")"
+                return false
+            }
+        } else {
+            // Manual and legacy routes use their existing stops. Also retain every stop in an
+            // automatic route that has too many edited waypoints for the automatic builder.
+            worker.applyGeneratedWaypoints(waypoints, expressMode: !avoidHighwaysForCurrentRoute)
+            worker.manualRoadSnappingEnabled = manualRoadSnappingEnabled
+            worker.manualPins = manualPins
+        }
+        await worker.updateRoute()
+        guard !Task.isCancelled, revision == routeTaskID else { return false }
+        if let error = worker.errorMessage ?? worker.navigationSnapshotValidationError {
+            saveMessage = "Could not recalculate the route: \(error)"
+            return false
+        }
+        guard worker.hasCompleteRoute else {
+            saveMessage = "Could not recalculate the route: Driving directions are incomplete."
+            return false
+        }
+
+        recordWaypointEdit(retainingGeometry: true)
+        // A pending name lookup may have finished while directions were being fetched.
+        let oldPoints = Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0) })
+        waypoints = worker.waypoints.map { point in
+            guard let old = oldPoints[point.id] else { return point }
+            return MapWaypoint(id: point.id, coordinate: point.coordinate, title: old.title, names: old.names,
+                               plannedDwellSeconds: old.plannedDwellSeconds, managedWaypointID: old.managedWaypointID,
+                               isSelected: old.isSelected)
+        }
+        manualPins = worker.manualPins
+        invalidateEditedRoute()
+        legCache = worker.legCache
+        if manualRoadSnappingEnabled {
+            manualCalculatedRouteID = routeTaskID
+            manualCalculatedWaypointIDs = waypointIDs
+        }
+        calculatedSchedule = (routeTaskID, .now)
+        saveMessage = "Route and stops recalculated." + worker.osmCoverageNote
+        return true
+    }
+
     func reverseEditedRoute() async {
         guard protectsRouteEndpoints, waypoints.count >= 2, !isSavingRoute, !isRefreshingRoute else { return }
         if let savedRoute, isLoadedReverse || savedRoute.reverseDirection != nil {
@@ -765,26 +859,33 @@ final class RouteViewModel {
         hasSetDefaultStart = previous.hasStart
         manualRoadSnappingEnabled = previous.usesManualSnapping
         isLoadedReverse = previous.isReverse
-        if !keepsGeometry {
+        if !keepsGeometry || previous.previousGeometry != nil {
             manualCalculatedRouteID = nil
             manualCalculatedWaypointIDs = Array(manualCalculatedWaypointIDs.prefix(while: unchangedIDs.contains))
             legCache = legCache.filter { unchangedIDs.contains($0.key.from) && unchangedIDs.contains($0.key.to) }
             invalidateEditedRoute()
         }
         savedRoute = previous.savedRoute
-        if !keepsGeometry, let savedRoute,
+        if let geometry = previous.previousGeometry {
+            if restoreSavedGeometry(geometry) {
+                calculatedSchedule = (routeTaskID, .now)
+                if previous.usesIntervalEstimates { intervalRouteID = routeTaskID }
+            }
+        } else if !keepsGeometry, let savedRoute,
            let direction = isLoadedReverse ? savedRoute.reverseDirection : savedRoute.forwardDirection {
             _ = restoreSavedGeometry(direction)
         }
     }
 
-    private func recordWaypointEdit() {
+    private func recordWaypointEdit(retainingGeometry: Bool = false) {
         waypointUndoStack.append(WaypointEditState(waypoints: waypoints,
                                                    manualPins: manualPins,
                                                    hasStart: hasSetDefaultStart,
                                                    usesManualSnapping: manualRoadSnappingEnabled,
                                                    isReverse: isLoadedReverse,
-                                                   savedRoute: savedRoute))
+                                                   savedRoute: savedRoute,
+                                                   previousGeometry: retainingGeometry ? try? savedDirection() : nil,
+                                                   usesIntervalEstimates: usesIntervalEstimates))
         let limit = StopPlacementService.maximumStops + 1
         if waypointUndoStack.count > limit {
             waypointUndoStack.removeFirst(waypointUndoStack.count - limit)
@@ -1336,16 +1437,18 @@ final class RouteViewModel {
         await saveRoute(routeNumber: route.routeNumber, name: route.name, color: route.color, keepsDetails: true)
     }
 
+    @discardableResult
     func saveRoute(routeNumber: String, name: String, color: SavedRouteColor,
                    localizedNames: [String: String]? = nil, includesReverse: Bool = true,
                    branchNames: BranchNames? = nil, returnBase: SavedRoute? = nil, returnFallback: String = "",
-                   keepsDetails: Bool = false) async {
-        guard !Task.isCancelled, !isSavingRoute, !isRefreshingRoute, hasCompleteRoute else { return }
+                   keepsDetails: Bool = false, replacingSpecialTripID: UUID? = nil) async -> Bool {
+        guard !Task.isCancelled, !isSavingRoute, !isRefreshingRoute, hasCompleteRoute else { return false }
         let trimmedNumber = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard keepsDetails || (!trimmedNumber.isEmpty && !trimmedName.isEmpty) else { return }
+        guard keepsDetails || (!trimmedNumber.isEmpty && !trimmedName.isEmpty) else { return false }
 
         isSavingRoute = true
+        saveMessage = "Saving route…"
         defer { isSavingRoute = false }
         let revision = routeTaskID
         let generation = cacheGeneration
@@ -1356,11 +1459,11 @@ final class RouteViewModel {
             let reviews = wasReverse ? Array(loadedReverseReviewStopIDs) : []
             let current = try savedDirection(reviewStopIDs: reviews)
             if keepsDetails {
-                guard let previousRoute else { return }
+                guard let previousRoute else { return false }
                 let route = try RouteDatabase.local.saveDirection(current, reversed: wasReverse, of: previousRoute)
                 finishSaving(route, reversed: wasReverse)
                 saveMessage = "Saved changes to route \(route.routeNumber)."
-                return
+                return true
             }
 
             let forward = wasReverse && includesReverse ? previousRoute?.forwardDirection ?? current : current
@@ -1375,7 +1478,7 @@ final class RouteViewModel {
                 do {
                     reverse = try await buildReverseDirection(from: sourceWaypoints, automaticOptions: current.automaticOptions)
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled { return false }
                     reverseFailure = error.localizedDescription
                 }
             }
@@ -1385,17 +1488,18 @@ final class RouteViewModel {
                           old.plannedDwellSeconds == current.plannedDwellSeconds && old.managedWaypointID == current.managedWaypointID
                   }) else {
                 saveMessage = "Route changed during saving. Save again."
-                return
+                return false
             }
 
             var branchNames = branchNames
-            if var names = branchNames, let reverse, let returnBase, !wasReverse, names.reverse == returnFallback {
+            if var names = branchNames, let reverse, let returnBase, !wasReverse,
+               names.reverseNameOverride == nil, names.reverse == returnFallback {
                 let base = isLoadedReverse ? returnBase.forwardDirection : returnBase.reverseDirection ?? returnBase.forwardDirection
                 if let road = await branchRoad(for: reverse.polyline.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) },
                                                relativeTo: base, cachedOnly: true) {
                     names.reverse = "via " + road
                 }
-                guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return }
+                guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return false }
                 branchNames = names
             }
             let route = try RouteDatabase.local.save(SavedRoute(
@@ -1406,7 +1510,7 @@ final class RouteViewModel {
                 avoidHighways: avoidHighwaysForCurrentRoute, names: localizedNames ?? previousRoute?.names ?? [:],
                 spokenNames: previousRoute?.spokenNames ?? [:], automaticOptions: forward.automaticOptions,
                 branchNames: branchNames
-            ), newBranch: branchSource != nil)
+            ), newBranch: branchSource != nil, replacingSpecialTripID: replacingSpecialTripID)
             branchSource = nil
             finishSaving(route, reversed: wasReverse && includesReverse)
             if reverse != nil {
@@ -1416,8 +1520,10 @@ final class RouteViewModel {
             } else {
                 saveMessage = "Saved one-way route \(trimmedNumber)."
             }
+            return true
         } catch {
             saveMessage = "Could not save route: \(error.localizedDescription)"
+            return false
         }
     }
 

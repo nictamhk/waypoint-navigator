@@ -12,10 +12,13 @@ struct DriveHistoryStore {
 
     let database: RouteDatabase
 
+    @discardableResult
     func start(id: UUID, snapshot: RouteSnapshot, routeID: UUID?, patternKey: String?,
-               number: String, name: String, color: SavedRouteColor?, at date: Date) throws {
+               number: String, name: String, color: SavedRouteColor?, at date: Date,
+               assignsSpecialNumber: Bool = false) throws -> String {
         let db = try database.connection()
-        try db.transaction {
+        return try db.transaction {
+            let number = assignsSpecialNumber ? try nextSpecialNumber(at: date, in: db) : number
             let route = try db.query("SELECT id FROM routes WHERE id = ?",
                                      [RouteDatabase.text(routeID?.uuidString)]).first?.first ?? .null
             let candidate = try db.query("""
@@ -55,7 +58,22 @@ struct DriveHistoryStore {
                             visit?[2] ?? .null, .real(stop.baselineArrival.timeIntervalSince1970),
                             .real(stop.baselineDeparture.timeIntervalSince1970)]
                 })
+            return number
         }
+    }
+
+    private func nextSpecialNumber(at date: Date, in db: SQLiteDatabase) throws -> String {
+        let cycle = try db.query("SELECT started_at, last_number FROM special_route_number_cycle WHERE slot = 1").first
+        let now = date.timeIntervalSince1970
+        let startedAt = cycle?[0].double ?? now
+        let lastNumber = cycle?[1].int ?? 999
+        let restarts = lastNumber == 999 || now - startedAt >= 30 * 86_400
+        let number = restarts ? 1 : lastNumber + 1
+        try db.execute("""
+            INSERT INTO special_route_number_cycle (slot, started_at, last_number) VALUES (1, ?, ?)
+            ON CONFLICT(slot) DO UPDATE SET started_at = excluded.started_at, last_number = excluded.last_number
+            """, [.real(restarts ? now : startedAt), .integer(number)])
+        return "S\(number)"
     }
 
     func record(id: UUID, visits: [Visit], scheduleOffset: TimeInterval,

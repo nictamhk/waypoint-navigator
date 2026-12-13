@@ -19,9 +19,9 @@ enum AnnouncementOrder: String, CaseIterable, Identifiable {
 }
 
 enum AnnouncementMessage: String, CaseIterable, Identifiable {
-    case welcome, next, terminus, detour, standClear, holdOn, belongings
+    case welcome, next, terminus, detour, layover, departShortly, standClear, holdOn, belongings
     var id: Self { self }
-    static let automatic: [Self] = [.welcome, .next, .terminus, .detour]
+    static let automatic: [Self] = [.welcome, .next, .terminus, .detour, .layover, .departShortly]
     static let presets: [Self] = [.standClear, .holdOn, .belongings]
 
     var title: String {
@@ -30,6 +30,8 @@ enum AnnouncementMessage: String, CaseIterable, Identifiable {
         case .next: "Next stop"
         case .terminus: "Terminus"
         case .detour: "Detour notice"
+        case .layover: "Layover"
+        case .departShortly: "Departure warning"
         case .standClear: "Stand clear"
         case .holdOn: "Hold on"
         case .belongings: "Personal belongings"
@@ -41,6 +43,7 @@ enum AnnouncementMessage: String, CaseIterable, Identifiable {
         case .welcome: ["company", "route", "origin", "destination"]
         case .next: ["stop"]
         case .terminus: ["destination", "company", "route"]
+        case .layover: ["minutes"]
         default: []
         }
     }
@@ -49,6 +52,7 @@ enum AnnouncementMessage: String, CaseIterable, Identifiable {
         switch self {
         case .next: "{stop}"
         case .terminus: "{destination}"
+        case .layover: "{minutes}"
         default: nil
         }
     }

@@ -59,6 +59,8 @@ struct TripHistorySummary: Identifiable {
     let lastConfirmedAt: Date?
     let reason: String?
     let scheduleOffset: TimeInterval
+    let lastStopDelay: TimeInterval?
+    let onTimePerformance: Double?
 
     func status(activeTripID: UUID?) -> TripHistoryStatus {
         TripHistoryStatus(endedAt: endedAt, reason: reason, isActive: id == activeTripID)
@@ -205,37 +207,39 @@ struct TripHistoryStore {
             conditions.append("(d.started_at, d.id) < (?, ?)")
             values += [.real(trip.startedAt.timeIntervalSince1970), .text(trip.id.uuidString)]
         }
+        // Apply timing eligibility before pagination so hidden trips do not consume slots.
+        conditions.append("""
+            EXISTS (SELECT 1 FROM run_visits v WHERE v.run_id = d.id AND \(Self.timedVisitCondition))
+            """)
+        values.append(.real(.greatestFiniteMagnitude))
         let sql = """
-            \(Self.summaryQuery) WHERE \(conditions.joined(separator: " AND "))
-            ORDER BY d.started_at DESC, d.id DESC LIMIT \(Self.pageSize + 1)
+            WITH selected_runs AS (
+                SELECT d.* FROM runs d WHERE \(conditions.joined(separator: " AND "))
+                ORDER BY d.started_at DESC, d.id DESC LIMIT \(Self.pageSize + 1)
+            ), \(Self.runTimingQuery)
+            \(Self.summaryQuery) ORDER BY d.started_at DESC, d.id DESC
             """
-        return try database.connection().query(sql, values).map(summary)
+        return try database.connection().query(sql, values + Self.runTimingParameters).map(summary)
     }
 
     func journalMetrics(routeID: UUID?, since: Date?, until: Date? = nil,
                         status: TripHistoryStatus?, activeTripID: UUID?) throws -> JournalMetrics {
         let (conditions, values) = runFilter(routeID: routeID, since: since, until: until, status: status, activeTripID: activeTripID)
-        // A delay displayed as one minute rounds from anything below 90 seconds in either direction.
-        let onTimeLimit = (Double(JournalMetrics.onTimeWindowMinutes) + 0.5) * 60
         let row = try database.connection().query("""
             WITH selected_runs AS (
                 SELECT d.id, d.plan_id, d.started_at, d.ended_at FROM runs d
                 WHERE \(conditions.joined(separator: " AND "))
-            ), trip_totals AS (
+            ), \(Self.runTimingQuery), trip_totals AS (
                 SELECT TOTAL(p.planned_distance_m) AS distance,
                        TOTAL(CASE WHEN d.ended_at >= d.started_at THEN d.ended_at - d.started_at END) AS elapsed
                 FROM selected_runs d JOIN navigation_plans p ON p.id = d.plan_id
-            ), timed_visits AS (
-                SELECT v.delay_s, ROW_NUMBER() OVER (PARTITION BY v.run_id ORDER BY v.sequence DESC) AS stop_rank
-                FROM selected_runs d JOIN run_visits v ON v.run_id = d.id
-                WHERE v.status = 'passed' AND v.actual_at IS NOT NULL AND ABS(v.delay_s) <= ?
             ), stop_totals AS (
-                SELECT COUNT(*) AS timed, COUNT(CASE WHEN ABS(delay_s) < ? THEN 1 END) AS on_time,
-                       SUM(CASE WHEN stop_rank = 1 THEN delay_s END) AS delay
-                FROM timed_visits
+                SELECT COALESCE(SUM(timed_stops), 0) AS timed, COALESCE(SUM(on_time_stops), 0) AS on_time,
+                       SUM(last_stop_delay) AS delay
+                FROM run_timing
             )
             SELECT distance, elapsed, timed, on_time, delay FROM trip_totals CROSS JOIN stop_totals
-            """, values + [.real(.greatestFiniteMagnitude), .real(onTimeLimit)]).first
+            """, values + Self.runTimingParameters).first
         guard let row, let distance = row[0].double, let elapsed = row[1].double,
               let timed = row[2].int, let onTime = row[3].int else { throw Self.invalidRecord }
         return JournalMetrics(plannedDistance: distance, elapsedDuration: elapsed,
@@ -279,7 +283,11 @@ struct TripHistoryStore {
         let db = try database.connection()
         let key = [SQLiteDatabase.Value.text(id.uuidString)]
         return try db.transaction(writing: false) {
-            guard let row = try db.query(Self.summaryQuery + " WHERE d.id = ? AND d.mode = 'live'", key).first,
+            guard let row = try db.query("""
+                      WITH selected_runs AS (SELECT * FROM runs WHERE id = ? AND mode = 'live'),
+                           \(Self.runTimingQuery)
+                      \(Self.summaryQuery)
+                      """, key + Self.runTimingParameters).first,
                   let data = try db.query("""
                       SELECT p.snapshot FROM runs d JOIN navigation_plans p ON p.id = d.plan_id WHERE d.id = ?
                       """, key).first?.first?.data else { throw Self.invalidRecord }
@@ -339,18 +347,41 @@ struct TripHistoryStore {
                                   destination: row[3].string, color: color, startedAt: Date(timeIntervalSince1970: start),
                                   endedAt: row[9].double.map(Date.init(timeIntervalSince1970:)),
                                   lastConfirmedAt: row[10].double.map(Date.init(timeIntervalSince1970:)),
-                                  reason: row[11].string, scheduleOffset: row[12].double ?? 0)
+                                  reason: row[11].string, scheduleOffset: row[12].double ?? 0,
+                                  lastStopDelay: row[13].double, onTimePerformance: row[14].double)
     }
 
     private static let invalidRecord = SQLiteDatabase.Failure("A trip contains invalid history records.")
+
+    private static let timedVisitCondition = "v.status = 'passed' AND v.actual_at IS NOT NULL AND ABS(v.delay_s) <= ?"
+
+    private static var runTimingParameters: [SQLiteDatabase.Value] {
+        // A delay displayed as one minute rounds from anything below 90 seconds in either direction.
+        let onTimeLimit = (Double(JournalMetrics.onTimeWindowMinutes) + 0.5) * 60
+        return [.real(.greatestFiniteMagnitude), .real(onTimeLimit)]
+    }
+
+    private static let runTimingQuery = """
+        timed_visits AS (
+            SELECT v.run_id, v.delay_s, ROW_NUMBER() OVER (PARTITION BY v.run_id ORDER BY v.sequence DESC) AS stop_rank
+            FROM selected_runs d JOIN run_visits v ON v.run_id = d.id
+            WHERE \(timedVisitCondition)
+        ), run_timing AS (
+            SELECT run_id, COUNT(*) AS timed_stops, COUNT(CASE WHEN ABS(delay_s) < ? THEN 1 END) AS on_time_stops,
+                   MAX(CASE WHEN stop_rank = 1 THEN delay_s END) AS last_stop_delay
+            FROM timed_visits GROUP BY run_id
+        )
+        """
 
     private static let summaryQuery = """
         SELECT d.id, COALESCE(i.number, r.number), COALESCE(i.name, r.name), COALESCE(i.destination, v.headsign),
                COALESCE(i.red, r.legacy_red, f.red), COALESCE(i.green, r.legacy_green, f.green),
                COALESCE(i.blue, r.legacy_blue, f.blue), COALESCE(i.alpha, r.legacy_alpha, f.alpha),
-               d.started_at, d.ended_at, d.last_confirmed_at, d.end_reason, d.schedule_offset_s
-        FROM runs d LEFT JOIN run_route_identity i ON i.run_id = d.id
+               d.started_at, d.ended_at, d.last_confirmed_at, d.end_reason, d.schedule_offset_s,
+               t.last_stop_delay, 1.0 * t.on_time_stops / t.timed_stops
+        FROM selected_runs d LEFT JOIN run_route_identity i ON i.run_id = d.id
         LEFT JOIN routes r ON r.id = d.route_id LEFT JOIN route_families f ON f.id = r.family_id
         LEFT JOIN navigation_plans p ON p.id = d.plan_id LEFT JOIN pattern_versions v ON v.id = p.version_id
+        LEFT JOIN run_timing t ON t.run_id = d.id
         """
 }

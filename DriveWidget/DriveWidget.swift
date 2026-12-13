@@ -36,7 +36,11 @@ private struct Minutes: View {
     var numberFont: Font = .headline.bold()
     var unitFont: Font = .caption2
     var body: some View {
-        if !context.isStale, !context.state.estimated, context.state.status != .held,
+        if let departure = context.state.stopoverDeparture {
+            StopoverCountdown(departure: departure)
+                .font(numberFont)
+                .fixedSize(horizontal: true, vertical: false)
+        } else if !context.isStale, !context.state.estimated, context.state.status != .held,
            let eta = context.state.arrival {
             MinuteCountdown(arrival: eta, numberFont: numberFont, unitFont: unitFont)
         } else if !context.isStale, context.state.status == .held, let eta = context.state.arrival {
@@ -187,7 +191,7 @@ private struct JourneyCard: View {
                 Text(context.attributes.routeName).font(.caption.bold()).lineLimit(1)
             }
             HStack {
-                Text(state.status == .offRoute ? "NEXT IF REJOINING HERE" : "NEXT STOP")
+                Text(state.status == .stopover ? "LAYOVER" : (state.status == .offRoute ? "NEXT IF REJOINING HERE" : "NEXT STOP"))
                     .font(.caption2.bold()).foregroundStyle(.secondary)
                 Spacer(minLength: 1)
                 if delayed, let scheduled = state.scheduled {
@@ -301,6 +305,7 @@ private struct JourneyCard: View {
     private var navigationStatusColor: Color {
         switch state.status {
         case .onRoute: .green
+        case .stopover: .blue
         case .offRoute: .orange
         case .gpsUnavailable, .held, .acquiring, .uncertain: .gray
         case .arrived: .green
@@ -344,7 +349,7 @@ struct DriveWidget: Widget {
                         VStack(alignment: .leading, spacing: 2) {
                             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 1) {
                                 GridRow(alignment: .firstTextBaseline) {
-                                    Text(context.state.status == .offRoute ? "Next if rejoining" : "Next Stop")
+                                    Text(context.state.status == .stopover ? "Layover" : (context.state.status == .offRoute ? "Next if rejoining" : "Next Stop"))
                                         .font(.caption2.bold())
                                         .foregroundStyle(.secondary)
                                     if !context.isStale, !context.state.estimated,
@@ -410,7 +415,7 @@ struct DriveWidget: Widget {
                     Minutes(context: context)
                 }
             } minimal: {
-                if context.state.estimated || context.isStale || context.state.status == .arrived {
+                if context.state.stopoverDeparture == nil && (context.state.estimated || context.isStale || context.state.status == .arrived) {
                     Image(systemName: context.state.status == .arrived ? "flag.checkered" : "location.slash")
                 } else {
                     Minutes(context: context, numberFont: .caption2.bold(), unitFont: .caption2)

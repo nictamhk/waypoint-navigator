@@ -29,6 +29,26 @@ struct RoutePersistenceTests {
                           reverseDirection: .init(waypoints: [end, start], polyline: [], drivingLegs: [], reviewStopIDs: [end.id]))
     }
 
+    @Test func routeAffixesAcceptOnlyTwoASCIILetters() {
+        #expect(RouteNumberParts.sanitizedAffix("a2-bc") == "AB")
+        #expect(RouteNumberParts.sanitizedAffix("Ａßé9") == "")
+        #expect(RouteNumberParts.sanitizedAffix("A\u{0301}z") == "Z")
+    }
+
+    @Test func suggestedBranchNumbersStayWithinTwoLetters() {
+        let base = route("139")
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let suffixes = letters.map { String($0) } + letters.flatMap { first in letters.map { "\(first)\($0)" } }
+        let used = suffixes.map { suffix in
+            var branch = base
+            branch.routeNumber += suffix
+            return branch
+        }
+        #expect(base.nextBranchNumber(in: Array(used.prefix(26))) == "139AA")
+        #expect(base.nextBranchNumber(in: Array(used.dropLast())) == "139ZZ")
+        #expect(base.nextBranchNumber(in: used) == nil)
+    }
+
     @Test func importsOnceThenSavesEditsAndDeletesWithoutJSON() throws {
         try withLibrary { db in
             let old = route("19")
@@ -70,6 +90,8 @@ struct RoutePersistenceTests {
                 DROP TABLE leg_points;
                 DROP TABLE recent_routes;
                 DROP TABLE run_route_identity;
+                DROP TABLE special_route_number_cycle;
+                DROP TABLE branch_names;
                 DROP INDEX runs_history_order;
                 ALTER TABLE pattern_stops DROP COLUMN is_selected;
                 ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
@@ -93,11 +115,45 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 6)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 8)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
             #expect(try sql.query("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    @Test func savesExplicitBranchNamesAndKeepsLegacyQualifiersFollowingTheBase() throws {
+        try withLibrary { database in
+            var base = try database.save(route("139", name: "Gimli Link"))
+            var branch = route("139C", name: "Gimli Link via PTH 9")
+            branch.branchNames = BranchNames(base: base.name, forward: "via PTH 9", reverse: "to Winnipeg")
+            _ = try database.save(branch, newBranch: true)
+
+            let db = try database.connection()
+            try db.script("""
+                ALTER TABLE branch_names DROP COLUMN forward_name_override;
+                ALTER TABLE branch_names DROP COLUMN reverse_name_override;
+                PRAGMA user_version = 7;
+                """)
+            let migrated = try #require(database.loadAll().first { $0.id == branch.id })
+            #expect(migrated.displayName(reversed: false) == "Gimli Link via PTH 9")
+            #expect(migrated.displayName(reversed: true) == "Gimli Link to Winnipeg")
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 8)
+
+            var names = try #require(migrated.branchNames)
+            names.setName("Lakeshore Express", reversed: false)
+            names.setName("Gimli Link via Selkirk", reversed: true)
+            branch.branchNames = names
+            branch.name = names.name(reversed: false)
+            branch.names = ["fr": "Express du littoral"]
+            _ = try database.save(branch)
+            base.name = "Interlake Link"
+            _ = try database.save(base)
+            let loaded = try #require(database.loadAll().first { $0.id == branch.id })
+            #expect(loaded.name == "Lakeshore Express")
+            #expect(loaded.displayName(reversed: true) == "Interlake Link via Selkirk")
+            #expect(loaded.names["fr"] == "Express du littoral")
         }
     }
 

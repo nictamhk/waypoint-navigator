@@ -81,6 +81,7 @@ struct TripHistoryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .task(id: filters) { reload() }
             .onChange(of: navigation.activeHistoryTripID) { _, _ in reload() }
+            .onChange(of: navigation.libraryRevision) { _, _ in reload() }
             .sheet(isPresented: $showsCustomDates) {
                 JournalDateRangePicker(range: filters.period.calendarSelection) { range in
                     filters.period = .custom(range)
@@ -123,8 +124,8 @@ struct TripHistoryView: View {
                                            description: Text(loadError))
                     Button("Retry") { reload() }
                 } else if filters == Filters() {
-                    ContentUnavailableView("No trips yet", systemImage: "clock.arrow.circlepath",
-                                           description: Text("Your recorded drives will appear here."))
+                    ContentUnavailableView("No timed trips", systemImage: "clock.arrow.circlepath",
+                                           description: Text("Drives appear here once a stop has recorded timing."))
                 } else {
                     ContentUnavailableView("No matching trips", systemImage: "line.3.horizontal.decrease")
                     Button("Clear filters") { filters = Filters() }
@@ -173,8 +174,7 @@ struct TripHistoryView: View {
                 Text("\(($0.plannedDistance / 1_000).formatted(.number.precision(.fractionLength(0...1)))) km")
             } ?? Text("—"))
             metric("Time Driven", value: Text(metrics.map { tripDuration($0.elapsedDuration) } ?? "—"))
-            metric("On-Time Performance", value: Text(metrics?.onTimePerformance?.formatted(
-                .percent.precision(.fractionLength(0...1))) ?? "—"),
+            metric("On-Time Performance", value: Text(formattedPerformance(metrics?.onTimePerformance)),
                    note: Text("Within ±\(JournalMetrics.onTimeWindowMinutes) min (rounded)"),
                    foreground: performance.foreground, background: performance.background)
             metric("Accumulated Delay", value: Text(delay.label), note: Text("Last timed stop per trip"),
@@ -310,7 +310,8 @@ struct TripHistoryView: View {
     }
 
     private func tripRow(_ trip: TripHistorySummary) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let delay = ScheduleDeviationStyle(seconds: trip.lastStopDelay)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 if !trip.number.isEmpty { RouteNumberChip(number: trip.number, color: trip.color) }
                 Text(trip.name.isEmpty ? trip.destination ?? "Drive" : trip.name)
@@ -326,8 +327,35 @@ struct TripHistoryView: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
             TripOutcomeLabel(status: trip.status(activeTripID: navigation.activeHistoryTripID))
+            HStack(alignment: .top, spacing: 12) {
+                tripTimingValue("Last stop delay") {
+                    Text(delay.label)
+                        .foregroundStyle(delay.foreground)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(delay.background, in: RoundedRectangle(cornerRadius: 5))
+                }
+                tripTimingValue("On-time performance") {
+                    Text(formattedPerformance(trip.onTimePerformance))
+                        .foregroundStyle(.primary)
+                        .padding(.vertical, 2)
+                }
+            }
         }
         .padding(.vertical, 3)
+    }
+
+    private func tripTimingValue<Value: View>(_ title: LocalizedStringKey, @ViewBuilder value: () -> Value) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            value().font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func formattedPerformance(_ performance: Double?) -> String {
+        performance?.formatted(.percent.precision(.fractionLength(0...1))) ?? "—"
     }
 
     private func reload() {
@@ -588,6 +616,7 @@ private struct TripHistoryDetailView: View {
             onDeletion()
         })
         .task(id: navigation.activeHistoryTripID) { reload() }
+        .onChange(of: navigation.libraryRevision) { _, _ in reload() }
         .refreshable { reload() }
     }
 

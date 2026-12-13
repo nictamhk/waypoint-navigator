@@ -50,7 +50,7 @@ struct DriverView: View {
     private var reliableProgress: Double? { session.progress }
     private var hasArrived: Bool { session.state == .arrived }
     private var badgeColor: Color { hasArrived ? .gray : routeColor }
-    private var offRoute: Bool { session.isDriving && session.latest?.isOffRoute == true }
+    private var offRoute: Bool { session.isDriving && session.isOffRoute }
     private var provisionalProgress: Double? {
         guard offRoute else { return nil }
         return session.provisionalProgress
@@ -275,7 +275,15 @@ struct DriverView: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.72)
                 .fixedSize(horizontal: false, vertical: true)
-            if let stopover = session.activeStopover, !offRoute {
+            if let departure = session.stopoverDeparture {
+                HStack {
+                    Text("Departs in")
+                    StopoverCountdown(departure: departure)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .font(.title3.weight(.semibold))
+                .accessibilityElement(children: .combine)
+            } else if let stopover = session.activeStopover, !offRoute {
                 let resumeTime = session.calibratedArrival(stopover.baselineDeparture)
                 Text("Planned departure · \(resumeTime.formatted(date: .omitted, time: .shortened))")
                     .font(.title3.weight(.semibold).monospacedDigit())

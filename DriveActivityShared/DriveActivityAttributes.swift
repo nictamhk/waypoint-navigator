@@ -14,6 +14,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
     enum Status: String, Codable {
         case acquiring = "Acquiring GPS"
         case onRoute = "On route"
+        case stopover = "Planned stopover"
         case offRoute = "Off route · estimated"
         case uncertain = "Awaiting route match"
         case held = "Last confirmed"
@@ -33,6 +34,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var showsFrenchNextName: Bool?
         var scheduled: Date?
         var arrival: Date?
+        var stopoverDeparture: Date?
         var destinationArrival: Date?
         var lastDestinationArrival: Date?
         var destinationTimeZoneIdentifier: String?
@@ -41,7 +43,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var deviation: Double?
         var progress: Double?
         var speedKPH: Double?
-        var estimated: Bool { status != .onRoute && status != .arrived }
+        var estimated: Bool { status != .onRoute && status != .stopover && status != .arrived }
 
         func destinationETATime(_ date: Date) -> String {
             DestinationETATime.format(date, in: destinationTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)),
@@ -59,7 +61,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
             if stopID == displayed.stopID, occurrence == displayed.occurrence,
                let nextNameFrench, nextNameFrench != nextName {
                 switch status {
-                case .onRoute, .offRoute:
+                case .onRoute, .offRoute, .stopover:
                     state.showsFrenchNextName = displayed.showsFrenchNextName != true
                 case .held, .gpsUnavailable, .uncertain:
                     state.showsFrenchNextName = displayed.showsFrenchNextName
@@ -72,12 +74,14 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
 
         var staleDate: Date {
             let deadline = updated.addingTimeInterval(120)
+            if let stopoverDeparture { return max(stopoverDeparture, deadline) }
             guard !estimated, let arrival else { return deadline }
             return min(arrival, deadline)
         }
 
         func needsUpdate(after old: Self) -> Bool {
             if status != old.status || stopID != old.stopID || occurrence != old.occurrence
+                || stopoverDeparture != old.stopoverDeparture
                 || destinationTimeZoneIdentifier != old.destinationTimeZoneIdentifier
                 || originTimeZoneIdentifier != old.originTimeZoneIdentifier { return true }
             func changed(_ lhs: Double?, _ rhs: Double?, by threshold: Double) -> Bool {
@@ -92,7 +96,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
                 || changed(progress, old.progress, by: 0.05)
                 || changed(speedKPH, old.speedKPH, by: 5)
                 || (elapsed >= 20 && meters != old.meters)
-                || (elapsed >= 60 && (status == .onRoute || status == .offRoute))
+                || (elapsed >= 60 && (status == .onRoute || status == .offRoute || status == .stopover))
         }
     }
 }

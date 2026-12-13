@@ -437,6 +437,64 @@ struct DriveSessionTests {
         #expect(planner.routeRefreshError == nil)
     }
 
+    @Test func editorRecalculatesAutomaticStopsButKeepsSelectedWaypointsAndStopovers() async throws {
+        let selectedID = UUID()
+        let stopoverID = UUID()
+        let sharedWaypointID = UUID()
+        let points = [
+            MapWaypoint(coordinate: Self.point(0).clCoordinate, title: "Start"),
+            MapWaypoint(id: selectedID, coordinate: Self.point(100).clCoordinate, title: "Selected",
+                        names: ["fr": "Point choisi"], managedWaypointID: sharedWaypointID),
+            MapWaypoint(id: stopoverID, coordinate: Self.point(200).clCoordinate, title: "Stopover",
+                        plannedDwellSeconds: 300, isSelected: false),
+            MapWaypoint(coordinate: Self.point(300).clCoordinate, title: "Generated", isSelected: false),
+            MapWaypoint(coordinate: Self.point(400).clCoordinate, title: "Terminus")
+        ]
+        let originalLegs = zip(points, points.dropFirst()).map { SavedDrivingLeg(Self.leg(from: $0, to: $1)) }
+        let route = SavedRoute(routeNumber: "19A", name: "Branch", color: .blue, waypoints: points.map { point in
+            SavedWaypoint(id: point.id, coordinate: point.coordinate, title: point.title,
+                          travelTimeFromPrevious: nil, estimatedArrival: nil, names: point.names,
+                          plannedDwellSeconds: point.plannedDwellSeconds,
+                          managedWaypointID: point.managedWaypointID, isSelected: point.isSelected)
+        }, polyline: points.map { SavedCoordinate($0.coordinate) }, drivingLegs: originalLegs,
+           automaticOptions: AutomaticRouteOptions(mode: .regular, stopInterval: 1_000, tripHours: 2))
+
+        var requests: [LegKey] = []
+        let planner = RouteViewModel { start, end in
+            let leg = Self.leg(from: start, to: end, travelTime: 180)
+            requests.append(leg.key)
+            return leg
+        }
+        planner.loadSavedRoute(route)
+        let kept = [points[0].id, selectedID, stopoverID, points[4].id]
+
+        #expect(await planner.recalculateEditedRoute())
+        #expect(planner.waypointIDs == kept)
+        #expect(requests == zip(kept, kept.dropFirst()).map { LegKey(from: $0, to: $1) })
+        #expect(planner.waypoints[1].names["fr"] == "Point choisi")
+        #expect(planner.waypoints[1].managedWaypointID == sharedWaypointID)
+        #expect(planner.waypoints[2].plannedDwellSeconds == 300)
+        #expect(planner.estimatedLegTime(at: 2) == 180)
+        #expect(planner.loadedPreset?.id == route.id)
+        #expect(planner.savedRoute == nil)
+
+        planner.undoWaypointEdit()
+        #expect(planner.waypointIDs == points.map(\.id))
+        #expect(planner.legs.map(SavedDrivingLeg.init) == originalLegs)
+    }
+
+    @Test func failedEditorRecalculationKeepsSavedAlignment() async {
+        let route = Self.fixedGeometryFixture()
+        let planner = RouteViewModel { _, _ in throw URLError(.notConnectedToInternet) }
+        planner.loadSavedRoute(route)
+
+        #expect(await !planner.recalculateEditedRoute())
+        #expect(planner.waypointIDs == route.waypoints.map(\.id))
+        #expect(planner.legs.map(SavedDrivingLeg.init) == route.drivingLegs)
+        #expect(planner.savedRoute?.id == route.id)
+        #expect(!planner.isRefreshingRoute)
+    }
+
     @Test func legacyAndReverseRoutesRequestDirections() async throws {
         let route = Self.fixedGeometryFixture()
         var requests = 0
@@ -950,6 +1008,72 @@ struct DriveSessionTests {
         }
     }
 
+    @Test(arguments: [120.0, -180.0, 720.0])
+    func layoverUsesAdjustedDwellAndRequiresMovementToDepart(_ delay: TimeInterval) async throws {
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end, travelTime: 600) }
+        for north in [0.0, 100, 300] { planner.addWaypoint(at: Self.point(north).clCoordinate) }
+        planner.updateWaypointNames(id: planner.waypoints[1].id, title: "Rest area", overrides: [:],
+                                    plannedDwellSeconds: 900)
+        await planner.updateRoute()
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        let stop = snapshot.stops[1]
+        let source = TestLocationSource()
+        let playback = TestAnnouncementPlayback()
+        let clock = TestClock(now: Self.epoch)
+        let session = DriveSessionModel(playback: playback, now: { clock.now }) { _, _ in source }
+        session.announcementContent.order = .englishFirst
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot)
+
+        func move(to chainage: Double, east: Double = 0, speed: Double, at date: Date) async throws {
+            clock.advance(by: date.timeIntervalSince(clock.now))
+            var fix = Self.fix(at: chainage, on: snapshot.geometry, east: east, timestamp: date)
+            fix.speed = speed
+            fix.speedAccuracy = 1
+            try await deliver(fix, from: source, to: session)
+        }
+        let arrival = stop.baselineArrival.addingTimeInterval(delay)
+        try await move(to: 0, speed: 0, at: Self.epoch)
+        try await move(to: stop.chainage - 20, speed: 8, at: arrival.addingTimeInterval(-4))
+        #expect(session.activeStopover == nil)
+        try await move(to: stop.chainage, east: 32, speed: 0, at: arrival)
+        #expect(session.activeStopover?.id == stop.id)
+        #expect(session.stopoverDeparture == stop.baselineDeparture)
+
+        let remaining = stop.baselineDeparture.timeIntervalSince(arrival)
+        let hasLayoverAnnouncement = remaining >= 300
+        if hasLayoverAnnouncement {
+            try await eventually { playback.starts == 1 }
+            let minutes = Int(remaining / 60)
+            #expect(playback.spoken.first?.map(\.text) == [
+                "This vehicle will layover for \(minutes) minutes.",
+                "Ce véhicule fera une escale de \(minutes) minutes."
+            ])
+            playback.finish?(true)
+        }
+
+        for second in 1...6 {
+            try await move(to: stop.chainage + 8, east: 35, speed: 0, at: arrival.addingTimeInterval(Double(second)))
+        }
+        #expect(!session.isOffRoute)
+        #expect(session.stopoverDeparture == stop.baselineDeparture)
+        #expect(playback.starts == (hasLayoverAnnouncement ? 1 : 0))
+        clock.advance(by: stop.baselineDeparture.addingTimeInterval(-30).timeIntervalSince(clock.now))
+        try await eventually { playback.starts == (hasLayoverAnnouncement ? 2 : 1) }
+        #expect(playback.spoken.last?.map(\.text) == [
+            "This vehicle will depart shortly.", "Ce véhicule partira sous peu."
+        ])
+        playback.finish?(true)
+
+        for second in 1...8 {
+            try await move(to: stop.chainage + Double(second) * 8, speed: 8,
+                           at: stop.baselineDeparture.addingTimeInterval(Double(second)))
+        }
+        #expect(session.activeStopover == nil)
+        #expect(session.stopoverDeparture == nil)
+        #expect(session.nextStop?.id == snapshot.stops.last?.id)
+    }
+
     @Test func lowConfidenceDoesNotPublishUnconfirmedProgress() async throws {
         let snapshot = try await Self.makeSnapshot()
         let source = TestLocationSource()
@@ -1265,6 +1389,54 @@ private final class WatchdogProbe: Sendable {
 }
 
 extension DriveSessionTests {
+    @Test func automaticAnnouncementsUseTheAnnouncedStopOnBothSidesOfTheBorder() async throws {
+        let snapshot = try await Self.makeSnapshot(northings: [0, 100, 300])
+        let quebecStop = snapshot.waypoints[1].coordinate
+        let source = TestLocationSource()
+        let playback = TestAnnouncementPlayback()
+        let session = DriveSessionModel(playback: playback, lookupQuebec: { $0 == quebecStop },
+                                        sourceFactory: { _, _ in source })
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+
+        try await deliver(Self.fix(at: 60, on: snapshot.geometry), from: source, to: session)
+        try await eventually { playback.starts == 1 }
+        #expect(session.rawFix?.coordinate != quebecStop)
+        #expect(playback.spoken[0].first?.voice == "fr-CA")
+        playback.finish?(true)
+
+        for chainage in stride(from: 70.0, through: 160, by: 10) {
+            try await deliver(Self.fix(at: chainage, on: snapshot.geometry), from: source, to: session)
+        }
+        try await eventually { playback.starts == 2 }
+        #expect(playback.spoken[1].first?.voice == "en-CA")
+    }
+
+    @Test func immediateArrivalWaitsForTheDestinationLanguageBeforePlayingTheTerminus() async throws {
+        let snapshot = try await Self.makeSnapshot(northings: [0, 100])
+        let destination = try #require(snapshot.waypoints.last?.coordinate)
+        let releaseLookup = Mutex(false)
+        let source = TestLocationSource()
+        let playback = TestAnnouncementPlayback()
+        let session = DriveSessionModel(playback: playback, lookupQuebec: { coordinate in
+            while !releaseLookup.withLock({ $0 }) {
+                do { try await Task.sleep(for: .milliseconds(5)) }
+                catch { return nil }
+            }
+            return coordinate == destination
+        }, sourceFactory: { _, _ in source })
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+
+        let fix = Self.fix(at: snapshot.geometry.totalLength, on: snapshot.geometry)
+        try await deliver(fix, from: source, to: session)
+        #expect(session.state == .arrived)
+        #expect(playback.starts == 0)
+        releaseLookup.withLock { $0 = true }
+        try await eventually { playback.starts == 1 }
+        #expect(playback.spoken[0].first?.voice == "fr-CA")
+    }
+
     @Test(arguments: ["Bank / Queen", "Bank at Queen", "Bank @ Queen"])
     func stopAnnouncementUsesFrenchConjunctionForIntersectionNames(_ stopName: String) async throws {
         let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
@@ -1347,9 +1519,11 @@ extension DriveSessionTests {
 
 @MainActor private final class TestAnnouncementPlayback: AnnouncementPlayback {
     var starts = 0
+    var spoken: [[SpeechPart]] = []
     var finish: ((Bool) -> Void)?
     func play(_ parts: [SpeechPart], completion: @escaping (Bool) -> Void) throws {
         starts += 1
+        spoken.append(parts)
         finish = completion
     }
     func stop() {}

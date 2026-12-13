@@ -30,10 +30,12 @@ struct TripHistoryTests {
                                  at: start.addingTimeInterval(Double(offset)))
             }
             let passage = start.addingTimeInterval(970)
-            try writer.record(id: first, visits: [.init(stop: stop, outcome: .passed, observedAt: passage)],
-                              scheduleOffset: 10, progress: 10, at: passage)
+            for id in [first, second, interrupted, active] {
+                try writer.record(id: id, visits: [.init(stop: stop, outcome: .passed, observedAt: passage)],
+                                  scheduleOffset: 10, progress: 10, at: passage)
+            }
             try writer.finish(id: first, reason: "destination_reached", at: passage)
-            try writer.finish(id: second, reason: "manual_end", at: start.addingTimeInterval(40))
+            try writer.finish(id: second, reason: "manual_end", at: passage)
 
             route.routeNumber = "119"
             route.name = "New name"
@@ -55,11 +57,13 @@ struct TripHistoryTests {
             #expect(detail.summary.status(activeTripID: active) == .completed)
             #expect(detail.visits.first?.name == "Original stop")
             #expect(detail.visits.first?.delay == 60)
+            #expect(detail.summary.lastStopDelay == 60)
+            #expect(detail.summary.onTimePerformance == 1)
             #expect(try reader.plannedRoute(id: first) == [waypoint.coordinate])
             let stats = try reader.routeStatistics()
-            #expect(stats[route.id]?.count == 1)
-            #expect(stats[route.id]?.lastTravelledAt == start)
-            #expect(stats[variant.id] == nil)
+            #expect(stats[route.id]?.count == 3)
+            #expect(stats[route.id]?.lastTravelledAt == start.addingTimeInterval(30))
+            #expect(stats[variant.id]?.count == 1)
         }
     }
 
@@ -82,6 +86,8 @@ struct TripHistoryTests {
                 """, [.text(id.uuidString), .text(plan.id.uuidString), .text(route.id.uuidString)])
             try db.script("""
                 DROP TABLE run_route_identity;
+                DROP TABLE special_route_number_cycle;
+                DROP TABLE branch_names;
                 DROP INDEX runs_history_order;
                 ALTER TABLE pattern_stops DROP COLUMN is_selected;
                 ALTER TABLE pattern_versions DROP COLUMN automatic_stop_mode;
@@ -92,15 +98,17 @@ struct TripHistoryTests {
                 """)
 
             let reader = TripHistoryStore(database: database)
-            let trip = try #require(reader.trips(routeID: route.id, since: nil, status: .completed,
-                                                activeTripID: nil, after: nil).first)
+            let detail = try reader.detail(id: id)
+            let trip = detail.summary
             #expect(trip.id == id && trip.number == "4" && trip.name == "Downtown")
-            #expect(try reader.detail(id: id).waypoints.isEmpty)
+            #expect(detail.waypoints.isEmpty)
+            #expect(try reader.trips(routeID: route.id, since: nil, status: .completed,
+                                     activeTripID: nil, after: nil).isEmpty)
             let metrics = try reader.journalMetrics(routeID: route.id, since: nil, status: nil, activeTripID: nil)
             #expect(metrics.plannedDistance == geometry.totalLength)
             #expect(metrics.elapsedDuration == 60)
             #expect(metrics.onTimePerformance == nil && metrics.accumulatedDelay == nil)
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 6)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 8)
             #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
         }
     }
@@ -159,6 +167,20 @@ struct TripHistoryTests {
             #expect(completed.plannedDistance == 1_200 && completed.elapsedDuration == 1_500)
             #expect(completed.timedStops == 7 && completed.onTimeStops == 5)
             #expect(completed.accumulatedDelay == -90)
+
+            // A page of newer, untimed runs must not hide trips that have outcomes to display.
+            let db = try database.connection()
+            try db.executeMany("""
+                INSERT INTO runs (id, plan_id, started_at, mode) VALUES (?, ?, ?, 'live')
+                """, (0...TripHistoryStore.pageSize).map { offset in
+                    [.text(UUID().uuidString), .text(plan.id.uuidString), .real(start.timeIntervalSince1970 + Double(offset + 1))]
+                })
+            let trips = try reader.trips(routeID: nil, since: nil, status: nil, activeTripID: other, after: nil)
+            #expect(Set(trips.map(\.id)) == Set([first, second]))
+            let firstTrip = try #require(trips.first { $0.id == first })
+            let secondTrip = try #require(trips.first { $0.id == second })
+            #expect(firstTrip.lastStopDelay == -90 && firstTrip.onTimePerformance == 5.0 / 7.0)
+            #expect(secondTrip.lastStopDelay == -120 && secondTrip.onTimePerformance == 0)
         }
     }
 
@@ -169,14 +191,20 @@ struct TripHistoryTests {
             let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 7)))
             let endDay = try #require(calendar.date(byAdding: .day, value: 1, to: start))
             let endExclusive = try #require(calendar.date(byAdding: .day, value: 1, to: endDay))
-            let plan = RouteSnapshot(plannedDeparture: start, waypoints: [], legs: [],
-                                     geometry: RouteGeometry(vertices: [], legEndVertexIndices: []), stops: [], warnings: [])
+            let waypoint = Waypoint(coordinate: GeoCoordinate(latitude: 45, longitude: -75),
+                                    name: LocalizedText(), source: .origin)
+            let stop = StopPlan(waypointID: waypoint.id, index: 0, chainage: 0, baselineOffset: 0, baselineArrival: start)
+            let plan = RouteSnapshot(plannedDeparture: start, waypoints: [waypoint], legs: [],
+                                     geometry: RouteGeometry(vertices: [waypoint.coordinate], legEndVertexIndices: []),
+                                     stops: [stop], warnings: [])
             let writer = DriveHistoryStore(database: database)
             let first = UUID(), last = UUID()
             for (id, date) in [(UUID(), start.addingTimeInterval(-1)), (first, start),
                                (last, endExclusive.addingTimeInterval(-1)), (UUID(), endExclusive)] {
                 try writer.start(id: id, snapshot: plan, routeID: nil, patternKey: nil,
                                  number: "19", name: "Rideau", color: .blue, at: date)
+                try writer.record(id: id, visits: [.init(stop: stop, outcome: .passed, observedAt: date)],
+                                  scheduleOffset: date.timeIntervalSince(start), progress: 0, at: date)
                 try writer.finish(id: id, reason: "destination_reached", at: date.addingTimeInterval(60))
             }
 
@@ -231,7 +259,7 @@ struct TripHistoryTests {
             #expect(try reader.routeStatistics()[route.id]?.count == 1)
 
             try reader.delete(id: completed, activeTripID: active)
-            #expect(try reader.trips(routeID: route.id, since: nil, status: nil, activeTripID: active, after: nil).map(\.id) == [active])
+            #expect(try reader.trips(routeID: route.id, since: nil, status: nil, activeTripID: active, after: nil).isEmpty)
             #expect(try reader.routeStatistics()[route.id] == nil)
             #expect(try reader.plannedRoute(id: active) == [waypoint.coordinate])
             #expect(try db.query("SELECT 1 FROM run_visits WHERE run_id = ?", completedKey).isEmpty)
@@ -297,6 +325,75 @@ struct TripHistoryTests {
             #expect(detail.plannedDuration == 1_800)
             #expect(detail.plannedStopoverDuration == 1_200)
             #expect(detail.summary.endedAt?.timeIntervalSince(detail.summary.startedAt) == 1_860)
+        }
+    }
+
+    @Test func specialNumberCycleSurvivesReopeningAndRestartsAtTheMonthAndNumberLimits() throws {
+        try withDatabase { database in
+            let db = try database.connection()
+            try db.script("""
+                DROP TABLE special_route_number_cycle;
+                ALTER TABLE branch_names DROP COLUMN forward_name_override;
+                ALTER TABLE branch_names DROP COLUMN reverse_name_override;
+                PRAGMA user_version = 6;
+                """)
+            let date = Date(timeIntervalSince1970: 100_000)
+            let plan = RouteSnapshot(plannedDeparture: date, waypoints: [], legs: [],
+                                     geometry: RouteGeometry(vertices: [], legEndVertexIndices: []), stops: [], warnings: [])
+            func start(_ id: UUID = UUID(), at time: Date) throws -> String {
+                try DriveHistoryStore(database: database).start(id: id, snapshot: plan, routeID: nil, patternKey: nil,
+                    number: "", name: "[Special] Test", color: .blue, at: time, assignsSpecialNumber: true)
+            }
+
+            let firstID = UUID()
+            #expect(try start(firstID, at: date) == "S1")
+            #expect(throws: SQLiteDatabase.Failure.self) { try start(firstID, at: date) }
+            #expect(try start(at: date.addingTimeInterval(30 * 86_400 - 1)) == "S2")
+            let renewal = date.addingTimeInterval(30 * 86_400)
+            #expect(try start(at: renewal) == "S1")
+            try db.execute("UPDATE special_route_number_cycle SET last_number = 998 WHERE slot = 1")
+            #expect(try start(at: renewal) == "S999")
+            #expect(try start(at: renewal) == "S1")
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 8)
+        }
+    }
+
+    @Test func savingSpecialRouteRelabelsOnlyItsOwnTripAndKeepsItsTiming() throws {
+        try withDatabase { database in
+            let date = Date(timeIntervalSince1970: 100_000)
+            let waypoint = Waypoint(coordinate: GeoCoordinate(latitude: 45, longitude: -75),
+                                    name: LocalizedText("Original stop", language: "en"), source: .origin)
+            let stop = StopPlan(waypointID: waypoint.id, index: 0, chainage: 0, baselineOffset: 0,
+                                baselineArrival: date, baselineDeparture: date)
+            let plan = RouteSnapshot(plannedDeparture: date, waypoints: [waypoint], legs: [],
+                                     geometry: RouteGeometry(vertices: [waypoint.coordinate], legEndVertexIndices: []),
+                                     stops: [stop], warnings: [])
+            let selected = UUID(), other = UUID()
+            let writer = DriveHistoryStore(database: database)
+            for (id, name, startedAt) in [(selected, "[Special] Original", date),
+                                           (other, "[Special] Later", date.addingTimeInterval(30 * 86_400))] {
+                #expect(try writer.start(id: id, snapshot: plan, routeID: nil, patternKey: nil,
+                                         number: "", name: name, color: .blue, at: startedAt, assignsSpecialNumber: true) == "S1")
+                let passed = startedAt.addingTimeInterval(60)
+                try writer.record(id: id, visits: [.init(stop: stop, outcome: .passed, observedAt: passed)],
+                                  scheduleOffset: 10, progress: 10, at: passed)
+                try writer.finish(id: id, reason: "destination_reached", at: passed)
+            }
+
+            let permanent = try database.save(SavedRoute(routeNumber: "12A", name: "Permanent route", color: .blue,
+                                                         waypoints: [], polyline: []), replacingSpecialTripID: selected)
+            let reader = TripHistoryStore(database: database)
+            let updated = try reader.detail(id: selected)
+            #expect(updated.summary.number == "12A")
+            #expect(updated.summary.name == "Permanent route")
+            #expect(updated.summary.destination == "Original stop")
+            #expect(updated.summary.endedAt == date.addingTimeInterval(60))
+            #expect(updated.visits.first?.delay == 50)
+            #expect(try reader.plannedRoute(id: selected) == [waypoint.coordinate])
+            #expect(try reader.trips(routeID: permanent.id, since: nil, status: nil, activeTripID: nil, after: nil).map(\.id) == [selected])
+            #expect(try reader.routeStatistics()[permanent.id]?.count == 1)
+            let untouched = try reader.detail(id: other).summary
+            #expect(untouched.number == "S1" && untouched.name == "[Special] Later")
         }
     }
 
