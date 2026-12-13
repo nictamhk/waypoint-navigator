@@ -1,0 +1,1289 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "" : {
+
+    },
+    "—" : {
+
+    },
+    "— | —" : {
+
+    },
+    "· %@" : {
+
+    },
+    "[Branch]" : {
+
+    },
+    "[Direction]" : {
+
+    },
+    "{%@}" : {
+
+    },
+    "%.1f km" : {
+
+    },
+    "%@  ·  %@  ·  %lld stops  ·  ETA %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@  ·  %2$@  ·  %3$lld stops  ·  ETA %4$@"
+          }
+        }
+      }
+    },
+    "%@ · %lld m" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$lld m"
+          }
+        }
+      }
+    },
+    "%@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ %2$@"
+          }
+        }
+      }
+    },
+    "%@ • %@ in view" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ • %2$@ in view"
+          }
+        }
+      }
+    },
+    "%@ | %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ | %2$@"
+          }
+        }
+      }
+    },
+    "%@ km" : {
+
+    },
+    "%@ planned stopover" : {
+
+    },
+    "%lld" : {
+
+    },
+    "%lld  %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld  %2$@"
+          }
+        }
+      }
+    },
+    "%lld / %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld / %2$lld"
+          }
+        }
+      }
+    },
+    "%lld / %lld stops selected" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld / %2$lld stops selected"
+          }
+        }
+      }
+    },
+    "%lld branches" : {
+
+    },
+    "%lld h" : {
+
+    },
+    "%lld reverse stops need review" : {
+
+    },
+    "%lld stops" : {
+
+    },
+    "%lld trips · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld trips · %2$@"
+          }
+        }
+      }
+    },
+    "%lld." : {
+
+    },
+    "© OpenStreetMap contributors" : {
+
+    },
+    "→" : {
+
+    },
+    "→ " : {
+
+    },
+    "→ %@" : {
+
+    },
+    "↔" : {
+
+    },
+    "+%lld" : {
+
+    },
+    "0" : {
+
+    },
+    "0 trips · Never travelled" : {
+
+    },
+    "1 branch" : {
+
+    },
+    "1 km" : {
+
+    },
+    "1 trip · %@" : {
+
+    },
+    "200 m" : {
+
+    },
+    "300 m" : {
+
+    },
+    "500 m" : {
+
+    },
+    "A return route will be calculated and saved." : {
+
+    },
+    "Accumulated Delay" : {
+
+    },
+    "ACCUMULATED DELAY" : {
+
+    },
+    "Add 5 m GPS jitter" : {
+
+    },
+    "Add a 20 s GPS dropout" : {
+
+    },
+    "Add a destination to complete the route." : {
+
+    },
+    "Add a waypoint by searching for an address or tapping the map." : {
+
+    },
+    "Add next stop" : {
+
+    },
+    "Add stop · Tap the map or search for an address" : {
+
+    },
+    "Add the next stop to complete the route." : {
+
+    },
+    "Add Waypoint" : {
+
+    },
+    "Add Waypoint · %@" : {
+
+    },
+    "Add waypoint · Tap the map or search for an address" : {
+
+    },
+    "Adjust stopover duration" : {
+
+    },
+    "All routes" : {
+
+    },
+    "All trips" : {
+
+    },
+    "Announcements" : {
+
+    },
+    "Any date" : {
+
+    },
+    "Any outcome" : {
+
+    },
+    "Apply" : {
+
+    },
+    "Audio" : {
+
+    },
+    "Automatic" : {
+
+    },
+    "Automatic Downloads" : {
+
+    },
+    "Automatic Messages" : {
+
+    },
+    "Automatic plays French first for stops in Québec and English first elsewhere." : {
+
+    },
+    "Automatic stop interval" : {
+
+    },
+    "Backspace" : {
+
+    },
+    "Base + %lld branches" : {
+
+    },
+    "Base + 1 branch" : {
+
+    },
+    "Base route" : {
+
+    },
+    "Bienvenue à bord" : {
+
+    },
+    "Both saved directions will be kept." : {
+
+    },
+    "Branch" : {
+
+    },
+    "Branch from Existing Route" : {
+
+    },
+    "Build" : {
+
+    },
+    "Build a Route" : {
+
+    },
+    "Builder" : {
+
+    },
+    "Button Name" : {
+
+    },
+    "Cache Coverage" : {
+
+    },
+    "Cached areas" : {
+
+    },
+    "Cached Areas" : {
+
+    },
+    "Cached responses" : {
+
+    },
+    "Calculate Reverse" : {
+
+    },
+    "Calculate reverse direction" : {
+
+    },
+    "Calculating route…" : {
+
+    },
+    "Cancel" : {
+
+    },
+    "Cancel recalculation" : {
+
+    },
+    "Cancel route generation" : {
+
+    },
+    "Change destination" : {
+
+    },
+    "Check flagged reverse stop positions." : {
+
+    },
+    "Choose Base Route" : {
+
+    },
+    "Choose destination" : {
+
+    },
+    "Choose Manual or Automatic route building" : {
+
+    },
+    "Choose route colour" : {
+
+    },
+    "Clear" : {
+
+    },
+    "Clear Cache" : {
+
+    },
+    "Clear destination" : {
+
+    },
+    "Clear filters" : {
+
+    },
+    "Clear number" : {
+
+    },
+    "Clear OpenStreetMap cache?" : {
+
+    },
+    "Clear search" : {
+
+    },
+    "Collapse waypoint list" : {
+
+    },
+    "Collapsed" : {
+
+    },
+    "Company Name" : {
+
+    },
+    "Complete route calculations before starting a drive." : {
+
+    },
+    "Could Not Clear Cache" : {
+
+    },
+    "Could not delete trip" : {
+
+    },
+    "Could not refresh route: %@" : {
+
+    },
+    "Create a Branch" : {
+
+    },
+    "Current location" : {
+
+    },
+    "Current location unavailable." : {
+
+    },
+    "Custom Date Range" : {
+
+    },
+    "Custom date range…" : {
+
+    },
+    "Date filter" : {
+
+    },
+    "Default name" : {
+
+    },
+    "Default stop name" : {
+
+    },
+    "Delete" : {
+
+    },
+    "Delete Route" : {
+
+    },
+    "Delete route %@, %@? This cannot be undone." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Delete route %1$@, %2$@? This cannot be undone."
+          }
+        }
+      }
+    },
+    "Delete Trip" : {
+
+    },
+    "Delete trip?" : {
+
+    },
+    "Départ dans" : {
+
+    },
+    "Departs in" : {
+
+    },
+    "Destination" : {
+
+    },
+    "Destination reached" : {
+
+    },
+    "Direction" : {
+
+    },
+    "Dismiss route update" : {
+
+    },
+    "Distance" : {
+
+    },
+    "Distance Driven" : {
+
+    },
+    "Done" : {
+
+    },
+    "Done moving" : {
+
+    },
+    "Drag a stop on the map to move it." : {
+
+    },
+    "Drag a stop to change its position" : {
+
+    },
+    "Drive" : {
+
+    },
+    "Drive in progress" : {
+
+    },
+    "Drive Profile" : {
+
+    },
+    "Drive simulation" : {
+
+    },
+    "Drive unavailable: %@" : {
+
+    },
+    "Driver %@ is serving you" : {
+
+    },
+    "Driver Name" : {
+
+    },
+    "Driver Presets" : {
+
+    },
+    "Driver’s View" : {
+
+    },
+    "Drives appear here once a stop has recorded timing." : {
+
+    },
+    "Duration" : {
+
+    },
+    "Edit" : {
+
+    },
+    "Edit Details" : {
+
+    },
+    "Edit Route" : {
+
+    },
+    "Edit stopover duration" : {
+
+    },
+    "Edit waypoint" : {
+
+    },
+    "Elapsed duration" : {
+
+    },
+    "End" : {
+
+    },
+    "End date" : {
+
+    },
+    "End date must be on or after the start date." : {
+
+    },
+    "End Drive" : {
+
+    },
+    "Ended" : {
+
+    },
+    "English" : {
+
+    },
+    "English and French names are used in the Passenger View and announcements. Leave a language blank to remove its override; the other available name will be used as a fallback." : {
+
+    },
+    "English announcement" : {
+
+    },
+    "Escale" : {
+
+    },
+    "Estimate paused until route rejoined" : {
+
+    },
+    "Estimate unavailable" : {
+
+    },
+    "Estimation suspendue jusqu’au retour sur le circuit" : {
+
+    },
+    "ETA —" : {
+
+    },
+    "ETA · %@" : {
+
+    },
+    "ETA %@" : {
+
+    },
+    "Expand map" : {
+
+    },
+    "Expanded" : {
+
+    },
+    "Expires %@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Expires %1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "Express Mode" : {
+
+    },
+    "Express Mode help" : {
+
+    },
+    "Expressway Usage" : {
+
+    },
+    "Find a Route" : {
+
+    },
+    "Finding a suggested name…" : {
+
+    },
+    "Finish moving stops and restore map panning" : {
+
+    },
+    "Français" : {
+
+    },
+    "French announcement" : {
+
+    },
+    "Generate" : {
+
+    },
+    "Generate Route" : {
+
+    },
+    "Generating Route…" : {
+
+    },
+    "GPS STATUS · %@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "GPS STATUS · %1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "Hide waypoints" : {
+
+    },
+    "Hides number pad" : {
+
+    },
+    "Hides the number pad" : {
+
+    },
+    "Highlights this waypoint on the map" : {
+
+    },
+    "Home" : {
+
+    },
+    "Include %@ in both languages. The app fills it in during the drive." : {
+
+    },
+    "Included stopovers" : {
+
+    },
+    "Inherited from route %@" : {
+
+    },
+    "Insert Placeholder" : {
+
+    },
+    "Intermediate stops" : {
+
+    },
+    "Interval stops use estimated travel times from the initial route." : {
+
+    },
+    "Journal" : {
+
+    },
+    "Keep Regular" : {
+
+    },
+    "Keep Road Trip" : {
+
+    },
+    "Keep Temporary" : {
+
+    },
+    "Keep the current drive running" : {
+
+    },
+    "Language" : {
+
+    },
+    "Language order" : {
+
+    },
+    "Languages" : {
+
+    },
+    "Last confirmed" : {
+
+    },
+    "Last stop delay" : {
+
+    },
+    "Last timed stop per trip" : {
+
+    },
+    "Layover" : {
+
+    },
+    "Library" : {
+
+    },
+    "Library unavailable" : {
+
+    },
+    "Live GPS (Core Location)" : {
+
+    },
+    "Load more trips" : {
+
+    },
+    "Localized names" : {
+
+    },
+    "Location access is off. Turn it on in Settings to see your position." : {
+
+    },
+    "m" : {
+
+    },
+    "Manual" : {
+
+    },
+    "Map of cached OpenStreetMap areas" : {
+
+    },
+    "Maximize waypoint list" : {
+
+    },
+    "Messages can contain up to 500 characters." : {
+
+    },
+    "min" : {
+
+    },
+    "Minimum Stop Interval" : {
+
+    },
+    "Mobile cache data in the last 24 hours" : {
+
+    },
+    "Mobile download limit" : {
+
+    },
+    "More actions for route %@" : {
+
+    },
+    "Move stops" : {
+
+    },
+    "Mute announcements" : {
+
+    },
+    "Names in Other Languages" : {
+
+    },
+    "Nearby areas will appear here after an automatic download." : {
+
+    },
+    "Nearby network" : {
+
+    },
+    "Nearby OpenStreetMap data downloads when you open the app, starting with areas closest to you and extending up to 20 km. Automatic downloads pause on mobile data when they reach the limit." : {
+
+    },
+    "New Branch" : {
+
+    },
+    "Next expiry" : {
+
+    },
+    "No Cached Areas" : {
+
+    },
+    "No matching trips" : {
+
+    },
+    "No recent routes." : {
+
+    },
+    "No routes pass within 1 km." : {
+
+    },
+    "No routes start near your location. Create one now!" : {
+
+    },
+    "No saved routes" : {
+
+    },
+    "No timed trips" : {
+
+    },
+    "No waypoints were recorded." : {
+
+    },
+    "Not in view" : {
+
+    },
+    "Number" : {
+
+    },
+    "OK" : {
+
+    },
+    "On-time performance" : {
+
+    },
+    "On-Time Performance" : {
+
+    },
+    "One-Way Route" : {
+
+    },
+    "Open Route Editor" : {
+
+    },
+    "Open Settings" : {
+
+    },
+    "OpenPlanetData" : {
+
+    },
+    "Opens route search with the route number pad and prefix and suffix filters" : {
+
+    },
+    "Opens the route with stops at the selected interval." : {
+
+    },
+    "Opens the waypoint card" : {
+
+    },
+    "OpenStreetMap Cache" : {
+
+    },
+    "Optional" : {
+
+    },
+    "Origin" : {
+
+    },
+    "Outcome" : {
+
+    },
+    "Outcome filter" : {
+
+    },
+    "Overwrite" : {
+
+    },
+    "Overwrite saved route?" : {
+
+    },
+    "Passenger’s View" : {
+
+    },
+    "Past 7 days" : {
+
+    },
+    "Past 30 days" : {
+
+    },
+    "Place my own stops" : {
+
+    },
+    "Place stops for me" : {
+
+    },
+    "Planned departure · %@" : {
+
+    },
+    "Planned duration" : {
+
+    },
+    "Planned route" : {
+
+    },
+    "Planned route map" : {
+
+    },
+    "Planned stopover" : {
+
+    },
+    "Planner" : {
+
+    },
+    "Prefix" : {
+
+    },
+    "Preparing drive…" : {
+
+    },
+    "Preview" : {
+
+    },
+    "Preview unavailable" : {
+
+    },
+    "Probe" : {
+
+    },
+    "Recalculating route" : {
+
+    },
+    "Recorded departure %@" : {
+
+    },
+    "Recorded passage %@" : {
+
+    },
+    "Refresh travel times and ETA" : {
+
+    },
+    "Refreshing leg times" : {
+
+    },
+    "Refreshing travel times and ETAs…" : {
+
+    },
+    "Repeat next stop" : {
+
+    },
+    "Replay speed" : {
+
+    },
+    "Restore Defaults" : {
+
+    },
+    "Restore editor layout" : {
+
+    },
+    "Resume" : {
+
+    },
+    "Retention" : {
+
+    },
+    "Retry" : {
+
+    },
+    "Retry loading more" : {
+
+    },
+    "Retry refresh" : {
+
+    },
+    "Retry route line" : {
+
+    },
+    "Retrying ETA calculations in %lld seconds…" : {
+
+    },
+    "Return route name" : {
+
+    },
+    "Return Route Name" : {
+
+    },
+    "Return to Route Library" : {
+
+    },
+    "Return to the Home tab" : {
+
+    },
+    "Reverse direction" : {
+
+    },
+    "Reverse stop position may need review" : {
+
+    },
+    "Route %@, %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Route %1$@, %2$@"
+          }
+        }
+      }
+    },
+    "Route Builder" : {
+
+    },
+    "Route Can't Start" : {
+
+    },
+    "Route Colour" : {
+
+    },
+    "Route Direction" : {
+
+    },
+    "Route Editor" : {
+
+    },
+    "Route filter" : {
+
+    },
+    "Route Library" : {
+
+    },
+    "Route name" : {
+
+    },
+    "Route Name" : {
+
+    },
+    "Route Number" : {
+
+    },
+    "Route number (pendingRouteOverwriteNumber) is already in your library. Saving will replace that route." : {
+
+    },
+    "Route number or name" : {
+
+    },
+    "Route Options" : {
+
+    },
+    "Route through highways are preferred when Express Mode is on" : {
+
+    },
+    "Routes you save will appear here." : {
+
+    },
+    "Save" : {
+
+    },
+    "Save %@ to the Route Library and use its permanent number and name in the Trip Journal." : {
+
+    },
+    "Save Both Directions" : {
+
+    },
+    "Save Changes" : {
+
+    },
+    "Save Route" : {
+
+    },
+    "Save route permanently?" : {
+
+    },
+    "Save the current direction only." : {
+
+    },
+    "Scheduled %@" : {
+
+    },
+    "Scheduled arrival %@ · departure %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Scheduled arrival %1$@ · departure %2$@"
+          }
+        }
+      }
+    },
+    "Scheduled times reflect where this drive joined the route." : {
+
+    },
+    "Search" : {
+
+    },
+    "Search %@ or tap map" : {
+
+    },
+    "Search for the next stop" : {
+
+    },
+    "Search route names" : {
+
+    },
+    "Search routes by" : {
+
+    },
+    "Settings" : {
+
+    },
+    "Shared waypoint" : {
+
+    },
+    "Show %lld more" : {
+
+    },
+    "Show %lld more routes" : {
+
+    },
+    "Show All Areas" : {
+
+    },
+    "Show full route" : {
+
+    },
+    "Show less" : {
+
+    },
+    "Show route on map" : {
+
+    },
+    "Show waypoint list" : {
+
+    },
+    "Show waypoints" : {
+
+    },
+    "Shown on the route builder. Also used as a fallback when no suitable localized name is available." : {
+
+    },
+    "Shows number pad" : {
+
+    },
+    "Shrink map" : {
+
+    },
+    "Start" : {
+
+    },
+    "Start a new route in the Route Builder" : {
+
+    },
+    "Start date" : {
+
+    },
+    "Start drive" : {
+
+    },
+    "Start Drive" : {
+
+    },
+    "Started" : {
+
+    },
+    "Statistics unavailable" : {
+
+    },
+    "Stop" : {
+
+    },
+    "Stop placement" : {
+
+    },
+    "Stopover duration in minutes" : {
+
+    },
+    "Stopover for %lld minutes" : {
+
+    },
+    "Stopover for 1 minute" : {
+
+    },
+    "Stops favour towns and cities, then rest stops and preferred chains, then attractions." : {
+
+    },
+    "Storage" : {
+
+    },
+    "Storage limit" : {
+
+    },
+    "Storage used" : {
+
+    },
+    "Suffix" : {
+
+    },
+    "Switch Stop Mode?" : {
+
+    },
+    "Switch to Driver’s View" : {
+
+    },
+    "Switch to Passenger’s View" : {
+
+    },
+    "Switch to Regular" : {
+
+    },
+    "Switch to Road Trip" : {
+
+    },
+    "Terminus" : {
+
+    },
+    "Terminus atteint" : {
+
+    },
+    "Terminus reached" : {
+
+    },
+    "This removes downloaded OpenStreetMap data. Nearby downloads will resume the next time you open the app." : {
+
+    },
+    "This will permanently remove the drive from %@ and its waypoint history." : {
+
+    },
+    "Time Between Stops" : {
+
+    },
+    "Time Driven" : {
+
+    },
+    "to and from" : {
+
+    },
+    "toward" : {
+
+    },
+    "Toward %@" : {
+
+    },
+    "Travel time %@" : {
+
+    },
+    "Trip actions" : {
+
+    },
+    "Trip Details" : {
+
+    },
+    "Trip History" : {
+
+    },
+    "Trip history unavailable" : {
+
+    },
+    "Trip Journal" : {
+
+    },
+    "Trip unavailable" : {
+
+    },
+    "Undo" : {
+
+    },
+    "Unmute announcements" : {
+
+    },
+    "Use Current Location" : {
+
+    },
+    "Use current waypoint" : {
+
+    },
+    "Use fallback name" : {
+
+    },
+    "Use Interval Stops Now" : {
+
+    },
+    "Use up to two letters A–Z in each prefix and suffix." : {
+
+    },
+    "Votre conducteur est %@" : {
+
+    },
+    "Waiting for your current location to use as the start." : {
+
+    },
+    "Warning: %lld leg(s) where MapKit distance and polyline length disagree" : {
+
+    },
+    "Waypoint List" : {
+
+    },
+    "Waypoint Navigator" : {
+
+    },
+    "Waypoint timing legend" : {
+
+    },
+    "Waypoints" : {
+
+    },
+    "Welcome aboard" : {
+
+    },
+    "Within ±%lld min (rounded)" : {
+
+    },
+    "x1" : {
+
+    },
+    "x5" : {
+
+    },
+    "x10" : {
+
+    },
+    "x30" : {
+
+    }
+  },
+  "version" : "1.2"
+}

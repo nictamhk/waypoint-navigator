@@ -10,12 +10,12 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Drive Profile") {
-                    LabeledContent("Driver name") {
-                        TextField("Driver name", text: $driver, prompt: Text(DrivePreferences.defaultDriver))
+                    LabeledContent("Driver Name") {
+                        TextField("Driver Name", text: $driver, prompt: Text(DrivePreferences.defaultDriver))
                             .textInputAutocapitalization(.words)
                             .multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("Transportation company") {
+                    LabeledContent("Company Name") {
                         TextField("Company Name", text: $company, prompt: Text(DrivePreferences.defaultCompany))
                             .textInputAutocapitalization(.words)
                             .multilineTextAlignment(.trailing)

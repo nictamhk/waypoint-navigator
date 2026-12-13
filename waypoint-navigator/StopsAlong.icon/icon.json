@@ -8,8 +8,21 @@
         {
           "blend-mode" : "normal",
           "glass" : false,
+          "hidden" : true,
           "image-name" : "藍天山丘巴士導航圖示.png",
           "name" : "藍天山丘巴士導航圖示"
+        },
+        {
+          "glass" : false,
+          "image-name" : "AppIcon-FullBleed-1024.png",
+          "name" : "AppIcon-FullBleed-1024",
+          "position" : {
+            "scale" : 1.08,
+            "translation-in-points" : [
+              -0.5,
+              -26.0234375
+            ]
+          }
         }
       ],
       "shadow" : {
