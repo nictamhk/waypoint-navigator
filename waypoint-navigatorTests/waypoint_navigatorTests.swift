@@ -928,7 +928,8 @@ struct DriveSessionTests {
                                      legacyRoutesURL: directory.appendingPathComponent("routes.json"),
                                      legacySnapshotURL: directory.appendingPathComponent("plan.json"))
         let reference = Self.epoch
-        let session = DriveSessionModel(history: DriveHistoryStore(database: database), now: { reference }) { _, _ in source }
+        let session = DriveSessionModel(history: DriveHistoryStore(database: database), playback: TestAnnouncementPlayback(),
+                                        now: { reference }, sourceFactory: { _, _ in source })
         defer { session.stopDrive() }
         try session.startDrive(snapshot: snapshot)
         let run = try #require(session.activeHistoryTripID)
@@ -1389,6 +1390,30 @@ private final class WatchdogProbe: Sendable {
 }
 
 extension DriveSessionTests {
+    @Test func cantoneseAvailabilityFollowsTheSelectedLanguages() {
+        #expect(DrivePreferences.selectedLanguages(nil, order: .automatic) == [.en, .fr])
+        #expect(DrivePreferences.selectedLanguages(nil, order: .cantoneseOnly).contains(.yue))
+        let selected = DrivePreferences.selectedLanguages("yue,en", order: .custom)
+        #expect(AnnouncementOrder.custom.voices(inQuebec: false, custom: selected) == ["zh-HK", "en-CA"])
+        #expect(DrivePreferences.effectiveOrder(.cantoneseOnly, languages: [.en, .fr]) == .automatic)
+        #expect(AnnouncementMessage.localized("and", language: "yue") == "夾")
+    }
+
+    @Test func announcementTemplatesCanSpeakAStopInAnotherLanguage() async throws {
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        planner.addWaypoint(at: Self.point(0).clCoordinate, title: "Start")
+        planner.addWaypoint(at: Self.point(100).clCoordinate, title: "Stone House")
+        await planner.updateRoute()
+        let route = try planner.navigationSnapshot()
+        let content = AnnouncementContent(voices: ["fr-CA", "zh-HK"], templates: [
+            AnnouncementMessage.next.textKey("fr"): "Prochain arrêt : {stop}.",
+            AnnouncementMessage.next.textKey("yue"): "下一站：{stop}。"
+        ])
+        let parts = content.parts(for: [.nextStop], snapshot: route, stop: route.stops.last)
+        #expect(parts.map(\.voice) == ["fr-CA", "en-CA", "zh-HK", "en-CA"])
+        #expect(parts.filter { $0.voice == "en-CA" }.map(\.text) == ["Stone House", "Stone House"])
+    }
+
     @Test func automaticAnnouncementsUseTheAnnouncedStopOnBothSidesOfTheBorder() async throws {
         let snapshot = try await Self.makeSnapshot(northings: [0, 100, 300])
         let quebecStop = snapshot.waypoints[1].coordinate

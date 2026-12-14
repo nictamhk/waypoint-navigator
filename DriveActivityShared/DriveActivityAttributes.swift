@@ -32,6 +32,8 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var nextName: String?
         var nextNameFrench: String?
         var showsFrenchNextName: Bool?
+        var alternateNextNames: [String]?
+        var nextNameIndex: Int?
         var scheduled: Date?
         var arrival: Date?
         var stopoverDeparture: Date?
@@ -51,13 +53,30 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         }
 
         var compactNextName: String? {
-            showsFrenchNextName == true ? nextNameFrench ?? nextName : nextName
+            if let names = alternateNextNames, let index = nextNameIndex, index > 0, names.indices.contains(index - 1) {
+                return names[index - 1]
+            }
+            return showsFrenchNextName == true ? nextNameFrench ?? nextName : nextName
         }
 
         /// Advance the language when delivering a refresh, after buffered updates have been coalesced.
         func refreshed(after displayed: Self) -> Self {
             var state = self
             state.showsFrenchNextName = nil
+            state.nextNameIndex = nil
+            if let alternateNextNames, !alternateNextNames.isEmpty {
+                guard stopID == displayed.stopID, occurrence == displayed.occurrence,
+                      nextName == displayed.nextName, alternateNextNames == displayed.alternateNextNames else { return state }
+                let previous = displayed.nextNameIndex ?? 0
+                switch status {
+                case .onRoute, .offRoute, .stopover:
+                    state.nextNameIndex = (previous + 1) % (alternateNextNames.count + 1)
+                case .held, .gpsUnavailable, .uncertain:
+                    state.nextNameIndex = previous
+                default: break
+                }
+                return state
+            }
             if stopID == displayed.stopID, occurrence == displayed.occurrence,
                let nextNameFrench, nextNameFrench != nextName {
                 switch status {

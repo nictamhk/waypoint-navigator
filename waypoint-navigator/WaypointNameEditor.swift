@@ -1,4 +1,5 @@
 import SwiftUI
+import NavigationCore
 import Foundation
 
 /// Edits a draft of the stop's display name and localized overrides.
@@ -14,13 +15,15 @@ struct WaypointNameEditor: View {
     @State private var nearby: [NearbyWaypoint] = []
     private let waypoint: MapWaypoint
     private let languages: [String]
+    @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
     private let onSave: (String, [String: String], Int?, UUID?) -> Void
 
     init(waypoint: MapWaypoint, allowsDwell: Bool, onSave: @escaping (String, [String: String], Int?, UUID?) -> Void) {
         _title = State(initialValue: waypoint.title ?? waypoint.names["default"] ?? "")
         _names = State(initialValue: waypoint.names.filter { $0.key != "default" })
-        languages = ["en", "fr"] + waypoint.names.keys.filter {
-            !["default", "en", "fr"].contains($0)
+        languages = ["en", "fr"] + (DrivePreferences.includesCantonese ? ["yue"] : []) + waypoint.names.keys.filter {
+            !["default", "en", "fr", "yue", StreetNameNormalizer.featureTag, StreetNameNormalizer.intersectionTag].contains($0)
+                && !$0.hasPrefix("yue-") && !$0.hasPrefix("zh-")
         }.sorted()
         let minutes = min(max(waypoint.plannedDwellSeconds / 60, Self.dwellRange.lowerBound), Self.dwellRange.upperBound)
         _dwellInput = State(initialValue: String(minutes))
@@ -51,7 +54,7 @@ struct WaypointNameEditor: View {
                             TextField("Use fallback name", text: Binding(
                                 get: { names[language] ?? "" },
                                 set: { names[language] = $0 }
-                            ))
+                            ), prompt: Text(fallbackName(for: language)))
                             .textInputAutocapitalization(.words)
                         }
                         .padding(.vertical, 2)
@@ -59,7 +62,7 @@ struct WaypointNameEditor: View {
                 } header: {
                     Text("Localized names")
                 } footer: {
-                    Text("English and French names are used in the Passenger View and announcements. Leave a language blank to remove its override; the other available name will be used as a fallback.")
+                    Text("Localized names are used in passenger displays and announcements. Leave a language blank to use its automatic fallback.")
                 }
                 if nearby.contains(where: { $0.waypointID != waypoint.managedWaypointID }) {
                     Picker("Shared waypoint", selection: $managedWaypointID) {
@@ -133,10 +136,20 @@ struct WaypointNameEditor: View {
 
     private var dwellMinutes: Int { Int(dwellInput) ?? 0 }
 
+    private func fallbackName(for language: String) -> String {
+        let values = waypoint.names.filter {
+            $0.key != language && $0.key != "default" &&
+                (title == waypoint.title || !StreetNameNormalizer.isMetadata($0.key))
+        }
+        return StreetNameNormalizer.displayName(LocalizedText(values), original: title, language: language,
+                                                translates: bilingualNames) ?? "Use fallback name"
+    }
+
     private func languageLabel(_ language: String) -> String {
         switch language {
         case "en": return "English"
         case "fr": return "Français"
+        case "yue": return "中文（廣東話）"
         default: return Locale.current.localizedString(forIdentifier: language) ?? language
         }
     }

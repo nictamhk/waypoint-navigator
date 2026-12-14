@@ -143,6 +143,12 @@ struct AnnouncementContent {
     var company = "NicTrans"
     var voices = ["en-CA", "fr-CA"]
     var order: AnnouncementOrder = .automatic
+    var customLanguages: [AnnouncementLanguage] = [.en, .fr]
+    var translatesStreetNames = true
+
+    func displayName(_ waypoint: Waypoint, language: String) -> String? {
+        StreetNameNormalizer.displayName(waypoint.name, language: language, translates: translatesStreetNames)
+    }
     var number = ""
     var routeName = ""
     var routeNames = LocalizedText()
@@ -153,35 +159,35 @@ struct AnnouncementContent {
 
     func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?) -> [SpeechPart] {
         voices.flatMap { voice -> [SpeechPart] in
-            let language = String(voice.prefix(2))
+            let language = AnnouncementLanguage.code(forVoice: voice)
             let preferred = [voice, language]
             let localized = spokenRouteNames.resolved(preferring: preferred)
                 ?? routeNames.resolved(preferring: preferred) ?? routeName
             let route = [number, localized.contains("→") ? "" : localized].filter { !$0.isEmpty }.joined(separator: " ")
             func phrase(_ key: String) -> String { AnnouncementMessage.localized(key, language: language) }
-            func name(_ index: Int) -> String {
+            func name(_ index: Int) -> [StreetNameNormalizer.SpeechName] {
                 let waypoint = snapshot.waypoints[index]
-                let names = waypoint.name
-                let preferredLanguages = language == "fr" ? ["fr", "en"] : [language, "fr", "en"]
-                let text = waypoint.spokenName.resolved(preferring: preferredLanguages)
-                    ?? names.resolved(preferring: preferredLanguages)
-                    ?? names.values.sorted { $0.key < $1.key }.first?.value
-                    ?? (language == "fr" ? "Stop" : phrase("stop"))
-                return StopNaming.announcementComponents(for: text).joined(separator: "\u{001F}")
+                if let spoken = waypoint.spokenName.resolved(preferring: [language]) {
+                    return [.init(text: spoken, language: language)]
+                }
+                var names = waypoint.name
+                names.values.merge(waypoint.spokenName.values) { _, spoken in spoken }
+                return StreetNameNormalizer.spokenName(names, language: language, translates: translatesStreetNames)
             }
             return kinds.flatMap { kind -> [SpeechPart] in
                 let message: AnnouncementMessage
                 var values = ["company": company, "route": route]
+                var stopNames: [String: [StreetNameNormalizer.SpeechName]] = [:]
                 switch kind {
                 case .welcome:
                     guard !snapshot.waypoints.isEmpty else { return [] }
                     message = .welcome
-                    values["origin"] = name(0)
-                    values["destination"] = name(snapshot.waypoints.count - 1)
+                    stopNames["origin"] = name(0)
+                    stopNames["destination"] = name(snapshot.waypoints.count - 1)
                 case .terminus:
                     guard !snapshot.waypoints.isEmpty else { return [] }
                     message = .terminus
-                    values["destination"] = name(snapshot.waypoints.count - 1)
+                    stopNames["destination"] = name(snapshot.waypoints.count - 1)
                 case .detour:
                     message = .detour
                 case .layover(let minutes):
@@ -195,15 +201,37 @@ struct AnnouncementContent {
                 default:
                     guard let stop else { return [] }
                     message = .next
-                    values["stop"] = name(stop.index)
+                    stopNames["stop"] = name(stop.index)
                 }
                 let template = templates[message.textKey(language)] ?? message.defaultTemplate(language: language)
-                let text = message.render(template, values: values)
                 var parts: [SpeechPart] = []
-                for (i, piece) in text.components(separatedBy: "\u{001F}").enumerated() {
-                    if i > 0 { parts.append(SpeechPart(text: phrase("and"), voice: voice, pauseBefore: 0.3, pauseAfter: 0.3)) }
-                    if !piece.isEmpty { parts.append(SpeechPart(text: piece, voice: voice)) }
+                var pending = ""
+                func flush() {
+                    if pending.contains(where: { $0.isLetter || $0.isNumber }) {
+                        parts.append(SpeechPart(text: pending, voice: voice))
+                    }
+                    pending = ""
                 }
+                for segment in message.segments(template) {
+                    if let token = segment.token, let names = stopNames[token], !names.isEmpty {
+                        for (index, name) in names.enumerated() {
+                            if index > 0 {
+                                flush()
+                                parts.append(SpeechPart(text: phrase("and"), voice: voice, pauseBefore: 0.3, pauseAfter: 0.3))
+                            }
+                            let nameVoice = AnnouncementLanguage(rawValue: name.language)?.voice ?? voice
+                            if nameVoice == voice {
+                                pending += name.text
+                            } else {
+                                flush()
+                                parts.append(SpeechPart(text: name.text, voice: nameVoice))
+                            }
+                        }
+                    } else {
+                        pending += segment.token.flatMap { values[$0] ?? (stopNames[$0] == nil ? nil : phrase("stop")) } ?? segment.text
+                    }
+                }
+                flush()
                 return parts
             }
         }

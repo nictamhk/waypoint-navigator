@@ -280,15 +280,10 @@ final class RouteViewModel {
             else if index == waypoints.count - 1 { source = .destination }
             else { source = waypoint.isSelected ? .manual : .generated }
 
-            var nameValues = waypoint.names.filter { $0.key != "default" }
-            if let title = waypoint.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                nameValues["en"] = nameValues["en"] ?? title
-            }
-            if let defaultName = waypoint.names["default"], nameValues["en"] == nil {
-                nameValues["en"] = defaultName
-            }
+            var nameValues = waypoint.names
             let fallback = index == 0 ? "Origin" : (index == waypoints.count - 1 ? "Destination" : "Stop \(index)")
-            let name = LocalizedText(nameValues.isEmpty ? ["en": fallback] : nameValues)
+            nameValues["default"] = waypoint.title ?? nameValues["default"] ?? fallback
+            let name = LocalizedText(nameValues)
             let nameSource: Waypoint.NameSource = waypoint.names.isEmpty
                 ? (waypoint.title == nil ? .placeholder : .user)
                 : .landmark
@@ -654,6 +649,10 @@ final class RouteViewModel {
         let fallback = waypoint.title ?? "Stop \(index)"
         let displayTitle = trimmed.isEmpty ? fallback : trimmed
         var names = waypoint.names
+        if displayTitle != waypoint.title {
+            names[StreetNameNormalizer.featureTag] = nil
+            names[StreetNameNormalizer.intersectionTag] = nil
+        }
         for (language, value) in overrides {
             let key = language.lowercased()
             guard key != "default", !key.isEmpty else { continue }
@@ -1277,8 +1276,11 @@ final class RouteViewModel {
                     defaultTitle: StopNaming.title(name: stop.name, detail: stop.detail))
                 if label == nil { label = await addressResolver.addresses(at: stop.coordinate.clCoordinate, order: order) }
                 guard !Task.isCancelled else { return nil }
+                let names = label?.names ?? [:]
                 drafts.append((MapWaypoint(coordinate: stop.coordinate.clCoordinate,
-                    title: label?.title ?? "Stop \(drafts.count)", names: label?.names ?? [:], isSelected: false), offset + stop.chainage))
+                    title: label?.title ?? "Stop \(drafts.count)",
+                    names: stop.kind?.representsNamedPlace == true ? StreetNameNormalizer.markingNonStreet(names) : names,
+                    isSelected: false), offset + stop.chainage))
             }
             offset += section.geometry.totalLength
             let anchor = section.end

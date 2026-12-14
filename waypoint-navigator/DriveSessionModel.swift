@@ -188,7 +188,7 @@ final class DriveSessionModel {
     private func announcement(_ kinds: [AnnouncementKind], stop: StopPlan?, in snapshot: RouteSnapshot,
                               sessionID: UUID, inQuebec: Bool) -> Announcement {
         var content = announcementContent
-        content.voices = content.order.voices(inQuebec: inQuebec)
+        content.voices = content.order.voices(inQuebec: inQuebec, custom: content.customLanguages)
         return Announcement(sessionID: sessionID, kinds: kinds, stop: stop, created: now(),
                             parts: content.parts(for: kinds, snapshot: snapshot, stop: stop))
     }
@@ -269,12 +269,13 @@ final class DriveSessionModel {
         if let stop {
             content.stopID = stop.id
             content.occurrence = stop.index
-            content.nextName = Self.activityName(snapshot, stop.index)
-            if let french = snapshot.waypoints[stop.index].name.resolved(preferring: ["fr"]),
-               !french.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let label = Self.activityLabel(french)
-                if label != content.nextName { content.nextNameFrench = label }
+            let names = presentationLanguages(for: stop).map {
+                Self.activityLabel(displayName(snapshot.waypoints[stop.index], language: $0) ?? "Stop")
             }
+            content.nextName = names.first
+            var seen = Set(names.prefix(1))
+            let alternatives = names.dropFirst().filter { seen.insert($0).inserted }
+            content.alternateNextNames = alternatives.isEmpty ? nil : alternatives
         }
         content.speedKPH = Self.activitySpeedKPH(latest)
         guard let position, let latest, latest.verdict == .good,
@@ -304,14 +305,17 @@ final class DriveSessionModel {
         return speed * 3.6
     }
 
-    private static func activityName(_ snapshot: RouteSnapshot, _ index: Int) -> String {
-        let names = LocalizedText(snapshot.waypoints[index].name.values.filter {
-            !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        })
-        let name = names.resolved(preferring: ["en", "fr", "default"])
-            ?? names.values.sorted { $0.key < $1.key }.first?.value
-            ?? "Stop"
-        return activityLabel(name)
+    func presentationLanguages(for stop: StopPlan? = nil) -> [String] {
+        let target = stop ?? displayNextStop ?? snapshot?.stops.last
+        let inQuebec = target.flatMap { point in
+            snapshot.flatMap { quebecStatus[$0.waypoints[point.index].coordinate] }
+        } ?? false
+        return announcementContent.order.voices(inQuebec: inQuebec, custom: announcementContent.customLanguages)
+            .map(AnnouncementLanguage.code(forVoice:))
+    }
+
+    func displayName(_ waypoint: Waypoint, language: String? = nil) -> String? {
+        announcementContent.displayName(waypoint, language: language ?? presentationLanguages().first ?? "en")
     }
 
     // Bound all free text in the ActivityKit payload, including multi-byte stop names.
@@ -513,7 +517,8 @@ final class DriveSessionModel {
         if liveGPS, let color = activityRouteColor {
             let attributes = DriveActivityAttributes(sessionID: generation, routeID: activityRouteID ?? snapshot.id,
                 routeNumber: Self.activityLabel(announcementContent.number), routeName: Self.activityLabel(announcementContent.routeName),
-                destination: Self.activityName(snapshot, snapshot.waypoints.count - 1),
+                destination: Self.activityLabel(displayName(snapshot.waypoints[snapshot.waypoints.count - 1],
+                    language: presentationLanguages(for: snapshot.stops.last).first) ?? "Destination"),
                 red: color.red, green: color.green, blue: color.blue)
             LiveActivityManager.shared.start(attributes, initial: activityState(snapshot))
         }
@@ -940,7 +945,7 @@ final class DriveSessionModel {
                                 match.lateralOffset, heading, match.confidence.rawValue,
                                 match.isReversing ? "yes" : "no", observation.isReliable ? "yes" : "no"))
             if let nextStop {
-                let name = snapshot?.waypoints[nextStop.index].name.resolved(preferring: ["en"]) ?? "stop"
+                let name = snapshot.flatMap { displayName($0.waypoints[nextStop.index]) } ?? "stop"
                 lines.append(String(format: "next: %@ in %.0f m", name, nextStop.chainage - match.progress))
             }
         }

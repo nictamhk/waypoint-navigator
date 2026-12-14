@@ -216,29 +216,39 @@ private struct OSMCacheCoverageView: View {
 private struct AnnouncementSettingsView: View {
     @AppStorage(DrivePreferences.orderKey) private var order: AnnouncementOrder = .automatic
 
+    @AppStorage(DrivePreferences.customLanguagesKey) private var customLanguages: String?
+    @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
+
+    private var selected: [AnnouncementLanguage] { DrivePreferences.selectedLanguages(customLanguages, order: order) }
+    private var includesCantonese: Bool { selected.contains(.yue) }
+    private var orderSummary: String {
+        let effective = DrivePreferences.effectiveOrder(order, languages: selected)
+        return effective == .custom ? selected.map(\.title).joined(separator: " → ") : effective.title
+    }
+
     var body: some View {
         Form {
             Section {
-                Picker("Language order", selection: $order) {
-                    ForEach(AnnouncementOrder.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
+                NavigationLink {
+                    AnnouncementLanguageSettingsView()
+                } label: {
+                    LabeledContent("Language Order", value: orderSummary)
                 }
-                .pickerStyle(.navigationLink)
-            } header: {
-                Text("Languages")
+            }
+            Section {
+                Toggle("Canadian Bilingual Names", isOn: $bilingualNames)
             } footer: {
-                Text("Automatic plays French first for stops in Québec and English first elsewhere.")
+                Text("Generate an English or French street name when a localized name is unavailable.")
             }
             Section("Automatic Messages") {
                 ForEach(AnnouncementMessage.automatic) { message in
-                    NavigationLink(message.title) { AnnouncementEditor(message: message) }
+                    NavigationLink(message.title) { AnnouncementEditor(message: message, includesCantonese: includesCantonese) }
                 }
             }
             Section("Driver Presets") {
                 ForEach(Array(AnnouncementMessage.presets.enumerated()), id: \.element.id) { index, message in
                     NavigationLink {
-                        AnnouncementEditor(message: message)
+                        AnnouncementEditor(message: message, includesCantonese: includesCantonese)
                     } label: {
                         PresetTitle(message: message, number: index + 1)
                     }
@@ -246,6 +256,75 @@ private struct AnnouncementSettingsView: View {
             }
         }
         .navigationTitle("Announcements")
+    }
+}
+
+private struct AnnouncementLanguageSettingsView: View {
+    @AppStorage(DrivePreferences.orderKey) private var order: AnnouncementOrder = .automatic
+    @AppStorage(DrivePreferences.customLanguagesKey) private var customLanguages: String?
+
+    private var selected: [AnnouncementLanguage] { DrivePreferences.selectedLanguages(customLanguages, order: order) }
+    private var effectiveOrder: AnnouncementOrder { DrivePreferences.effectiveOrder(order, languages: selected) }
+
+    private func setLanguages(_ languages: [AnnouncementLanguage]) {
+        customLanguages = languages.map(\.rawValue).joined(separator: ",")
+        order = DrivePreferences.effectiveOrder(order, languages: languages)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Order", selection: Binding(
+                    get: { effectiveOrder },
+                    set: { newOrder in
+                        setLanguages(selected)
+                        order = newOrder
+                    }
+                )) {
+                    ForEach(AnnouncementOrder.allCases.filter { $0 != .cantoneseOnly || selected.contains(.yue) }) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("Order")
+            } footer: {
+                Text("Automatic plays French first for stops in Québec and English first elsewhere.")
+            }
+
+            if effectiveOrder == .custom {
+                Section("Languages") {
+                    ForEach(AnnouncementLanguage.allCases) { language in
+                        Toggle(language.title, isOn: Binding(
+                            get: { selected.contains(language) },
+                            set: { enabled in
+                                setLanguages(enabled ? selected + [language] : selected.filter { $0 != language })
+                            }
+                        ))
+                        .disabled(selected == [language])
+                    }
+                }
+
+                Section("Custom Order") {
+                    ForEach(Array(selected.enumerated()), id: \.element) { index, language in
+                        HStack {
+                            Text("\(index + 1). \(language.title)")
+                            Spacer()
+                            Button("Move \(language.title) up", systemImage: "arrow.up") {
+                                var languages = selected
+                                languages.swapAt(index - 1, index)
+                                setLanguages(languages)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Language Order")
     }
 }
 
@@ -263,24 +342,34 @@ private struct PresetTitle: View {
 
 private struct AnnouncementEditor: View {
     let message: AnnouncementMessage
+    let includesCantonese: Bool
     @Environment(\.dismiss) private var dismiss
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
     @State private var label: String
     @State private var english: String
     @State private var french: String
+    @State private var cantonese: String
     @State private var language = "en"
     @State private var playback = AudioPlaybackController()
     @State private var previewFailed = false
 
-    init(message: AnnouncementMessage) {
+    init(message: AnnouncementMessage, includesCantonese: Bool) {
         self.message = message
+        self.includesCantonese = includesCantonese
         _label = State(initialValue: UserDefaults.standard.string(forKey: message.labelKey) ?? message.title)
         _english = State(initialValue: message.template(language: "en"))
         _french = State(initialValue: message.template(language: "fr"))
+        _cantonese = State(initialValue: message.template(language: "yue"))
     }
 
     private var isPreset: Bool { AnnouncementMessage.presets.contains(message) }
-    private var template: Binding<String> { language == "en" ? $english : $french }
+    private var template: Binding<String> {
+        switch language {
+        case "fr": $french
+        case "yue": $cantonese
+        default: $english
+        }
+    }
 
     private func validated(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -295,13 +384,14 @@ private struct AnnouncementEditor: View {
             }
             Section {
                 Picker("Language", selection: $language) {
-                    Text("English").tag("en")
-                    Text("Français").tag("fr")
+                    ForEach(AnnouncementLanguage.allCases.filter { $0 != .yue || includesCantonese }) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
                 }
                 .pickerStyle(.segmented)
                 TextEditor(text: template)
                     .frame(minHeight: 120)
-                    .accessibilityLabel(language == "en" ? "English announcement" : "French announcement")
+                    .accessibilityLabel("Announcement text")
                 if !message.placeholders.isEmpty {
                     Menu("Insert Placeholder") {
                         ForEach(message.placeholders, id: \.self) { token in
@@ -313,7 +403,7 @@ private struct AnnouncementEditor: View {
                     .disabled(!validated(template.wrappedValue))
             } footer: {
                 if let required = message.requiredPlaceholder {
-                    Text("Include \(required) in both languages. The app fills it in during the drive.")
+                    Text("Include \(required) in each language. The app fills it in during the drive.")
                 } else {
                     Text("Messages can contain up to 500 characters.")
                 }
@@ -323,6 +413,7 @@ private struct AnnouncementEditor: View {
                 label = message.title
                 english = message.defaultTemplate(language: "en")
                 french = message.defaultTemplate(language: "fr")
+                if includesCantonese { cantonese = message.defaultTemplate(language: "yue") }
             }
         }
         .navigationTitle(message.title)
@@ -330,7 +421,7 @@ private struct AnnouncementEditor: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save", action: save)
-                    .disabled(!validated(english) || !validated(french))
+                    .disabled(!validated(english) || !validated(french) || (includesCantonese && !validated(cantonese)))
             }
         }
         .onDisappear { playback.stop() }
@@ -343,7 +434,7 @@ private struct AnnouncementEditor: View {
         let values = ["company": trimmed.isEmpty ? DrivePreferences.defaultCompany : trimmed,
                       "route": "42 Riverside", "origin": "Central Station",
                       "destination": "Harbour Terminal", "stop": "Market Square"]
-        let part = SpeechPart(text: message.render(template.wrappedValue, values: values), voice: "\(language)-CA")
+        let part = SpeechPart(text: message.render(template.wrappedValue, values: values), voice: AnnouncementLanguage(rawValue: language)?.voice ?? "en-CA")
         do {
             try playback.play([part]) { _ in playback.releaseAudio() }
         } catch {
@@ -353,7 +444,8 @@ private struct AnnouncementEditor: View {
 
     private func save() {
         let defaults = UserDefaults.standard
-        for (language, text) in [("en", english), ("fr", french)] {
+        let translations = [("en", english), ("fr", french)] + (includesCantonese ? [("yue", cantonese)] : [])
+        for (language, text) in translations {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = message.textKey(language)
             if trimmed == message.defaultTemplate(language: language) {

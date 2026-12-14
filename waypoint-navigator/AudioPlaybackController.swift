@@ -48,6 +48,7 @@ import AVFoundation
             ?? voices.first { $0.quality == .enhanced }
             ?? voices.first { $0.quality == .default }
             ?? AVSpeechSynthesisVoice(language: language)
+            ?? (language == "zh-HK" ? AVSpeechSynthesisVoice(language: "yue-HK") : nil)
     }
 
     func stop() {

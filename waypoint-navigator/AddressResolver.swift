@@ -49,15 +49,22 @@ actor AddressResolver {
     func addresses(at coordinate: CLLocationCoordinate2D,
                    order: ReverseGeocodingOrder = .streetFirst) async -> MultilingualStopName? {
         var values: [String: String] = [:]
+        var foundStreet = false
         for language in ["en", "fr"] {
             guard !Task.isCancelled else { return nil }
             let locale = Locale(identifier: language + "_CA")
             guard let info = await placeInfo(at: coordinate, locale: locale) else { continue }
-            values[language] = Self.name(streetAddress: info.streetAddress,
+            let name = Self.name(streetAddress: info.streetAddress,
                 genericName: info.genericName, sublocality: info.sublocality,
                 locality: info.locality, subAdministrativeArea: info.subAdministrativeArea, order: order)
+            values[language] = name
+            if let name, name == info.streetAddress { foundStreet = true }
         }
-        return StopNaming.label(names: values)
+        if foundStreet, let name = values["en"], name == values["fr"],
+           let source = StreetNameNormalizer.streetLanguage(of: name) {
+            values[source == "en" ? "fr" : "en"] = nil
+        }
+        return StopNaming.label(names: foundStreet || values.isEmpty ? values : StreetNameNormalizer.markingNonStreet(values))
     }
 
     func neighbourhood(at coordinate: CLLocationCoordinate2D) async -> String? {

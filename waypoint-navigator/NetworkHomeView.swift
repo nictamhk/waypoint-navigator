@@ -59,8 +59,8 @@ struct NetworkHomeView: View {
             .padding(.horizontal, horizontalInset)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-             */
-            
+             
+            */
             VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {

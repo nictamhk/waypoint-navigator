@@ -17,7 +17,7 @@ public struct MultilingualStopName: Sendable, Equatable, Codable {
         let explicit = defaultTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let title = explicit.flatMap({ $0.isEmpty ? nil : $0 })
             ?? values["default"] ?? values["en"] ?? values["fr"]
-            ?? values.sorted(by: { $0.key < $1.key }).first?.value else { return nil }
+            ?? values.sorted(by: { $0.key < $1.key }).first(where: { !StreetNameNormalizer.isMetadata($0.key) })?.value else { return nil }
         values["default"] = title
         self.title = title
         self.names = values
@@ -30,12 +30,21 @@ public struct MultilingualStopName: Sendable, Equatable, Codable {
 
     /// Compose names for the same entities, preserving actual localized components.
     /// Shared proper nouns use their default name if no localized variant exists.
-    public static func combining(_ parts: [MultilingualStopName], separator: String) -> MultilingualStopName? {
+    public static func combining(_ parts: [MultilingualStopName], separator: String,
+                                 streetIntersection: Bool = false) -> MultilingualStopName? {
         guard !parts.isEmpty else { return nil }
-        let languages = Set(parts.flatMap { $0.names.keys }).subtracting(["default"])
+        let languages = Set(parts.flatMap { $0.names.keys }).filter { $0 != "default" && !StreetNameNormalizer.isMetadata($0) }
         var names: [String: String] = [:]
         for language in languages {
+            if streetIntersection, parts.contains(where: { $0.names[language] == nil }) { continue }
             names[language] = parts.map { $0.name(for: language) }.joined(separator: separator)
+        }
+        if streetIntersection {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(parts.map(\.names)) {
+                names[StreetNameNormalizer.intersectionTag] = String(decoding: data, as: UTF8.self)
+            }
         }
         return MultilingualStopName(names: names, defaultTitle: parts.map(\.title).joined(separator: separator))
     }

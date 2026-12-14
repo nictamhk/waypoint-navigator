@@ -77,7 +77,7 @@ struct ActiveDrive {
 
     var nextStopLabel: String {
         if let stop = session.displayNextStop, snapshot.waypoints.indices.contains(stop.index) {
-            let name = snapshot.waypoints[stop.index].name.resolved(preferring: ["en", "fr"]) ?? "Stop"
+            let name = session.displayName(snapshot.waypoints[stop.index]) ?? "Stop"
             if session.latest?.isOffRoute == true, session.provisionalProgress != nil {
                 return "Next if rejoining: \(name)"
             }

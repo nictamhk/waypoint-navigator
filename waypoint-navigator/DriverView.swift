@@ -18,7 +18,12 @@ struct DriverView: View {
     @State private var session: DriveSessionModel
     @State private var screenAwakeID = UUID()
     @State private var showsPassengers = false
-    @State private var passengerFrench = false
+    @State private var passengerLanguageIndex = 0
+    private var passengerLanguage: String {
+        let languages = session.presentationLanguages()
+        return languages.isEmpty ? "en" : languages[passengerLanguageIndex % languages.count]
+    }
+    private var passengerFrench: Bool { passengerLanguage == "fr" }
     @AppStorage(DrivePreferences.driverKey) private var storedDriverName = DrivePreferences.defaultDriver
     @State private var cameraPosition: MapCameraPosition
     @State private var stationaryCameraTask: Task<Void, Never>?
@@ -91,7 +96,7 @@ struct DriverView: View {
         guard let stop = session.displayNextStop else { return nil }
         let waypoint = snapshot.waypoints[stop.index]
         let fallback = waypoint.source == .destination ? "Destination" : "Stop"
-        let name = waypoint.name.resolved(preferring: ["en"]) ?? fallback
+        let name = session.displayName(waypoint) ?? fallback
         return (name, stop.chainage, stop.baselineArrival)
     }
 
@@ -132,7 +137,7 @@ struct DriverView: View {
                 PassengerPanel(snapshot: snapshot, session: session, progress: metricProgress,
                                deviation: scheduleDeviation,
                                referenceTime: metricObservation?.fix.timestamp,
-                               isFrench: passengerFrench,
+                               language: passengerLanguage,
                                isOffRoute: offRoute,
                                hasProvisionalNextStop: provisionalProgress != nil)
             } else {
@@ -183,12 +188,12 @@ struct DriverView: View {
             if arrived { stationaryCameraTask?.cancel() }
         }
         .task(id: showsPassengers) {
-            passengerFrench = false
+            passengerLanguageIndex = 0
             guard showsPassengers else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(3)) }
                 catch { return }
-                passengerFrench.toggle()
+                passengerLanguageIndex += 1
             }
         }
         .onAppear { ScreenAwake.acquire(screenAwakeID) }
@@ -310,7 +315,7 @@ struct DriverView: View {
 
             ForEach(Array(snapshot.waypoints.enumerated()), id: \.element.id) { index, waypoint in
                 let skipped = session.skippedStopIDs.contains(waypoint.id)
-                let name = waypoint.name.resolved(preferring: ["en"]) ?? "Stop \(index + 1)"
+                let name = session.displayName(waypoint) ?? "Stop \(index + 1)"
                 Marker(skipped ? "\(name) · Skipped" : name,
                        coordinate: waypoint.coordinate.clCoordinate)
                     .tint(skipped ? .gray : (index == 0 ? .green : (index == snapshot.waypoints.count - 1 ? .red : .orange)))

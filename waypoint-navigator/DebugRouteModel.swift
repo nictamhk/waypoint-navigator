@@ -133,7 +133,7 @@ final class DebugRouteModel {
             let waypoint = snapshot.waypoints[stop.index]
             return StopRow(
                 id: stop.waypointID,
-                title: waypoint.name.resolved(preferring: ["en"]) ?? "Stop",
+                title: waypoint.name.resolved(preferring: ["en", "default"]) ?? "Stop",
                 detail: "\(Int(stop.chainage.rounded())) m \u{2022} \(stop.baselineArrival.formatted(date: .omitted, time: .shortened))",
                 coordinate: waypoint.coordinate)
         }
@@ -148,7 +148,7 @@ final class DebugRouteModel {
         guard let next = snapshot.stops.first(where: { $0.chainage > projection.chainage + 0.5 }) else {
             return Probe(coordinate: coordinate, text: String(format: "Chainage %.0f m (round-trip error %.2f m) \u{2022} at destination", projection.chainage, error))
         }
-        let name = snapshot.waypoints[next.index].name.resolved(preferring: ["en"]) ?? "stop"
+        let name = StreetNameNormalizer.displayName(snapshot.waypoints[next.index].name, language: "en") ?? "stop"
         let eta = next.baselineArrival.formatted(date: .omitted, time: .shortened)
         return Probe(coordinate: coordinate, text: String(
             format: "Chainage %.0f m (round-trip error %.2f m) \u{2022} next: %@ in %.0f m, planned %@",

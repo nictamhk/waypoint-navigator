@@ -139,6 +139,16 @@
     "%lld." : {
 
     },
+    "%lld. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld. %2$@"
+          }
+        }
+      }
+    },
     "© OpenStreetMap contributors" : {
 
     },
@@ -229,6 +239,9 @@
     "All trips" : {
 
     },
+    "Announcement text" : {
+
+    },
     "Announcements" : {
 
     },
@@ -316,6 +329,9 @@
     "Calculating route…" : {
 
     },
+    "Canadian Bilingual Names" : {
+
+    },
     "Cancel" : {
 
     },
@@ -398,6 +414,9 @@
 
     },
     "Custom date range…" : {
+
+    },
+    "Custom Order" : {
 
     },
     "Date filter" : {
@@ -536,12 +555,6 @@
     "English" : {
 
     },
-    "English and French names are used in the Passenger View and announcements. Leave a language blank to remove its override; the other available name will be used as a fallback." : {
-
-    },
-    "English announcement" : {
-
-    },
     "Escale" : {
 
     },
@@ -600,10 +613,10 @@
     "Français" : {
 
     },
-    "French announcement" : {
+    "Generate" : {
 
     },
-    "Generate" : {
+    "Generate an English or French street name when a localized name is unavailable." : {
 
     },
     "Generate Route" : {
@@ -643,7 +656,7 @@
     "Home" : {
 
     },
-    "Include %@ in both languages. The app fills it in during the drive." : {
+    "Include %@ in each language. The app fills it in during the drive." : {
 
     },
     "Included stopovers" : {
@@ -679,7 +692,7 @@
     "Language" : {
 
     },
-    "Language order" : {
+    "Language Order" : {
 
     },
     "Languages" : {
@@ -710,6 +723,9 @@
 
     },
     "Localized names" : {
+
+    },
+    "Localized names are used in passenger displays and announcements. Leave a language blank to use its automatic fallback." : {
 
     },
     "Location access is off. Turn it on in Settings to see your position." : {
@@ -743,6 +759,9 @@
 
     },
     "More actions for route %@" : {
+
+    },
+    "Move %@ up" : {
 
     },
     "Move stops" : {
@@ -833,6 +852,9 @@
 
     },
     "Optional" : {
+
+    },
+    "Order" : {
 
     },
     "Origin" : {
@@ -1007,7 +1029,7 @@
     "Route Number" : {
 
     },
-    "Route number (pendingRouteOverwriteNumber) is already in your library. Saving will replace that route." : {
+    "Route number %@ is already in your library. Saving will replace that route." : {
 
     },
     "Route number or name" : {

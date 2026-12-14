@@ -170,7 +170,7 @@ private struct JourneyCard: View {
                     Text(context.attributes.routeName).font(.caption2).lineLimit(1)
                 }
                 HStack(spacing: 3) {
-                    Text(state.nextName ?? status)
+                    Text(state.compactNextName ?? status)
                         .font(.headline.bold())
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -202,7 +202,7 @@ private struct JourneyCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .bottom, spacing: 4) {
-                Text(state.nextName ?? (state.status == .arrived ? "Terminus reached" : status))
+                Text(state.compactNextName ?? (state.status == .arrived ? "Terminus reached" : status))
                     .font(.title2.bold())
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 1)
@@ -364,7 +364,7 @@ struct DriveWidget: Widget {
                                     }
                                 }
                                 GridRow(alignment: .firstTextBaseline) {
-                                    Text(context.state.nextName ?? context.state.status.rawValue)
+                                    Text(context.state.compactNextName ?? context.state.status.rawValue)
                                         .font(.headline.bold())
                                         .lineLimit(2)
                                         .fixedSize(horizontal: false, vertical: true)

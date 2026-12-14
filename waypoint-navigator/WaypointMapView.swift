@@ -74,6 +74,16 @@ struct WaypointMapView: View {
     @State private var editingWaypoint: MapWaypoint?
     @State private var provisionalIdentity: DriveIdentity?
 
+    @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
+    @Environment(\.locale) private var locale
+    private var editorLanguage: String {
+        let tag = locale.identifier.lowercased()
+        if tag.hasPrefix("yue") || (tag.hasPrefix("zh") && tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).contains("hk")) {
+            return "yue"
+        }
+        return tag.hasPrefix("fr") ? "fr" : "en"
+    }
+
     @Environment(\.openURL) private var openURL
 
     init(navigation: AppNavigation, locationManager: LocationManager,
@@ -662,10 +672,9 @@ struct WaypointMapView: View {
     }
 
     private func waypointMapName(_ waypoint: MapWaypoint, index: Int, count: Int) -> String {
-        if let title = waypoint.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return title
-        }
-        return waypointTitle(at: index, count: count)
+        StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title,
+                                         language: editorLanguage, translates: bilingualNames)
+            ?? waypointTitle(at: index, count: count)
     }
 
     private func nonOverlappingLabelIDs(for waypoints: [MapWaypoint], using mapProxy: MapProxy) -> Set<UUID> {
@@ -847,7 +856,9 @@ struct WaypointMapView: View {
                     ForEach(Array(automaticWaypoints.enumerated()), id: \.element.id) { index, waypoint in
                         HStack {
                             Text((index + 1).formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Text(waypoint.title ?? "Waypoint \(index + 1)")
+                            Text(StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title,
+                                                                  language: editorLanguage, translates: bilingualNames)
+                                 ?? "Waypoint \(index + 1)")
                         }
                     }
                     .onMove { offsets, destination in
@@ -1874,7 +1885,7 @@ struct WaypointMapView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(waypoint.title ?? waypoint.names["default"] ?? "Unnamed waypoint")
+                    Text(waypointMapName(waypoint, index: index, count: count))
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1882,13 +1893,13 @@ struct WaypointMapView: View {
                         reverseReviewIcon
                     }
                 }
-                if let english = waypoint.names["en"], english != waypoint.title {
+                if let english = StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title, language: "en", translates: bilingualNames), english != waypointMapName(waypoint, index: index, count: count) {
                     Text("EN · " + english)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if let french = waypoint.names["fr"], french != waypoint.title {
+                if let french = StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title, language: "fr", translates: bilingualNames), french != waypointMapName(waypoint, index: index, count: count) {
                     Text("FR · " + french)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -2053,7 +2064,7 @@ struct WaypointMapView: View {
             Button("Cancel", role: .cancel) { }
             Button("Overwrite", role: .destructive, action: persistRoute)
         } message: {
-            Text("Route number (pendingRouteOverwriteNumber) is already in your library. Saving will replace that route.")
+            Text("Route number \(pendingRouteOverwriteNumber) is already in your library. Saving will replace that route.")
         }
     }
 

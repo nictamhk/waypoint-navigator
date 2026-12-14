@@ -15,6 +15,13 @@ public enum StopFeatureKind: Sendable, Equatable, Hashable {
     case place
     /// Road trip mode: a rest area, service centre or one of the preferred chains.
     case roadsideStop
+
+    public var representsNamedPlace: Bool {
+        switch self {
+        case .trainMetroStation, .landmark, .place, .roadsideStop: true
+        default: false
+        }
+    }
 }
 
 public struct StopFeature: Sendable, Equatable {
@@ -674,7 +681,9 @@ public enum StopNaming {
     }
 
     public static func label(names: [String: String], defaultTitle: String? = nil) -> MultilingualStopName? {
-        MultilingualStopName(names: names.compactMapValues(withoutTravelDirection),
+        MultilingualStopName(names: names.reduce(into: [:]) { cleaned, entry in
+            cleaned[entry.key] = StreetNameNormalizer.isMetadata(entry.key) ? entry.value : withoutTravelDirection(entry.value)
+        },
                              defaultTitle: withoutTravelDirection(defaultTitle))
     }
 

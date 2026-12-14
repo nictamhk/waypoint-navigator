@@ -230,8 +230,9 @@ public struct OSMFeatureProvider: Sendable {
             case .landmark: allowedDistance = 100
             case .highwayExit, .place, .roadsideStop: allowedDistance = 0
             }
+            let names = feature.kind.representsNamedPlace ? StreetNameNormalizer.markingNonStreet(feature.names) : feature.names
             guard distance <= allowedDistance,
-                  let label = StopNaming.label(names: feature.names, defaultTitle: resolvedName(for: feature)) else { return nil }
+                  let label = StopNaming.label(names: names, defaultTitle: resolvedName(for: feature)) else { return nil }
             return (feature, label, distance)
         }
         return candidates.min { lhs, rhs in
@@ -1010,7 +1011,7 @@ public struct OSMFeatureProvider: Sendable {
                 let top = ranked(here).filter { seenNames.insert($0.names["default"] ?? "").inserted }.prefix(2)
                 guard top.count == 2 else { continue }
                 guard let label = MultilingualStopName.combining(
-                    top.compactMap { MultilingualStopName(names: $0.names) }, separator: " & "
+                    top.compactMap { MultilingualStopName(names: $0.names) }, separator: " & ", streetIntersection: true
                 ) else { continue }
                 name = label.title
                 names = label.names

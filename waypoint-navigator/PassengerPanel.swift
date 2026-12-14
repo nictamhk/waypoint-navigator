@@ -9,7 +9,8 @@ struct PassengerPanel: View {
     let progress: Double?
     let deviation: TimeInterval?
     let referenceTime: Date?
-    let isFrench: Bool
+    let language: String
+    private var isFrench: Bool { language == "fr" }
     let isOffRoute: Bool
     let hasProvisionalNextStop: Bool
 
@@ -20,7 +21,7 @@ struct PassengerPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label(isFrench ? "Terminus atteint" : "Destination reached", systemImage: "flag.checkered")
                     .font(.title.bold())
-                if let name = snapshot.waypoints.last?.name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"]) {
+                if let name = snapshot.waypoints.last.flatMap({ session.displayName($0, language: language) }) {
                     Text(name).font(.title2)
                 }
                 if let arrivedAt = session.arrivedAt {
@@ -100,7 +101,7 @@ struct PassengerPanel: View {
     }
 
     private func stopoverCard(_ stop: StopPlan, departure: Date) -> some View {
-        let name = snapshot.waypoints[stop.index].name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"])
+        let name = session.displayName(snapshot.waypoints[stop.index], language: language)
         return VStack(alignment: .leading, spacing: 4) {
             Text(isFrench ? "Escale" : "Layover").font(.subheadline.bold()).foregroundStyle(.tint)
             if let name { Text(name).font(.title2.bold()) }
@@ -205,7 +206,7 @@ struct PassengerPanel: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "circle.inset.filled").frame(width: 20).foregroundStyle(.tint)
-                Text(snapshot.waypoints[stop.index].name.resolved(preferring: isFrench ? ["fr", "en"] : ["en", "fr"])
+                Text(session.displayName(snapshot.waypoints[stop.index], language: language)
                      ?? (isFrench ? "Arrêt" : "Stop")).font(font)
                 Spacer(minLength: 0)
                 if next && isOffRoute {
