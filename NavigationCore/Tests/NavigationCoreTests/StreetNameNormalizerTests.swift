@@ -5,7 +5,7 @@ final class StreetNameNormalizerTests: XCTestCase {
     func testStreetGenericsAndDirectionsPreserveDistinctiveNames() {
         let cases = [
             ("Jim Mortson Dr", "Jim Mortson Drive", "Promenade Jim Mortson"),
-            ("St. Laurent Blvd / Montreal Rd", "St. Laurent Boulevard / Montreal Road", "Boulevard St. Laurent / Chemin Montreal"),
+            ("St. Laurent Blvd / Montreal Rd", "St. Laurent Boulevard / Montreal Road", "Boulevard Saint Laurent / Chemin Montreal"),
             ("Dr. Penfield Ave", "Dr. Penfield Avenue", "Avenue Dr. Penfield"),
             ("Avenue Road", "Avenue Road", "Chemin Avenue"),
             ("North Road", "North Road", "Chemin North"),
@@ -54,5 +54,32 @@ final class StreetNameNormalizerTests: XCTestCase {
         let laurier = try XCTUnwrap(MultilingualStopName(names: ["default": "Laurier Ave W"]))
         let label = try XCTUnwrap(MultilingualStopName.combining([bank, laurier], separator: " & ", streetIntersection: true))
         XCTAssertEqual(StreetNameNormalizer.displayName(.init(label.names), language: "fr"), "Rue de la Banque / av Laurier O")
+    }
+
+    func testSaintExpandsInFrenchSpeechWhileKeepingDisplayAbbreviations() {
+        for (source, expected) in [("St-Laurent", "Saint-Laurent"), ("St. Laurent", "Saint Laurent"),
+                                   ("Rue St‑Louis", "Rue Saint‑Louis")] {
+            XCTAssertEqual(StreetNameNormalizer.displayName(.init(), original: source, language: "fr"), source)
+            XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: source, language: "fr", translates: false),
+                           [.init(text: expected, language: "fr")])
+        }
+        let englishName = LocalizedText(["en": "St. John's"])
+        XCTAssertEqual(StreetNameNormalizer.spokenName(englishName, language: "fr"), [.init(text: "St. John's", language: "en")])
+        XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: "Main St.", language: "fr").first?.text, "Rue Main")
+    }
+
+    func testDictionaryChecksTheOtherLanguageBeforeTheRegionalDefault() {
+        func language(for name: String, inQuebec: Bool, dictionaryLanguage: String? = nil) -> String? {
+            StreetNameNormalizer.spokenName(.init(), original: name, language: "yue", inQuebec: inQuebec) {
+                _, language in language == dictionaryLanguage
+            }.first?.language
+        }
+        XCTAssertEqual(language(for: "Stone House", inQuebec: true, dictionaryLanguage: "en"), "en")
+        XCTAssertEqual(language(for: "Stone House", inQuebec: true, dictionaryLanguage: "fr"), "fr")
+        XCTAssertEqual(language(for: "Maison Blanche", inQuebec: false, dictionaryLanguage: "fr"), "fr")
+        XCTAssertEqual(language(for: "Maison Blanche", inQuebec: false, dictionaryLanguage: "en"), "en")
+        XCTAssertEqual(language(for: "Érables", inQuebec: true, dictionaryLanguage: "en"), "fr")
+        XCTAssertEqual(language(for: "石屋", inQuebec: false, dictionaryLanguage: "fr"), "yue")
+        XCTAssertEqual(language(for: "Main St", inQuebec: true), "en")
     }
 }

@@ -7,6 +7,7 @@ import Foundation
     private(set) var active: Announcement?
     private(set) var pending: Announcement?
     private(set) var lastOutcome: Announcement?
+    private var startedWelcomeSessionID: UUID?
     private var startedTerminusSessionID: UUID?
 
     init(playback: any AnnouncementPlayback) { self.playback = playback }
@@ -15,7 +16,7 @@ import Foundation
         guard valid(event) else { record(event, .discarded); return }
         guard active != nil else { play(event); return }
         if let pending, pending.kinds.contains(.terminus), pending.stop == event.stop,
-           event.kinds == [.reminder] { record(event, .discarded); return }
+           event.kinds.contains(.reminder) { record(event, .discarded); return }
         clearPending()
         pending = event
     }
@@ -31,6 +32,10 @@ import Foundation
 
     func needsTerminus(for sessionID: UUID) -> Bool {
         startedTerminusSessionID != sessionID
+    }
+
+    func needsWelcome(for sessionID: UUID) -> Bool {
+        startedWelcomeSessionID != sessionID
     }
 
     func finishAtDestination(with terminus: Announcement?) {
@@ -56,13 +61,16 @@ import Foundation
     private func play(_ event: Announcement) {
         active = event
         active?.status = .playing
+        let previousWelcomeSessionID = startedWelcomeSessionID
         let previousTerminusSessionID = startedTerminusSessionID
+        if event.kinds.contains(.welcome) { startedWelcomeSessionID = event.sessionID }
         if event.kinds.contains(.terminus) { startedTerminusSessionID = event.sessionID }
         do {
             try playback.play(event.parts) { [weak self] success in
                 self?.finished(event, success: success)
             }
         } catch {
+            startedWelcomeSessionID = previousWelcomeSessionID
             startedTerminusSessionID = previousTerminusSessionID
             finished(event, success: false)
         }

@@ -975,8 +975,12 @@ struct DriveSessionTests {
                                      legacyRoutesURL: directory.appendingPathComponent("routes.json"),
                                      legacySnapshotURL: directory.appendingPathComponent("plan.json"))
         let session = DriveSessionModel(history: DriveHistoryStore(database: database), playback: playback,
-                                        now: { clock.now }) { _, _ in source }
+                                        now: { clock.now }, lookupQuebec: { _ in false }) { _, _ in source }
         session.announcementContent.order = .englishFirst
+        session.announcementContent.templates = [
+            AnnouncementMessage.welcome.textKey("en"): "Welcome aboard.",
+            AnnouncementMessage.next.textKey("en"): "Next stop."
+        ]
         defer { session.stopDrive() }
 
         try session.startDrive(snapshot: snapshot)
@@ -985,6 +989,7 @@ struct DriveSessionTests {
         let approach = Self.fix(at: 70, on: snapshot.geometry, timestamp: clock.now)
         try await deliver(approach, from: source, to: session)
         try await eventually { playback.starts == 1 }
+        #expect(playback.spoken.first?.prefix(2).map(\.text) == ["Welcome aboard.", "Next stop."])
         #expect(session.state == .driving)
         #expect(try #require(session.remainingDistance) > 10)
 
@@ -1021,7 +1026,7 @@ struct DriveSessionTests {
         let source = TestLocationSource()
         let playback = TestAnnouncementPlayback()
         let clock = TestClock(now: Self.epoch)
-        let session = DriveSessionModel(playback: playback, now: { clock.now }) { _, _ in source }
+        let session = DriveSessionModel(playback: playback, now: { clock.now }, lookupQuebec: { _ in false }) { _, _ in source }
         session.announcementContent.order = .englishFirst
         defer { session.stopDrive() }
         try session.startDrive(snapshot: snapshot)
@@ -1066,12 +1071,36 @@ struct DriveSessionTests {
         ])
         playback.finish?(true)
 
-        for second in 1...8 {
+        for second in 1...9 {
             try await move(to: stop.chainage + Double(second) * 8, speed: 8,
                            at: stop.baselineDeparture.addingTimeInterval(Double(second)))
         }
+        #expect(session.activeStopover?.id == stop.id)
+        try await move(to: stop.chainage + 80, speed: 8, at: stop.baselineDeparture.addingTimeInterval(10))
         #expect(session.activeStopover == nil)
         #expect(session.stopoverDeparture == nil)
+        #expect(session.nextStop?.id == snapshot.stops.last?.id)
+    }
+
+    @Test func shortStopoverRequiresFiftyMetresOfProgressToDepart() async throws {
+        let planner = RouteViewModel { start, end in Self.leg(from: start, to: end) }
+        for north in [0.0, 100, 300] { planner.addWaypoint(at: Self.point(north).clCoordinate) }
+        planner.updateWaypointNames(id: planner.waypoints[1].id, title: "Rest area", overrides: [:],
+                                    plannedDwellSeconds: 120)
+        await planner.updateRoute()
+        let snapshot = try planner.navigationSnapshot(plannedDeparture: Self.epoch)
+        let stop = snapshot.stops[1]
+        let source = TestLocationSource()
+        let session = DriveSessionModel(playback: TestAnnouncementPlayback(), lookupQuebec: { _ in false }) { _, _ in source }
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+
+        for distance in [0.0, 20, 40, 49] {
+            try await deliver(Self.fix(at: stop.chainage + distance, on: snapshot.geometry), from: source, to: session)
+            #expect(session.activeStopover?.id == stop.id)
+        }
+        try await deliver(Self.fix(at: stop.chainage + 51, on: snapshot.geometry), from: source, to: session)
+        #expect(session.activeStopover == nil)
         #expect(session.nextStop?.id == snapshot.stops.last?.id)
     }
 
@@ -1414,20 +1443,21 @@ extension DriveSessionTests {
         #expect(parts.filter { $0.voice == "en-CA" }.map(\.text) == ["Stone House", "Stone House"])
     }
 
-    @Test func automaticAnnouncementsUseTheAnnouncedStopOnBothSidesOfTheBorder() async throws {
+    @Test func automaticAnnouncementsUseTheDeviceOnBothSidesOfTheBorder() async throws {
         let snapshot = try await Self.makeSnapshot(northings: [0, 100, 300])
-        let quebecStop = snapshot.waypoints[1].coordinate
+        let origin = snapshot.waypoints[0].coordinate
         let source = TestLocationSource()
         let playback = TestAnnouncementPlayback()
-        let session = DriveSessionModel(playback: playback, lookupQuebec: { $0 == quebecStop },
+        let session = DriveSessionModel(playback: playback, lookupQuebec: { $0.distance(to: origin) < 80 },
                                         sourceFactory: { _, _ in source })
         defer { session.stopDrive() }
         try session.startDrive(snapshot: snapshot, liveGPS: false)
 
         try await deliver(Self.fix(at: 60, on: snapshot.geometry), from: source, to: session)
         try await eventually { playback.starts == 1 }
-        #expect(session.rawFix?.coordinate != quebecStop)
+        #expect(snapshot.waypoints[1].coordinate.distance(to: origin) > 80)
         #expect(playback.spoken[0].first?.voice == "fr-CA")
+        #expect(session.presentationLanguages().first == "fr")
         playback.finish?(true)
 
         for chainage in stride(from: 70.0, through: 160, by: 10) {
@@ -1435,11 +1465,13 @@ extension DriveSessionTests {
         }
         try await eventually { playback.starts == 2 }
         #expect(playback.spoken[1].first?.voice == "en-CA")
+        #expect(session.presentationLanguages().first == "en")
     }
 
-    @Test func immediateArrivalWaitsForTheDestinationLanguageBeforePlayingTheTerminus() async throws {
+    @Test func immediateArrivalWaitsForTheDeviceLanguageBeforePlayingTheTerminus() async throws {
         let snapshot = try await Self.makeSnapshot(northings: [0, 100])
         let destination = try #require(snapshot.waypoints.last?.coordinate)
+        let fix = Self.fix(at: snapshot.geometry.totalLength, on: snapshot.geometry, east: 2)
         let releaseLookup = Mutex(false)
         let source = TestLocationSource()
         let playback = TestAnnouncementPlayback()
@@ -1448,12 +1480,12 @@ extension DriveSessionTests {
                 do { try await Task.sleep(for: .milliseconds(5)) }
                 catch { return nil }
             }
-            return coordinate == destination
+            return coordinate == fix.coordinate
         }, sourceFactory: { _, _ in source })
         defer { session.stopDrive() }
         try session.startDrive(snapshot: snapshot, liveGPS: false)
 
-        let fix = Self.fix(at: snapshot.geometry.totalLength, on: snapshot.geometry)
+        #expect(fix.coordinate != destination)
         try await deliver(fix, from: source, to: session)
         #expect(session.state == .arrived)
         #expect(playback.starts == 0)
@@ -1493,6 +1525,26 @@ extension DriveSessionTests {
         #expect(calls(10, 220, 3, 30).isEmpty)
         #expect(calls(11, 230, 3, 29) == [.nextStop, .terminus])
         #expect(calls(12, 240, 3, 25).isEmpty)
+    }
+
+    @Test(arguments: [60.0, 160.0])
+    func midRouteStartWelcomesOnlyBeforeTheFirstStop(_ chainage: Double) async throws {
+        let snapshot = try await Self.makeSnapshot(northings: [0, 100, 300])
+        let source = TestLocationSource()
+        let playback = TestAnnouncementPlayback()
+        let session = DriveSessionModel(playback: playback, lookupQuebec: { _ in false }) { _, _ in source }
+        session.announcementContent.order = .englishOnly
+        session.announcementContent.templates = [
+            AnnouncementMessage.welcome.textKey("en"): "Welcome aboard.",
+            AnnouncementMessage.next.textKey("en"): "Next stop."
+        ]
+        defer { session.stopDrive() }
+        try session.startDrive(snapshot: snapshot, liveGPS: false)
+
+        try await deliver(Self.fix(at: chainage, on: snapshot.geometry), from: source, to: session)
+        try await eventually { playback.starts == 1 }
+        let expected = chainage < snapshot.stops[1].chainage ? ["Welcome aboard.", "Next stop."] : ["Next stop."]
+        #expect(playback.spoken.first?.map(\.text) == expected)
     }
 
     @Test func pendingAnnouncementIsRevalidatedWhenSpeechFinishes() {

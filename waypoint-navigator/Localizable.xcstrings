@@ -266,7 +266,7 @@
     "Automatic Messages" : {
 
     },
-    "Automatic plays French first for stops in Québec and English first elsewhere." : {
+    "Automatic plays French first when your device is in Québec and English first elsewhere." : {
 
     },
     "Automatic stop interval" : {
@@ -1297,7 +1297,7 @@
     "Where are we going today?" : {
 
     },
-    "Within ±%lld min (rounded)" : {
+    "Within ±%lld min" : {
 
     },
     "x1" : {

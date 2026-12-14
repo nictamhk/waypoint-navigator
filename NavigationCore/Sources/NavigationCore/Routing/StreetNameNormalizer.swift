@@ -212,13 +212,26 @@ public enum StreetNameNormalizer {
         return parts.map(LocalizedText.init)
     }
 
-    private static func inferredLanguage(_ name: String) -> String {
+    private static let frenchSaintAbbreviation = #"(?i)\bSt(?:\.(?=\h+\p{L})|(?=[\-‐‑]\p{L}))"#
+
+    public static func pronunciation(_ name: String, language: String) -> String {
+        guard language == "fr" else { return name }
+        return name.replacingOccurrences(of: frenchSaintAbbreviation, with: "Saint", options: .regularExpression)
+    }
+
+    private static func inferredLanguage(_ name: String, requestedLanguage: String, inQuebec: Bool,
+                                         dictionaryMatches: (String, String) -> Bool) -> String {
         if name.unicodeScalars.contains(where: { (0x3400...0x9fff).contains($0.value) || (0x20000...0x323af).contains($0.value) }) {
             return "yue"
         }
         if name.range(of: #"[àâçéèêëîïôùûüÿœæ]|\b(?:rue|chemin|montée|côte|impasse|carrefour|gare|église|du|des)\b|\bd['’]|^\d+(?:e|er|re)\s"#,
                       options: [.regularExpression, .caseInsensitive]) != nil { return "fr" }
-        return "en"
+        if requestedLanguage == "fr", name.range(of: frenchSaintAbbreviation, options: .regularExpression) != nil {
+            return "fr"
+        }
+        let otherLanguage = inQuebec ? "en" : "fr"
+        if dictionaryMatches(name, otherLanguage) { return otherLanguage }
+        return inQuebec ? "fr" : "en"
     }
 
     public static func displayName(_ names: LocalizedText, original: String? = nil, language: String,
@@ -235,19 +248,26 @@ public enum StreetNameNormalizer {
     }
 
     public static func spokenName(_ names: LocalizedText, original: String? = nil, language: String,
-                                  translates: Bool = true) -> [SpeechName] {
+                                  translates: Bool = true, inQuebec: Bool = false,
+                                  dictionaryMatches: (String, String) -> Bool = { _, _ in false }) -> [SpeechName] {
         guard let (text, suppliedLanguage) = selection(names, original: original, language: language) else { return [] }
         let street = names.values[featureTag] == nil
         if street, suppliedLanguage != language, let intersection = intersection(names) {
-            return intersection.flatMap { spokenName($0, language: language, translates: translates) }
+            return intersection.flatMap {
+                spokenName($0, language: language, translates: translates, inQuebec: inQuebec,
+                           dictionaryMatches: dictionaryMatches)
+            }
         }
         return components(text, street: street).map { part in
             guard street, let parsed = parse(part, hint: suppliedLanguage) else {
-                return SpeechName(text: part, language: suppliedLanguage ?? inferredLanguage(part))
+                let source = suppliedLanguage ?? inferredLanguage(part, requestedLanguage: language,
+                                                                  inQuebec: inQuebec, dictionaryMatches: dictionaryMatches)
+                return SpeechName(text: pronunciation(part, language: source), language: source)
             }
             let target = translates && suppliedLanguage != language && (language == "en" || language == "fr")
                 ? language : parsed.source
-            return SpeechName(text: parsed.render(target, spoken: true), language: target)
+            let rendered = parsed.render(target, spoken: true)
+            return SpeechName(text: pronunciation(rendered, language: target), language: target)
         }
     }
 

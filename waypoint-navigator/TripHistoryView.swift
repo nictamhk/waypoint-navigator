@@ -175,7 +175,7 @@ struct TripHistoryView: View {
             } ?? Text("—"))
             metric("Time Driven", value: Text(metrics.map { tripDuration($0.elapsedDuration) } ?? "—"))
             metric("On-Time Performance", value: Text(formattedPerformance(metrics?.onTimePerformance)),
-                   note: Text("Within ±\(JournalMetrics.onTimeWindowMinutes) min (rounded)"),
+                   note: Text("Within ±\(JournalMetrics.onTimeWindowMinutes) min"),
                    foreground: performance.foreground, background: performance.background)
             metric("Accumulated Delay", value: Text(delay.label), note: Text("Last timed stop per trip"),
                    foreground: delay.foreground, background: delay.background)

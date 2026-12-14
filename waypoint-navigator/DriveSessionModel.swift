@@ -37,11 +37,14 @@ private actor DriveLocationProcessor {
 final class DriveSessionModel {
     private static weak var activeSession: DriveSessionModel?
     private static let storageLog = Logger(subsystem: "WaypointNavigator", category: "DriveHistory")
-    private static let stopoverDepartureDistance = 12.0
+    private static let shortStopoverArrivalTolerance = 12.0
+    private static let shortStopoverDepartureDistance = 50.0
+    private static let longStopoverDepartureDistance = 75.0
     private static let layoverArrivalRadius = 50.0
     private static let minimumLayoverDuration: TimeInterval = 5 * 60
     private static let departureWarningLeadTime: TimeInterval = 30
     private static let destinationArrivalRadius = 10.0
+    private static let announcementRegionReuseDistance = 50.0
 
     enum State: Equatable {
         case idle
@@ -95,8 +98,10 @@ final class DriveSessionModel {
     private(set) var announcementsMuted = false
     private let scheduler: AnnouncementScheduler
     private let lookupQuebec: @Sendable (GeoCoordinate) async -> Bool?
-    private var quebecLookups: [GeoCoordinate: Task<Bool?, Never>] = [:]
-    private var quebecStatus: [GeoCoordinate: Bool] = [:]
+    private var announcementLocation: GeoCoordinate?
+    private var deviceRegion: (coordinate: GeoCoordinate, inQuebec: Bool)?
+    private var regionLookup: (coordinate: GeoCoordinate, task: Task<Bool?, Never>)?
+    private var lastRegionLookupAt: ContinuousClock.Instant?
     private var arrivalAnnouncementTask: Task<Void, Never>?
     private var announcementRequestGeneration = 0
 
@@ -163,20 +168,16 @@ final class DriveSessionModel {
            pending.kinds.contains(.nextStop) {
             sequence = pending.kinds + kinds
         }
-        let coordinate = kinds == [.detour] ? rawFix?.coordinate
-            : stop.map { snapshot.waypoints[$0.index].coordinate } ?? rawFix?.coordinate
         let sessionID = sessionGeneration
         announcementRequestGeneration += 1
         let requestGeneration = announcementRequestGeneration
         Task { [weak self] in
             guard let self, self.sessionGeneration == sessionID,
                   self.announcementRequestGeneration == requestGeneration else { return }
-            let inQuebec: Bool
-            if self.announcementContent.order == .automatic, let coordinate {
-                if let cached = self.quebecStatus[coordinate] { inQuebec = cached }
-                else { inQuebec = await self.quebecLookup(at: coordinate).value ?? false }
-            } else {
-                inQuebec = false
+            var inQuebec = self.deviceRegion?.inQuebec ?? false
+            if let coordinate = self.announcementLocation, self.cachedDeviceRegion(near: coordinate) == nil,
+               self.announcementContent.order == .automatic || stop != nil {
+                inQuebec = await self.deviceRegionLookup(at: coordinate).value ?? inQuebec
             }
             guard self.sessionGeneration == sessionID,
                   self.announcementRequestGeneration == requestGeneration,
@@ -187,38 +188,55 @@ final class DriveSessionModel {
 
     private func announcement(_ kinds: [AnnouncementKind], stop: StopPlan?, in snapshot: RouteSnapshot,
                               sessionID: UUID, inQuebec: Bool) -> Announcement {
+        var sequence = kinds
+        if !scheduler.needsWelcome(for: sessionID) {
+            sequence.removeAll { $0 == .welcome }
+        } else if stop?.index == 1, !sequence.contains(.welcome), sequence.contains(where: \.announcesNextStop) {
+            sequence.insert(.welcome, at: 0)
+        }
         var content = announcementContent
         content.voices = content.order.voices(inQuebec: inQuebec, custom: content.customLanguages)
-        return Announcement(sessionID: sessionID, kinds: kinds, stop: stop, created: now(),
-                            parts: content.parts(for: kinds, snapshot: snapshot, stop: stop))
+        return Announcement(sessionID: sessionID, kinds: sequence, stop: stop, created: now(),
+                            parts: content.parts(for: sequence, snapshot: snapshot, stop: stop, inQuebec: inQuebec))
     }
 
-    private func quebecLookup(at coordinate: GeoCoordinate) -> Task<Bool?, Never> {
-        if let lookup = quebecLookups[coordinate] { return lookup }
+    private func cachedDeviceRegion(near coordinate: GeoCoordinate) -> Bool? {
+        guard let deviceRegion,
+              deviceRegion.coordinate.distance(to: coordinate) < Self.announcementRegionReuseDistance else { return nil }
+        return deviceRegion.inQuebec
+    }
+
+    private func deviceRegionLookup(at coordinate: GeoCoordinate) -> Task<Bool?, Never> {
+        if let regionLookup, regionLookup.coordinate.distance(to: coordinate) < Self.announcementRegionReuseDistance {
+            return regionLookup.task
+        }
+        regionLookup?.task.cancel()
         let resolver = lookupQuebec
         let generation = sessionGeneration
-        let lookup = Task { [weak self] in
+        let lookup = Task<Bool?, Never> { [weak self] in
             let result = await resolver(coordinate)
-            if let self, !Task.isCancelled, self.sessionGeneration == generation {
-                self.quebecLookups[coordinate] = nil
-                self.quebecStatus[coordinate] = result
+            guard !Task.isCancelled else { return nil }
+            if let self, self.sessionGeneration == generation, self.regionLookup?.coordinate == coordinate {
+                self.regionLookup = nil
+                if let result { self.deviceRegion = (coordinate, result) }
             }
             return result
         }
-        quebecLookups[coordinate] = lookup
+        lastRegionLookupAt = .now
+        regionLookup = (coordinate, lookup)
         return lookup
     }
 
-    private func prefetchAnnouncementRegion(for stop: StopPlan?, in snapshot: RouteSnapshot) {
-        guard announcementContent.order == .automatic, let stop else { return }
-        let coordinate = snapshot.waypoints[stop.index].coordinate
-        if quebecStatus[coordinate] == nil { _ = quebecLookup(at: coordinate) }
+    private func updateAnnouncementLocation(_ coordinate: GeoCoordinate) {
+        announcementLocation = coordinate
+        guard regionLookup == nil, cachedDeviceRegion(near: coordinate) == nil else { return }
+        if let lastRegionLookupAt, lastRegionLookupAt.duration(to: .now) < .seconds(15) { return }
+        _ = deviceRegionLookup(at: coordinate)
     }
 
-    private func cancelQuebecLookups() {
-        for lookup in quebecLookups.values { lookup.cancel() }
-        quebecLookups.removeAll()
-        quebecStatus.removeAll()
+    private func cancelRegionLookup() {
+        regionLookup?.task.cancel()
+        regionLookup = nil
     }
 
     var activityRouteColor: SavedRouteColor?
@@ -269,7 +287,7 @@ final class DriveSessionModel {
         if let stop {
             content.stopID = stop.id
             content.occurrence = stop.index
-            let names = presentationLanguages(for: stop).map {
+            let names = presentationLanguages().map {
                 Self.activityLabel(displayName(snapshot.waypoints[stop.index], language: $0) ?? "Stop")
             }
             content.nextName = names.first
@@ -305,12 +323,8 @@ final class DriveSessionModel {
         return speed * 3.6
     }
 
-    func presentationLanguages(for stop: StopPlan? = nil) -> [String] {
-        let target = stop ?? displayNextStop ?? snapshot?.stops.last
-        let inQuebec = target.flatMap { point in
-            snapshot.flatMap { quebecStatus[$0.waypoints[point.index].coordinate] }
-        } ?? false
-        return announcementContent.order.voices(inQuebec: inQuebec, custom: announcementContent.customLanguages)
+    func presentationLanguages() -> [String] {
+        announcementContent.order.voices(inQuebec: deviceRegion?.inQuebec ?? false, custom: announcementContent.customLanguages)
             .map(AnnouncementLanguage.code(forVoice:))
     }
 
@@ -464,7 +478,10 @@ final class DriveSessionModel {
             activeSession.stopDrive()
         }
         cancelSessionTasks()
-        cancelQuebecLookups()
+        cancelRegionLookup()
+        announcementLocation = nil
+        deviceRegion = nil
+        lastRegionLookupAt = nil
         arrivalAnnouncementTask?.cancel()
         arrivalAnnouncementTask = nil
         sessionGeneration = generation
@@ -517,16 +534,13 @@ final class DriveSessionModel {
         if liveGPS, let color = activityRouteColor {
             let attributes = DriveActivityAttributes(sessionID: generation, routeID: activityRouteID ?? snapshot.id,
                 routeNumber: Self.activityLabel(announcementContent.number), routeName: Self.activityLabel(announcementContent.routeName),
-                destination: Self.activityLabel(displayName(snapshot.waypoints[snapshot.waypoints.count - 1],
-                    language: presentationLanguages(for: snapshot.stops.last).first) ?? "Destination"),
+                destination: Self.activityLabel(displayName(snapshot.waypoints[snapshot.waypoints.count - 1]) ?? "Destination"),
                 red: color.red, green: color.green, blue: color.blue)
             LiveActivityManager.shared.start(attributes, initial: activityState(snapshot))
         }
         if liveGPS, let origin = snapshot.waypoints.first?.coordinate, let destination = snapshot.waypoints.last?.coordinate {
             resolveRouteTimeZones(from: origin, to: destination, generation: generation)
         }
-        prefetchAnnouncementRegion(for: snapshot.stops.last, in: snapshot)
-        prefetchAnnouncementRegion(for: snapshot.stops.dropFirst().first, in: snapshot)
         acquisitionStartedAt = liveGPS ? now() : nil
         driveTask = Task { [weak self, now] in
             guard !Task.isCancelled else { return }
@@ -636,7 +650,7 @@ final class DriveSessionModel {
         } else {
             scheduler.stop()
         }
-        cancelQuebecLookups()
+        cancelRegionLookup()
         cancelSessionTasks()
         announcementEngine = AnnouncementEngine()
         processor = nil
@@ -648,35 +662,35 @@ final class DriveSessionModel {
             scheduler.finishAtDestination(with: nil)
             return
         }
-        let coordinate = snapshot.waypoints[stop.index].coordinate
-        let cached = quebecStatus[coordinate]
-        if announcementContent.order != .automatic || cached != nil {
-            let event = announcement([.terminus], stop: stop, in: snapshot, sessionID: endedSessionID, inQuebec: cached ?? false)
+        let lastKnownRegion = deviceRegion?.inQuebec ?? false
+        guard let coordinate = announcementLocation, cachedDeviceRegion(near: coordinate) == nil else {
+            let event = announcement([.terminus], stop: stop, in: snapshot, sessionID: endedSessionID, inQuebec: lastKnownRegion)
             scheduler.finishAtDestination(with: event)
             return
         }
 
-        // Arrival is final even if a GPS fix lands at the terminus before its lookup finishes.
+        // The final announcement can finish the device lookup after the drive ends.
         scheduler.finishAtDestination(with: nil)
-        let resolver = lookupQuebec
-        let lookup = quebecLookups.removeValue(forKey: coordinate) ?? Task { await resolver(coordinate) }
+        let lookup = deviceRegionLookup(at: coordinate)
+        regionLookup = nil
         let generation = sessionGeneration
         arrivalAnnouncementTask = Task { [weak self] in
-            let inQuebec = await withTaskCancellationHandler {
-                await lookup.value ?? false
+            let result = await withTaskCancellationHandler {
+                await lookup.value
             } onCancel: {
                 lookup.cancel()
             }
             guard let self, !Task.isCancelled, self.sessionGeneration == generation, !self.announcementsMuted else { return }
             self.arrivalAnnouncementTask = nil
-            let event = self.announcement([.terminus], stop: stop, in: snapshot, sessionID: endedSessionID, inQuebec: inQuebec)
+            if let result { self.deviceRegion = (coordinate, result) }
+            let event = self.announcement([.terminus], stop: stop, in: snapshot, sessionID: endedSessionID,
+                                          inQuebec: result ?? lastKnownRegion)
             self.scheduler.finishAtDestination(with: event)
         }
     }
 
     private func receive(_ observation: RouteMatchingService.Observation, generation: UUID) {
         guard sessionGeneration == generation, let snapshot else { return }
-        let previousNextStop = nextStop
         rawFix = observation.fix
         let wasOffRoute = isOffRoute
         let previousStopover = activeStopover
@@ -684,6 +698,7 @@ final class DriveSessionModel {
         let firstMatch = !hasCalibratedSchedule
         latest = observation
         signal = observation.signal
+        if observation.verdict == .good, signal == .good { updateAnnouncementLocation(observation.fix.coordinate) }
         if case .rejected = observation.verdict {
             rejectedCount += 1
         } else {
@@ -738,7 +753,6 @@ final class DriveSessionModel {
             return
         }
         let stop = nextStop
-        if stop != previousNextStop { prefetchAnnouncementRegion(for: stop, in: snapshot) }
         let remaining = stop.flatMap { remainingTime(to: $0) }
         let fix = observation.fix
         let calls = announcementEngine.evaluate(time: fix.timestamp, offRoute: isOffRoute,
@@ -795,10 +809,11 @@ final class DriveSessionModel {
         if let stop = activeStopover {
             let departed: Bool
             if plannedStopoverDeparture == nil {
-                departed = confirmedProgress.map { $0 > stop.chainage + Self.stopoverDepartureDistance } == true
+                departed = confirmedProgress.map { $0 > stop.chainage + Self.shortStopoverDepartureDistance } == true
             } else if observation.verdict == .good, observation.isReliable, let match = observation.match {
                 departed = stopoverDepartureEvidence.observe(time: fix.timestamp, progress: match.chainage - stop.chainage,
-                                                              speed: Self.verifiedSpeed(fix))
+                                                              speed: Self.verifiedSpeed(fix),
+                                                              minimumDistance: Self.longStopoverDepartureDistance)
             } else {
                 stopoverDepartureEvidence = DepartureEvidence()
                 departed = false
@@ -813,7 +828,7 @@ final class DriveSessionModel {
             guard stop.index > lastStopoverSequence, stop.plannedDwell > 0 else { return false }
             if stop.plannedDwell < Self.minimumLayoverDuration {
                 return confirmedProgress.map {
-                    $0 >= stop.chainage - 1 && $0 <= stop.chainage + Self.stopoverDepartureDistance
+                    $0 >= stop.chainage - 1 && $0 <= stop.chainage + Self.shortStopoverArrivalTolerance
                 } == true
             }
             guard hasCalibratedSchedule, observation.verdict == .good, observation.signal == .good, let along else { return false }
@@ -863,10 +878,13 @@ final class DriveSessionModel {
             if !reachedDestination, stop.index == snapshot.stops.count - 1 || stop.id == activeStopover?.id { break }
             let boundary: Double
             if stop.plannedDwell >= Self.minimumLayoverDuration {
-                let distance = stop.index == lastStopoverSequence ? DepartureEvidence.minimumDistance : Self.layoverArrivalRadius
+                let distance = stop.index == lastStopoverSequence ? Self.longStopoverDepartureDistance : Self.layoverArrivalRadius
+                boundary = stop.chainage + distance
+            } else if stop.plannedDwell > 0 {
+                let distance = stop.index == lastStopoverSequence ? Self.shortStopoverDepartureDistance : Self.shortStopoverArrivalTolerance
                 boundary = stop.chainage + distance
             } else {
-                boundary = stop.plannedDwell > 0 ? stop.chainage + Self.stopoverDepartureDistance : stop.chainage - 1
+                boundary = stop.chainage - 1
             }
             guard progress >= min(boundary, snapshot.geometry.totalLength) else { break }
             if skippedStopIDs.contains(stop.waypointID) {

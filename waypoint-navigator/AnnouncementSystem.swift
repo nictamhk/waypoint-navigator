@@ -1,5 +1,8 @@
 import Foundation
 import NavigationCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum AnnouncementKind: Equatable {
     case welcome, nextStop, reminder, terminus, detour, recovery, manual, preset(Int)
@@ -8,6 +11,13 @@ enum AnnouncementKind: Equatable {
     var isStopover: Bool {
         switch self {
         case .layover, .departShortly: true
+        default: false
+        }
+    }
+
+    var announcesNextStop: Bool {
+        switch self {
+        case .nextStop, .reminder, .recovery, .manual: true
         default: false
         }
     }
@@ -20,7 +30,7 @@ struct DepartureEvidence {
     private var movingSince: Date?
     private var previousFix: Date?
 
-    mutating func observe(time: Date, progress: Double, speed: Double?) -> Bool {
+    mutating func observe(time: Date, progress: Double, speed: Double?, minimumDistance: Double = Self.minimumDistance) -> Bool {
         if let previousFix, !(0...5).contains(time.timeIntervalSince(previousFix)) { movingSince = nil }
         previousFix = time
         guard let speed, speed > Self.minimumSpeed else {
@@ -29,7 +39,7 @@ struct DepartureEvidence {
         }
         let start = movingSince ?? time
         movingSince = start
-        return progress >= Self.minimumDistance && time.timeIntervalSince(start) >= 3
+        return progress >= minimumDistance && time.timeIntervalSince(start) >= 3
     }
 }
 
@@ -87,7 +97,7 @@ struct AnnouncementEngine {
             }
         }
         if progress <= DepartureEvidence.minimumDistance { observedOrigin = true }
-        if !welcomed, observedOrigin, departure.observe(time: time, progress: progress, speed: speed) {
+        if stop.index == 1, !welcomed, observedOrigin, departure.observe(time: time, progress: progress, speed: speed) {
             welcomed = true
             calls = [.welcome, .nextStop]
             calledStop = stop.index
@@ -157,7 +167,8 @@ struct AnnouncementContent {
     var presetLabels: [AnnouncementMessage: String] = [:]
     var presets: [String] { AnnouncementMessage.presets.map { presetLabels[$0] ?? $0.title } }
 
-    func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?) -> [SpeechPart] {
+    func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?,
+               inQuebec: Bool = false) -> [SpeechPart] {
         voices.flatMap { voice -> [SpeechPart] in
             let language = AnnouncementLanguage.code(forVoice: voice)
             let preferred = [voice, language]
@@ -168,11 +179,14 @@ struct AnnouncementContent {
             func name(_ index: Int) -> [StreetNameNormalizer.SpeechName] {
                 let waypoint = snapshot.waypoints[index]
                 if let spoken = waypoint.spokenName.resolved(preferring: [language]) {
-                    return [.init(text: spoken, language: language)]
+                    return [.init(text: StreetNameNormalizer.pronunciation(spoken, language: language), language: language)]
                 }
                 var names = waypoint.name
                 names.values.merge(waypoint.spokenName.values) { _, spoken in spoken }
-                return StreetNameNormalizer.spokenName(names, language: language, translates: translatesStreetNames)
+                return StreetNameNormalizer.spokenName(names, language: language, translates: translatesStreetNames,
+                                                       inQuebec: inQuebec) { text, language in
+                    Self.matchesDictionary(text, language: language)
+                }
             }
             return kinds.flatMap { kind -> [SpeechPart] in
                 let message: AnnouncementMessage
@@ -235,5 +249,24 @@ struct AnnouncementContent {
                 return parts
             }
         }
+    }
+
+    #if canImport(UIKit)
+    private static let spellChecker = UITextChecker()
+    #endif
+
+    private static func matchesDictionary(_ text: String, language: String) -> Bool {
+        #if canImport(UIKit)
+        guard text.contains(where: \.isLetter) else { return false }
+        let locales = UITextChecker.availableLanguages
+        let canadian = language + "_CA"
+        guard let locale = [canadian, language].first(where: locales.contains)
+            ?? locales.sorted().first(where: { $0.hasPrefix(language + "_") || $0.hasPrefix(language + "-") })
+        else { return false }
+        return spellChecker.rangeOfMisspelledWord(in: text, range: NSRange(text.startIndex..., in: text),
+                                                 startingAt: 0, wrap: false, language: locale).location == NSNotFound
+        #else
+        return false
+        #endif
     }
 }

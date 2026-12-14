@@ -290,7 +290,7 @@ private struct AnnouncementLanguageSettingsView: View {
             } header: {
                 Text("Order")
             } footer: {
-                Text("Automatic plays French first for stops in Québec and English first elsewhere.")
+                Text("Automatic plays French first when your device is in Québec and English first elsewhere.")
             }
 
             if effectiveOrder == .custom {
