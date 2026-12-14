@@ -1,4 +1,12 @@
 extension RouteDatabase {
+    static let roadTripRefinementSchema = """
+        CREATE TABLE IF NOT EXISTS road_trip_refinement (
+            slot INTEGER PRIMARY KEY CHECK(slot = 1),
+            job_id TEXT NOT NULL,
+            expires_at REAL NOT NULL,
+            payload BLOB NOT NULL
+        );
+        """
     static let versionTwoTables = """
         CREATE TABLE leg_points (
             version_id TEXT NOT NULL, leg_sequence INTEGER NOT NULL, point_sequence INTEGER NOT NULL,
@@ -203,6 +211,7 @@ extension RouteDatabase {
         \(tripHistorySchema)
         \(specialRouteNumberSchema)
         \(branchSchema)
+        \(roadTripRefinementSchema)
         \(branchNameOverridesUpgrade)
         CREATE TABLE run_visits (
             run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL, visit_id TEXT NOT NULL,

@@ -22,7 +22,7 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 8, schema: Self.schema) { version in
+        try db.initialize(version: 9, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
             if version < 3 { try db.script(Self.tripHistorySchema) }
             if version < 4 { try db.script(Self.directionOptionsUpgrade) }
@@ -30,6 +30,7 @@ struct RouteDatabase: Sendable {
             if version < 6 { try backfillPlanDistances(in: db) }
             if version < 7 { try db.script(Self.specialRouteNumberSchema) }
             if version < 8 { try db.script(Self.branchNameOverridesUpgrade) }
+            if version < 9 { try db.script(Self.roadTripRefinementSchema) }
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty

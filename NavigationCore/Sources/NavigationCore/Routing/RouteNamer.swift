@@ -146,7 +146,7 @@ public struct NeighbourhoodTally: Sendable {
 // MARK: - Result
 
 public enum RouteNameRule: Sendable, Equatable {
-    case singleRoad, twoRoads, neighbourhood, destination, routeNumber
+    case cityLink, singleRoad, twoRoads, neighbourhood, destination, routeNumber
 }
 
 public struct RouteNameSuggestion: Sendable, Equatable {
@@ -172,6 +172,12 @@ public enum RouteNamer {
     public static let localSuffix = " LOCAL"
     /// Between two road names. An em dash, with a space on each side.
     public static let roadDelimiter = " — "
+
+    public static func cityLink(originCity: String?, destinationCity: String?) -> RouteNameSuggestion? {
+        guard let origin = clean(originCity), let destination = clean(destinationCity) else { return nil }
+        return RouteNameSuggestion(name: "\(origin.uppercased()) - \(destination.uppercased()) LINK",
+                                   rule: .cityLink, isExpress: false)
+    }
 
     /// Measures how far each named road is followed by the route. The route is sampled every 50 m and each
     /// sample goes to the nearest road within 20 m that runs within 30 degrees of the route's direction.

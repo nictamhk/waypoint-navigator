@@ -181,10 +181,11 @@ public enum StreetNameNormalizer {
             }.filter { !$0.isEmpty }
         }
         let joined = name.components(separatedBy: " & ")
-        if joined.count > 1, joined.allSatisfy({ parse($0, hint: nil) != nil }) { return joined }
+        if joined.count > 1, joined.allSatisfy({ parse($0, hint: nil) != nil || isHyphenatedSaintName($0) }) { return joined }
         let parts = StopNaming.announcementComponents(for: name)
         guard parts.count == 2, parts.allSatisfy({
-            parse($0, hint: nil) != nil || $0.range(of: #"^[\p{L}’'-]+$"#, options: .regularExpression) != nil
+            parse($0, hint: nil) != nil || isHyphenatedSaintName($0)
+                || $0.range(of: #"^[\p{L}’'-]+$"#, options: .regularExpression) != nil
         }) else { return [name] }
         return parts
     }
@@ -204,7 +205,9 @@ public enum StreetNameNormalizer {
 
     public static func isMetadata(_ key: String) -> Bool { key == featureTag || key == intersectionTag }
 
-    public static func streetLanguage(of name: String) -> String? { parse(name, hint: nil)?.source }
+    public static func streetLanguage(of name: String) -> String? {
+        isHyphenatedSaintName(name) ? "fr" : parse(name, hint: nil)?.source
+    }
 
     private static func intersection(_ names: LocalizedText) -> [LocalizedText]? {
         guard let data = names.values[intersectionTag]?.data(using: .utf8),
@@ -214,9 +217,19 @@ public enum StreetNameNormalizer {
 
     private static let frenchSaintAbbreviation = #"(?i)\bSt(?:\.(?=\h+\p{L})|(?=[\-‐‑]\p{L}))"#
 
-    public static func pronunciation(_ name: String, language: String) -> String {
-        guard language == "fr" else { return name }
-        return name.replacingOccurrences(of: frenchSaintAbbreviation, with: "Saint", options: .regularExpression)
+    private static func isHyphenatedSaintName(_ name: String) -> Bool {
+        name.range(of: #"(?i)\b(?:St|Saint)[\-‐‑]\p{L}"#, options: .regularExpression) != nil
+    }
+
+    public static func pronunciation(_ name: String, language: String) -> SpeechName {
+        speechName(name, language: isHyphenatedSaintName(name) ? "fr" : language)
+    }
+
+    private static func speechName(_ name: String, language: String) -> SpeechName {
+        let text = language == "fr"
+            ? name.replacingOccurrences(of: frenchSaintAbbreviation, with: "Saint", options: .regularExpression)
+            : name
+        return SpeechName(text: text, language: language)
     }
 
     private static func inferredLanguage(_ name: String, requestedLanguage: String, inQuebec: Bool,
@@ -229,9 +242,12 @@ public enum StreetNameNormalizer {
         if requestedLanguage == "fr", name.range(of: frenchSaintAbbreviation, options: .regularExpression) != nil {
             return "fr"
         }
+        let regionalLanguage = inQuebec ? "fr" : "en"
         let otherLanguage = inQuebec ? "en" : "fr"
-        if dictionaryMatches(name, otherLanguage) { return otherLanguage }
-        return inQuebec ? "fr" : "en"
+        if dictionaryMatches(name, otherLanguage), !dictionaryMatches(name, regionalLanguage) {
+            return otherLanguage
+        }
+        return regionalLanguage
     }
 
     public static func displayName(_ names: LocalizedText, original: String? = nil, language: String,
@@ -243,7 +259,10 @@ public enum StreetNameNormalizer {
             return intersection.compactMap { displayName($0, language: language) }.joined(separator: " / ")
         }
         let parts = components(text, street: true)
-        let localized = parts.map { parse($0, hint: suppliedLanguage)?.render(language, spoken: false) ?? $0 }
+        let localized = parts.map { part in
+            guard language != "en" || !isHyphenatedSaintName(part) else { return part }
+            return parse(part, hint: suppliedLanguage)?.render(language, spoken: false) ?? part
+        }
         return localized == parts ? text : localized.joined(separator: " / ")
     }
 
@@ -259,15 +278,19 @@ public enum StreetNameNormalizer {
             }
         }
         return components(text, street: street).map { part in
-            guard street, let parsed = parse(part, hint: suppliedLanguage) else {
+            let parsed = street ? parse(part, hint: suppliedLanguage) : nil
+            if isHyphenatedSaintName(part) {
+                let rendered = parsed.map { $0.render(translates ? "fr" : $0.source, spoken: true) } ?? part
+                return speechName(rendered, language: "fr")
+            }
+            guard let parsed else {
                 let source = suppliedLanguage ?? inferredLanguage(part, requestedLanguage: language,
                                                                   inQuebec: inQuebec, dictionaryMatches: dictionaryMatches)
-                return SpeechName(text: pronunciation(part, language: source), language: source)
+                return speechName(part, language: source)
             }
             let target = translates && suppliedLanguage != language && (language == "en" || language == "fr")
                 ? language : parsed.source
-            let rendered = parsed.render(target, spoken: true)
-            return SpeechName(text: pronunciation(rendered, language: target), language: target)
+            return speechName(parsed.render(target, spoken: true), language: target)
         }
     }
 

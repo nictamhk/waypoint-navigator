@@ -35,6 +35,35 @@ struct RoutePersistenceTests {
         #expect(RouteNumberParts.sanitizedAffix("A\u{0301}z") == "Z")
     }
 
+    @Test func roadTripRefinementSurvivesReopeningAndCancellationCannotReviveIt() throws {
+        try withLibrary { database in
+            let connection = try database.connection()
+            try connection.script("DROP TABLE road_trip_refinement; PRAGMA user_version = 8;")
+            let baseline = route("19").forwardDirection
+            var job = RoadTripRefinement(baseline: baseline, expressMode: true)
+            try database.saveRoadTripRefinement(job, replacing: true)
+            job.placedSections[0] = [PlacedStop(chainage: 500, coordinate: .init(latitude: 45, longitude: -75),
+                                               name: "Rest area", detail: nil, featureID: "rest",
+                                               isMandatory: false, isHighwayExit: false, kind: .roadsideStop)]
+            try database.saveRoadTripRefinement(job)
+            let loadedJob = try database.loadRoadTripRefinement()
+            let resumed = try #require(loadedJob)
+            #expect(resumed.id == job.id)
+            #expect(resumed.expiresAt == job.expiresAt)
+            #expect(resumed.baseline.drivingLegs == baseline.drivingLegs)
+            #expect(resumed.placedSections == job.placedSections)
+            #expect(resumed.result == nil)
+
+            job.result = baseline
+            try database.saveRoadTripRefinement(job)
+            #expect(try database.loadRoadTripRefinement()?.result?.drivingLegs == baseline.drivingLegs)
+            try database.deleteRoadTripRefinement(id: job.id)
+            try database.saveRoadTripRefinement(job)
+            #expect(try database.loadRoadTripRefinement() == nil)
+            #expect(try connection.query("PRAGMA user_version").first?.first?.int == 9)
+        }
+    }
+
     @Test func suggestedBranchNumbersStayWithinTwoLetters() {
         let base = route("139")
         let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -115,7 +144,7 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 8)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 9)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
@@ -139,7 +168,7 @@ struct RoutePersistenceTests {
             let migrated = try #require(database.loadAll().first { $0.id == branch.id })
             #expect(migrated.displayName(reversed: false) == "Gimli Link via PTH 9")
             #expect(migrated.displayName(reversed: true) == "Gimli Link to Winnipeg")
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 8)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 9)
 
             var names = try #require(migrated.branchNames)
             names.setName("Lakeshore Express", reversed: false)

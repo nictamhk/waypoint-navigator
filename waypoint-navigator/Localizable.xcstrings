@@ -194,6 +194,9 @@
     "A return route will be calculated and saved." : {
 
     },
+    "About OpenStreetMap refinement" : {
+
+    },
     "Accumulated Delay" : {
 
     },
@@ -335,6 +338,9 @@
     "Cancel" : {
 
     },
+    "Cancel OSM" : {
+
+    },
     "Cancel recalculation" : {
 
     },
@@ -378,6 +384,9 @@
 
     },
     "Clear search" : {
+
+    },
+    "Close" : {
 
     },
     "Collapse waypoint list" : {
@@ -463,6 +472,15 @@
 
     },
     "Direction" : {
+
+    },
+    "Discard" : {
+
+    },
+    "Discard Route" : {
+
+    },
+    "Dismiss" : {
 
     },
     "Dismiss route update" : {
@@ -683,9 +701,6 @@
     "Keep Road Trip" : {
 
     },
-    "Keep Temporary" : {
-
-    },
     "Keep the current drive running" : {
 
     },
@@ -851,6 +866,12 @@
     "OpenStreetMap Cache" : {
 
     },
+    "OpenStreetMap can be used to refine stopover selection, as its richer geographical data and more granular feature classifications allow for better identification of suitable stopping locations. The route generation can take much longer, in magnitudes of tens of minutes, which will happen in background while a provisional route would be made available in the time being." : {
+
+    },
+    "OpenStreetMap refinement" : {
+
+    },
     "Optional" : {
 
     },
@@ -929,6 +950,9 @@
     "Recorded passage %@" : {
 
     },
+    "Refined Road Trip" : {
+
+    },
     "Refresh travel times and ETA" : {
 
     },
@@ -939,6 +963,9 @@
 
     },
     "Repeat next stop" : {
+
+    },
+    "Replace Planner Draft" : {
 
     },
     "Replay speed" : {
@@ -960,6 +987,9 @@
 
     },
     "Retry loading more" : {
+
+    },
+    "Retry OSM" : {
 
     },
     "Retry refresh" : {
@@ -987,6 +1017,9 @@
 
     },
     "Reverse stop position may need review" : {
+
+    },
+    "Review refined route" : {
 
     },
     "Route %@, %@" : {
@@ -1171,7 +1204,7 @@
     "Stopover for 1 minute" : {
 
     },
-    "Stops favour towns and cities, then rest stops and preferred chains, then attractions." : {
+    "Stops favour roadside services, then attractions, then towns and cities." : {
 
     },
     "Storage" : {
@@ -1208,6 +1241,9 @@
 
     },
     "Terminus reached" : {
+
+    },
+    "The refined route will open in the Route Editor. Saved routes and any drive already in progress are kept." : {
 
     },
     "This removes downloaded OpenStreetMap data. Nearby downloads will resume the next time you open the app." : {
@@ -1268,6 +1304,15 @@
 
     },
     "Use Interval Stops Now" : {
+
+    },
+    "Use OpenStreetMap" : {
+
+    },
+    "Use Route" : {
+
+    },
+    "Use the OpenStreetMap route?" : {
 
     },
     "Use up to two letters A–Z in each prefix and suffix." : {

@@ -1,7 +1,7 @@
 import Foundation
 
-/// OSM feature classes understood by automatic stop placement.
-public enum StopFeatureKind: Sendable, Equatable, Hashable {
+/// Feature classes understood by automatic stop placement.
+public enum StopFeatureKind: String, Codable, Sendable, Equatable, Hashable {
     case busStop
     case trainMetroStation
     /// Major tier: a signalized junction, or a junction with a trunk/primary/secondary cross street.
@@ -38,10 +38,13 @@ public struct StopFeature: Sendable, Equatable {
     public let weight: Double
     /// Optional per-feature search corridor. Used for Road Trip subtypes without changing regular-mode radii.
     public let corridorRadius: Double?
+    /// Municipality supplied by the feature source itself, when available.
+    public let municipality: MultilingualStopName?
 
     public init(id: String, coordinate: GeoCoordinate, kind: StopFeatureKind,
                 name: String? = nil, ref: String? = nil, detail: String? = nil,
-                names: [String: String] = [:], weight: Double = 0, corridorRadius: Double? = nil) {
+                names: [String: String] = [:], weight: Double = 0, corridorRadius: Double? = nil,
+                municipality: MultilingualStopName? = nil) {
         var all = names
         if let name, !name.isEmpty, all["default"] == nil { all["default"] = name }
         self.id = id; self.coordinate = coordinate; self.kind = kind
@@ -50,6 +53,7 @@ public struct StopFeature: Sendable, Equatable {
         self.ref = ref; self.detail = detail
         self.weight = weight
         self.corridorRadius = corridorRadius
+        self.municipality = municipality
     }
 }
 
@@ -65,7 +69,7 @@ public struct HighwayWay: Sendable, Equatable {
     }
 }
 
-public struct PlacedStop: Sendable, Equatable {
+public struct PlacedStop: Codable, Sendable, Equatable {
     public let chainage: Double
     /// Always snapped to the route polyline.
     public let coordinate: GeoCoordinate
@@ -81,13 +85,17 @@ public struct PlacedStop: Sendable, Equatable {
     /// True for address-tier stops, which are only generated when `addressFallback` is on (online place data
     /// unavailable). The caller should reverse-geocode `coordinate` to name it, and may drop it.
     public let needsAddress: Bool
+    /// A facility name without the nearby-place fallback. Allows reverse geocoding to provide the actual municipality.
+    public let unqualifiedRoadTripName: MultilingualStopName?
 
     public init(chainage: Double, coordinate: GeoCoordinate, name: String?, detail: String?,
                 featureID: String?, isMandatory: Bool, isHighwayExit: Bool,
-                names: [String: String] = [:], kind: StopFeatureKind? = nil, needsAddress: Bool = false) {
+                names: [String: String] = [:], kind: StopFeatureKind? = nil, needsAddress: Bool = false,
+                unqualifiedRoadTripName: MultilingualStopName? = nil) {
         self.chainage = chainage; self.coordinate = coordinate; self.name = name; self.detail = detail
         self.featureID = featureID; self.isMandatory = isMandatory; self.isHighwayExit = isHighwayExit
         self.names = names; self.kind = kind; self.needsAddress = needsAddress
+        self.unqualifiedRoadTripName = unqualifiedRoadTripName
     }
 }
 
@@ -183,7 +191,6 @@ public enum StopPlacementService {
     public static let maximumTripStops = 48
     static let roadTripLandmarkRadius = 10_000.0
     static let roadTripServiceRadius = 1_000.0
-    /// The next stop is searched from 1x to 1.5x the time preset after the previous stop.
     private static let tripWindowFraction = 0.5
     /// Tier order inside a window: roadside stops, attractions, then municipalities.
     private static let tripTierOrder: [StopFeatureKind] = [.roadsideStop, .landmark, .place]
@@ -194,38 +201,40 @@ public enum StopPlacementService {
         case routeTooLong
     }
 
+    public static func roadTripLegTimeRange(hours: Double) -> ClosedRange<TimeInterval>? {
+        let preset = hours * 3_600
+        let upper = preset * (1 + tripWindowFraction)
+        guard preset > 0, upper.isFinite else { return nil }
+        return preset * (1 - tripWindowFraction)...upper
+    }
+
     /// Cheap check before any network work: true if even the sparsest possible spacing (1.5x the preset)
     /// would need more than `maximumTripStops` stops.
     public static func isTripCertainlyTooLong(expectedTravelTime: Double, hours: Double) -> Bool {
-        let preset = hours * 3_600
-        guard preset > 0, expectedTravelTime > 0 else { return false }
-        let sparsestSpacing = preset * (1 + tripWindowFraction)
-        return Int(expectedTravelTime / sparsestSpacing) - 1 > maximumTripStops
+        guard let range = roadTripLegTimeRange(hours: hours) else { return false }
+        return expectedTravelTime > range.upperBound * Double(maximumTripStops + 1)
     }
 
     /// Road trip stop placement. `hours` is the time preset (1, 2 or 4).
     ///
     /// - Time is converted to route distance with a linear model (`expectedTravelTime` spread evenly over the
     ///   route length), so one preset is `hours x 3600 x length / expectedTravelTime` metres.
-    /// - Same shape as `generate`: each stop is at least one preset after the previous stop and at least one
-    ///   preset before the destination; the search window runs from 1x to 1.5x the preset.
-    /// - In a window the first tier with a candidate wins: roadside stop, landmark, then place (largest
-    ///   population first). Within roadside stops and landmarks the one nearest the window start wins.
-    /// - Nothing in the window: use the closest later municipality, then an address stop (`needsAddress`)
-    ///   exactly one preset after the previous stop.
+    /// - Each leg is planned between 0.5x and 1.5x the preset, including the final leg.
+    /// - Within a window the first tier wins. Roadside stops and landmarks closest to the preset are preferred,
+    ///   while places are ranked by population. Without a candidate, use an interval waypoint (`needsAddress`).
     /// - More than `maximumTripStops` stops returns `.routeTooLong` instead of adjusting anything.
     public static func generateTrip(geometry: RouteGeometry, expectedTravelTime: Double, hours: Double,
                                     features: [StopFeature]) -> Result<StopPlacementResult, TripPlanError> {
+        guard !isTripCertainlyTooLong(expectedTravelTime: expectedTravelTime, hours: hours) else { return .failure(.routeTooLong) }
         guard let spacing = RoadTripSpacing(geometry: geometry, expectedTravelTime: expectedTravelTime, hours: hours) else {
             return roadTripResult(geometry: geometry, interval: geometry.totalLength, intermediate: [])
         }
         let pool = makePool(geometry: geometry, features: features, highways: [], roadTrip: true)
-        let places = pool.urban[.place] ?? []
         var trip = RoadTripStops()
-        while let window = spacing.window(after: trip.chainage), trip.stops.count <= maximumTripStops {
-            let selected = preferredRoadTripStop(in: window, pool: pool, usedNames: trip.usedNames)
-                ?? fallbackTown(in: window.lowerBound...spacing.latest, places: places, usedNames: trip.usedNames)
-                ?? timedStop(on: geometry, at: window.lowerBound)
+        while let window = spacing.window(after: trip.chainage, remainingStopSlots: maximumTripStops - trip.stops.count) {
+            let target = spacing.target(after: trip.chainage, in: window)
+            let selected = preferredRoadTripStop(in: window, target: target, pool: pool, usedNames: trip.usedNames)
+                ?? timedStop(on: geometry, at: target)
             trip.append(selected)
         }
         return roadTripResult(geometry: geometry, interval: spacing.interval, intermediate: trip.stops)
@@ -234,7 +243,8 @@ public enum StopPlacementService {
     struct RoadTripSpacing {
         let total: Double
         let interval: Double
-        var latest: Double { total - interval }
+        private var minimum: Double { interval * (1 - tripWindowFraction) }
+        private var maximum: Double { interval * (1 + tripWindowFraction) }
 
         init?(geometry: RouteGeometry, expectedTravelTime: Double, hours: Double) {
             total = geometry.totalLength
@@ -243,10 +253,16 @@ public enum StopPlacementService {
                   interval.isFinite, interval > 0 else { return nil }
         }
 
-        func window(after previous: Double) -> ClosedRange<Double>? {
-            let start = previous + interval
-            guard start <= latest else { return nil }
-            return start...min(start + tripWindowFraction * interval, latest)
+        func window(after previous: Double, remainingStopSlots: Int) -> ClosedRange<Double>? {
+            guard remainingStopSlots > 0, total - previous > maximum + 0.001 else { return nil }
+            let latest = min(previous + maximum, total - minimum)
+            // Leave enough driving time in the remaining stop slots on exceptionally long sections.
+            let earliest = max(previous + minimum, total - Double(remainingStopSlots) * maximum)
+            return min(earliest, latest)...latest
+        }
+
+        func target(after previous: Double, in window: ClosedRange<Double>) -> Double {
+            min(max(previous + interval, window.lowerBound), window.upperBound)
         }
 
         func namingRange(around window: ClosedRange<Double>) -> ClosedRange<Double> {
@@ -256,9 +272,9 @@ public enum StopPlacementService {
         func forecastCacheRanges() -> [ClosedRange<Double>] {
             var ranges: [ClosedRange<Double>] = []
             var previous = 0.0
-            while ranges.count < maximumTripStops, let window = window(after: previous) {
+            while let window = window(after: previous, remainingStopSlots: maximumTripStops - ranges.count) {
                 ranges.append(namingRange(around: window))
-                previous = window.lowerBound + (window.upperBound - window.lowerBound) / 2
+                previous = target(after: previous, in: window)
             }
             return ranges
         }
@@ -275,39 +291,24 @@ public enum StopPlacementService {
         }
     }
 
-    /// Loads the actual search window after each chosen stop. Municipality-only lookups
-    /// extend the search when the normal window has no candidate.
-    static func planRoadTrip(
+    /// Loads the search window after each chosen stop and keeps candidates within the leg bounds.
+    public static func planRoadTrip(
         geometry: RouteGeometry, expectedTravelTime: Double, hours: Double,
-        lookup: (ClosedRange<Double>, _ settlementsOnly: Bool) async throws -> (features: [StopFeature], hasCoverage: Bool)
+        lookup: (ClosedRange<Double>) async throws -> [StopFeature]
     ) async throws -> Result<StopPlacementResult, TripPlanError> {
+        guard !isTripCertainlyTooLong(expectedTravelTime: expectedTravelTime, hours: hours) else { return .failure(.routeTooLong) }
         guard let spacing = RoadTripSpacing(geometry: geometry, expectedTravelTime: expectedTravelTime, hours: hours) else {
             return roadTripResult(geometry: geometry, interval: geometry.totalLength, intermediate: [])
         }
 
         var trip = RoadTripStops()
-        while let window = spacing.window(after: trip.chainage), trip.stops.count <= maximumTripStops {
+        while let window = spacing.window(after: trip.chainage, remainingStopSlots: maximumTripStops - trip.stops.count) {
             try Task.checkCancellation()
-            let range = spacing.namingRange(around: window)
-            let response = try await lookup(range, false)
-            let pool = makePool(geometry: geometry, features: response.features, highways: [], roadTrip: true)
-            var selected = preferredRoadTripStop(in: window, pool: pool, usedNames: trip.usedNames)
-            var searchedThrough = min(range.upperBound, spacing.latest)
-            if selected == nil {
-                selected = fallbackTown(in: window.lowerBound...searchedThrough, places: pool.urban[.place] ?? [],
-                                        usedNames: trip.usedNames)
-            }
-            while selected == nil, response.hasCoverage, searchedThrough < spacing.latest {
-                try Task.checkCancellation()
-                let end = min(searchedThrough + 50_000, spacing.latest)
-                let laterRange = searchedThrough...end
-                let later = try await lookup(laterRange, true)
-                let places = makePool(geometry: geometry, features: later.features, highways: [], roadTrip: true).urban[.place] ?? []
-                selected = fallbackTown(in: laterRange, places: places, usedNames: trip.usedNames)
-                searchedThrough = end
-                if !later.hasCoverage { break }
-            }
-            trip.append(selected ?? timedStop(on: geometry, at: window.lowerBound))
+            let features = try await lookup(spacing.namingRange(around: window))
+            let pool = makePool(geometry: geometry, features: features, highways: [], roadTrip: true)
+            let target = spacing.target(after: trip.chainage, in: window)
+            let selected = preferredRoadTripStop(in: window, target: target, pool: pool, usedNames: trip.usedNames)
+            trip.append(selected ?? timedStop(on: geometry, at: target))
         }
         return roadTripResult(geometry: geometry, interval: spacing.interval, intermediate: trip.stops)
     }
@@ -331,7 +332,7 @@ public enum StopPlacementService {
                    detail: nil, featureID: nil, isMandatory: false, isHighwayExit: false, needsAddress: true)
     }
 
-    private static func preferredRoadTripStop(in window: ClosedRange<Double>, pool: Pool,
+    private static func preferredRoadTripStop(in window: ClosedRange<Double>, target: Double, pool: Pool,
                                                usedNames: Set<String>) -> PlacedStop? {
         let places = pool.urban[.place] ?? []
         for kind in tripTierOrder {
@@ -349,49 +350,40 @@ public enum StopPlacementService {
                 if kind == .place, a.candidate.feature.weight != b.candidate.feature.weight {
                     return a.candidate.feature.weight > b.candidate.feature.weight
                 }
-                return isCloser(a.candidate, than: b.candidate, to: window.lowerBound)
+                return isCloser(a.candidate, than: b.candidate, to: target)
             }) else { continue }
             return tripStop(best.candidate, label: best.label)
         }
         return nil
     }
 
-    private static func fallbackTown(in range: ClosedRange<Double>, places: [Candidate],
-                                     usedNames: Set<String>) -> PlacedStop? {
-        var nearest: (candidate: Candidate, label: MultilingualStopName)?
-        for candidate in places.dropFirst(firstIndex(in: places, atOrAfter: range.lowerBound)) {
-            guard candidate.chainage <= range.upperBound else { break }
-            if let nearest, candidate.chainage > nearest.candidate.chainage { break }
-            guard let label = tripNames(for: candidate, places: []),
-                  !usedNames.contains(label.title.lowercased()) else { continue }
-            if let nearest, candidate.feature.weight <= nearest.candidate.feature.weight { continue }
-            nearest = (candidate, label)
-        }
-        return nearest.map { tripStop($0.candidate, label: $0.label) }
-    }
-
     private static func tripStop(_ candidate: Candidate, label: MultilingualStopName) -> PlacedStop {
         let feature = candidate.feature
+        let unqualified = feature.kind != .place && feature.municipality == nil ? tripFeatureName(feature) : nil
         return PlacedStop(chainage: candidate.chainage,
                           coordinate: feature.kind == .place ? candidate.snapped : feature.coordinate,
                           name: label.title, detail: nil, featureID: feature.id,
-                          isMandatory: false, isHighwayExit: false, names: label.names, kind: feature.kind)
+                          isMandatory: false, isHighwayExit: false, names: label.names, kind: feature.kind,
+                          unqualifiedRoadTripName: unqualified)
     }
 
-    /// Chains and rest stops are named "Brand, Nearest Place" so repeated brands stay distinguishable.
+    private static func tripFeatureName(_ feature: StopFeature) -> MultilingualStopName? {
+        MultilingualStopName(names: feature.names, defaultTitle: usableName(feature))
+    }
+
+    /// Keep settlements as-is. Facilities and attractions can use a nearby settlement when no municipality is supplied.
     private static func tripNames(for candidate: Candidate, places: [Candidate]) -> MultilingualStopName? {
-        guard let base = MultilingualStopName(names: candidate.feature.names,
-                                               defaultTitle: usableName(candidate.feature)) else { return nil }
-        guard candidate.feature.kind == .roadsideStop else { return base }
+        guard let base = tripFeatureName(candidate.feature) else { return nil }
+        guard candidate.feature.kind != .place else { return base }
+        if let municipality = candidate.feature.municipality { return base.qualified(by: municipality) }
         var nearest: (name: MultilingualStopName, distance: Double)?
         for place in places {
             let distance = abs(place.chainage - candidate.chainage)
             guard distance <= tripPlaceQualifierRange,
-                  let name = MultilingualStopName(names: place.feature.names,
-                                                  defaultTitle: usableName(place.feature)) else { continue }
+                  let name = tripFeatureName(place.feature) else { continue }
             if nearest == nil || distance < nearest!.distance { nearest = (name, distance) }
         }
-        if let nearest { return MultilingualStopName.combining([base, nearest.name], separator: ", ") }
+        if let nearest { return base.qualified(by: nearest.name) }
         return base
     }
 

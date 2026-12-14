@@ -68,6 +68,22 @@ final class StreetNameNormalizerTests: XCTestCase {
         XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: "Main St.", language: "fr").first?.text, "Rue Main")
     }
 
+    func testHyphenatedSaintNamesStayFrenchInOtherLanguages() {
+        for (source, expected) in [("St-Laurent", "Saint-Laurent"), ("Saint-Laurent", "Saint-Laurent"),
+                                   ("Rue St‑Louis", "Rue Saint‑Louis")] {
+            let speech = StreetNameNormalizer.SpeechName(text: expected, language: "fr")
+            XCTAssertEqual(StreetNameNormalizer.displayName(.init(), original: source, language: "en"), source)
+            for language in ["en", "fr", "yue"] {
+                XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: source, language: language) { _, _ in true },
+                               [speech])
+            }
+            XCTAssertEqual(StreetNameNormalizer.pronunciation(source, language: "en"), speech)
+        }
+        let name = LocalizedText(["en": "Saint-Laurent & Bank St"])
+        XCTAssertEqual(StreetNameNormalizer.spokenName(name, language: "en"),
+                       [.init(text: "Saint-Laurent", language: "fr"), .init(text: "Bank Street", language: "en")])
+    }
+
     func testDictionaryChecksTheOtherLanguageBeforeTheRegionalDefault() {
         func language(for name: String, inQuebec: Bool, dictionaryLanguage: String? = nil) -> String? {
             StreetNameNormalizer.spokenName(.init(), original: name, language: "yue", inQuebec: inQuebec) {
@@ -81,5 +97,11 @@ final class StreetNameNormalizerTests: XCTestCase {
         XCTAssertEqual(language(for: "Érables", inQuebec: true, dictionaryLanguage: "en"), "fr")
         XCTAssertEqual(language(for: "石屋", inQuebec: false, dictionaryLanguage: "fr"), "yue")
         XCTAssertEqual(language(for: "Main St", inQuebec: true), "en")
+        for (inQuebec, expected) in [(true, "fr"), (false, "en")] {
+            let shared = StreetNameNormalizer.spokenName(.init(), original: "Central", language: "yue", inQuebec: inQuebec) {
+                _, _ in true
+            }
+            XCTAssertEqual(shared.first?.language, expected)
+        }
     }
 }

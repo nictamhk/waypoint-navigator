@@ -5,6 +5,7 @@
 //  Created by 譚德朗 on 21/11/2026.
 //
 
+import MapKit
 import NavigationCore
 import SwiftUI
 
@@ -40,6 +41,7 @@ struct ContentView: View {
         .task {
             locationManager.start()
             navigation.reloadRoutes()
+            navigation.resumeRoadTripRefinement()
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
         .onChange(of: navigation.activeDrive?.session.state) { _, state in
@@ -50,6 +52,7 @@ struct ContentView: View {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
                            routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
                            navigation: navigation, onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
+                    .routeGenerationFooter(navigation, canOpenRoute: false)
                     .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: true))
             }
         }
@@ -88,7 +91,7 @@ private struct SpecialRouteSavePrompt: ViewModifier {
             set: { _ in }
         ), presenting: navigation.specialSaveOffer) { request in
             Button("Save Route") { navigation.respondToSpecialSaveOffer(request, save: true) }
-            Button("Keep Temporary", role: .cancel) { navigation.respondToSpecialSaveOffer(request, save: false) }
+            Button("Discard Route", role: .cancel) { navigation.respondToSpecialSaveOffer(request, save: false) }
         } message: { request in
             Text("Save \(request.number) to the Route Library and use its permanent number and name in the Trip Journal.")
         }
@@ -99,29 +102,36 @@ struct RouteGenerationBanner: View {
     let navigation: AppNavigation
     var canOpenRoute = true
     var beforeOpeningRoute: () -> Void = {}
+    @State private var refinementReview: GeneratedRouteRequest?
 
     var body: some View {
-        if let status = navigation.routeGenerationStatus {
+        if navigation.routeGenerationStatus != nil || navigation.roadTripRefinementStatus != nil {
             VStack(alignment: .leading, spacing: 4) {
-                switch status {
-                case .building(let worker):
-                    HStack(spacing: 8) {
-                        progress(worker)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Cancel", action: navigation.clearRouteGeneration)
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("Cancel route generation")
+                if let status = navigation.routeGenerationStatus {
+                    switch status {
+                    case .building(let worker):
+                        HStack(spacing: 8) {
+                            progress(worker)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Cancel", action: navigation.clearRouteGeneration)
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Cancel route generation")
+                        }
+                    case .ready(let route, let message):
+                        notice(message, icon: "checkmark.circle.fill")
+                        Button("Open Route Editor", systemImage: "map") {
+                            beforeOpeningRoute()
+                            navigation.openGeneratedRoute(route)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canOpenRoute || navigation.isPreparingDrive)
+                    case .failed(let message):
+                        notice(message, icon: "exclamationmark.circle")
                     }
-                case .ready(let route, let message):
-                    notice(message, icon: "checkmark.circle.fill")
-                    Button("Open Route Editor", systemImage: "map") {
-                        beforeOpeningRoute()
-                        navigation.openGeneratedRoute(route)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canOpenRoute || navigation.isPreparingDrive)
-                case .failed(let message):
-                    notice(message, icon: "exclamationmark.circle")
+                }
+                if let status = navigation.roadTripRefinementStatus {
+                    if navigation.routeGenerationStatus != nil { Divider() }
+                    refinementStatus(status)
                 }
             }
             .controlSize(.small)
@@ -130,6 +140,47 @@ struct RouteGenerationBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.regularMaterial, ignoresSafeAreaEdges: [])
             .overlay(alignment: .top) { Divider() }
+            .sheet(item: $refinementReview) { request in
+                RoadTripRefinementReview(route: request.route,
+                                         canAdopt: canOpenRoute && !navigation.isPreparingDrive && !navigation.isGeneratingRoute) {
+                    refinementReview = nil
+                    beforeOpeningRoute()
+                    navigation.adoptRoadTripRefinement(request.route)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func refinementStatus(_ status: RouteGenerationStatus) -> some View {
+        switch status {
+        case .building(let worker):
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("OpenStreetMap refinement").font(.caption.weight(.semibold))
+                    progress(worker)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Cancel OSM") { navigation.discardRoadTripRefinement() }
+                    .buttonStyle(.bordered)
+            }
+        case .ready(let route, let message):
+            Label(message, systemImage: "checkmark.circle.fill").font(.subheadline.weight(.medium))
+            HStack {
+                Button("Review refined route", systemImage: "map") {
+                    refinementReview = GeneratedRouteRequest(route: route)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canOpenRoute)
+                Button("Discard") { navigation.discardRoadTripRefinement() }.buttonStyle(.bordered)
+            }
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.circle").font(.subheadline.weight(.medium))
+            HStack {
+                if navigation.canRetryRoadTripRefinement {
+                    Button("Retry OSM", action: navigation.retryRoadTripRefinement).buttonStyle(.bordered)
+                }
+                Button("Dismiss") { navigation.discardRoadTripRefinement() }.buttonStyle(.bordered)
+            }
         }
     }
 
@@ -193,6 +244,52 @@ struct RouteGenerationBanner: View {
         guard remaining > .zero else { return nil }
         let parts = remaining.components
         return Int(parts.seconds) + (parts.attoseconds > 0 ? 1 : 0)
+    }
+}
+
+private struct RoadTripRefinementReview: View {
+    let route: RouteViewModel
+    let canAdopt: Bool
+    let adopt: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmsAdoption = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Map(interactionModes: [.pan, .zoom]) {
+                    ForEach(route.legs) { leg in
+                        MapPolyline(leg.polyline).stroke(.blue, lineWidth: 4)
+                    }
+                    ForEach(route.waypoints) { waypoint in
+                        Marker(waypoint.title ?? "Stop", coordinate: waypoint.coordinate)
+                    }
+                }
+                .frame(height: 240)
+                let distance = Measurement(value: route.totalDistance / 1_000, unit: UnitLength.kilometers)
+                let duration = Duration.seconds(route.totalTravelTime)
+                Label(distance.formatted(.measurement(width: .abbreviated, usage: .asProvided)), systemImage: "ruler")
+                Label(duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)), systemImage: "clock")
+                Section("Waypoints") {
+                    ForEach(Array(route.waypoints.enumerated()), id: \.element.id) { index, waypoint in
+                        LabeledContent("\(index + 1)", value: waypoint.title ?? "Stop")
+                    }
+                }
+            }
+            .navigationTitle("Refined Road Trip")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use Route") { confirmsAdoption = true }.disabled(!canAdopt)
+                }
+            }
+            .confirmationDialog("Use the OpenStreetMap route?", isPresented: $confirmsAdoption, titleVisibility: .visible) {
+                Button("Replace Planner Draft", action: adopt)
+            } message: {
+                Text("The refined route will open in the Route Editor. Saved routes and any drive already in progress are kept.")
+            }
+        }
     }
 }
 

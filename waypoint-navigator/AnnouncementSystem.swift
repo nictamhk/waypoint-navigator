@@ -179,7 +179,7 @@ struct AnnouncementContent {
             func name(_ index: Int) -> [StreetNameNormalizer.SpeechName] {
                 let waypoint = snapshot.waypoints[index]
                 if let spoken = waypoint.spokenName.resolved(preferring: [language]) {
-                    return [.init(text: StreetNameNormalizer.pronunciation(spoken, language: language), language: language)]
+                    return [StreetNameNormalizer.pronunciation(spoken, language: language)]
                 }
                 var names = waypoint.name
                 names.values.merge(waypoint.spokenName.values) { _, spoken in spoken }

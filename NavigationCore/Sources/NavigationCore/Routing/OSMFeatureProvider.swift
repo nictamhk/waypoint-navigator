@@ -167,19 +167,18 @@ public struct OSMFeatureProvider: Sendable {
         var nextNetworkRequest: ContinuousClock.Instant?
 
         let placement = try await StopPlacementService.planRoadTrip(geometry: geometry,
-                                                                    expectedTravelTime: expectedTravelTime, hours: hours) { range, settlementsOnly in
+                                                                    expectedTravelTime: expectedTravelTime, hours: hours) { range in
             let chunks = area.plan(geometry, length: 50_000, radius: Self.tripWideRadius, within: range)
             var features: [String: StopFeature] = [:]
-            var hasCoverage = false
             for work in chunks {
                 try Task.checkCancellation()
                 let chunk = work.chunk
                 do {
                     let parsed: (features: [StopFeature], ways: [HighwayWay], roads: [NamedRoad])
-                    if let elements = area.elements(for: work, settlementsOnly: settlementsOnly) {
+                    if let elements = area.elements(for: work, settlementsOnly: false) {
                         parsed = Self.parse(elements, chunk: chunk, geometry: geometry, routeAware: false, trip: true)
                     } else {
-                        let query = Self.tripQuery(for: chunk, settlementsOnly: settlementsOnly)
+                        let query = Self.tripQuery(for: chunk, settlementsOnly: false)
                         let response = try await responseData(for: query, notBefore: nextNetworkRequest,
                                                               cacheGeneration: cacheGeneration, progress: progress)
                         if response.fromNetwork { nextNetworkRequest = clock.now + .seconds(1) }
@@ -192,14 +191,13 @@ public struct OSMFeatureProvider: Sendable {
                         features[feature.id] = feature
                     }
                     hasAnyCoverage = true
-                    hasCoverage = true
                 } catch {
                     if Task.isCancelled || error is CancellationError { throw error }
                     lastError = error
                     degraded.append(chunk.startChainage...chunk.endChainage)
                 }
             }
-            return (features.values.sorted { $0.id < $1.id }, hasCoverage)
+            return features.values.sorted { $0.id < $1.id }
         }
         if !hasAnyCoverage, let lastError { throw lastError }
         return (placement, degraded)
@@ -853,9 +851,11 @@ public struct OSMFeatureProvider: Sendable {
                 guard let label else { continue }
                 let weight = selection.kind == .place
                     ? Double(min(population(tags), 99_999_999)) * 4 + Double(placeScore(tags["place"] ?? "") ?? 0) : 0
+                let municipality = MultilingualStopName(names: localizedNames(tags, prefix: "addr:city"),
+                                                        defaultTitle: tags["addr:city"] ?? tags["addr:town"] ?? tags["addr:village"])
                 features.append(StopFeature(id: featureID, coordinate: coordinate, kind: selection.kind,
                                             name: label.title, names: label.names, weight: weight,
-                                            corridorRadius: selection.radius))
+                                            corridorRadius: selection.radius, municipality: municipality))
             } else if tags["highway"] == "motorway_junction" {
                 if let label = HighwayExitNaming.label(tags: tags) {
                     // Junctions are a fallback when a valid directional exit ramp has no label.

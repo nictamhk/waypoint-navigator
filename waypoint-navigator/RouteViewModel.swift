@@ -49,6 +49,7 @@ final class RouteViewModel {
     private(set) var generationEstimate: ContinuousClock.Instant?
     private(set) var hasReducedOSMCoverage = false
     private(set) var usesAddressFallback = false
+    private var roadTripIntervalWaypointIDs: Set<UUID> = []
     private(set) var etaRetrySecondsRemaining: Int?
     /// Set (and generation stopped) when the route length does not match the chosen stop mode.
     private(set) var modeSuggestion: ModeSuggestion?
@@ -65,6 +66,7 @@ final class RouteViewModel {
     private var automaticOptions: AutomaticRouteOptions?
     private let osmFeatureProvider = OSMFeatureProvider()
     private let addressResolver = AddressResolver.shared
+    private var cityLinkName: (origin: GeoCoordinate, destination: GeoCoordinate, suggestion: RouteNameSuggestion)?
     // Preserve the actual taps so editing/reordering does not progressively move a stop.
     private var manualPins: [UUID: CLLocationCoordinate2D] = [:]
     private var manualRoadSnappingEnabled = false
@@ -141,9 +143,32 @@ final class RouteViewModel {
     }
 
     var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
+    private var drivingTime: TimeInterval { legs.reduce(0) { $0 + $1.travelTime } }
     var totalTravelTime: TimeInterval {
-        legs.reduce(0) { $0 + $1.travelTime }
-            + intermediateDwellDuration(in: waypoints, seconds: \.plannedDwellSeconds)
+        drivingTime + intermediateDwellDuration(in: waypoints, seconds: \.plannedDwellSeconds)
+    }
+
+    var roadTripSpacingMessage: String? {
+        guard hasCompleteRoute, automaticOptions?.mode == .roadTrip, let hours = automaticOptions?.tripHours,
+              let range = StopPlacementService.roadTripLegTimeRange(hours: hours) else { return nil }
+        let outside = legs.count { !range.contains($0.travelTime) }
+        let intervals = waypoints.count { !$0.isSelected && roadTripIntervalWaypointIDs.contains($0.id) }
+        var messages: [String] = []
+        if outside > 0 {
+            let minimum = Self.roadTripTimeLabel(range.lowerBound)
+            let maximum = Self.roadTripTimeLabel(range.upperBound)
+            messages.append(outside == 1 ? "One driving leg falls outside the \(minimum)–\(maximum) range."
+                                         : "\(outside) driving legs fall outside the \(minimum)–\(maximum) range.")
+        }
+        if intervals > 0 {
+            messages.append(intervals == 1 ? "No suitable mapped stop was found for one interval waypoint."
+                                           : "No suitable mapped stops were found for \(intervals) interval waypoints.")
+        }
+        return messages.isEmpty ? nil : messages.joined(separator: " ")
+    }
+
+    private static func roadTripTimeLabel(_ seconds: TimeInterval) -> String {
+        Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
     }
 
     /// Reuses the calculated timetable when the drive starts in its departure minute.
@@ -190,6 +215,7 @@ final class RouteViewModel {
             draft.manualCalculatedWaypointIDs = waypointIDs
         }
         draft.automaticOptions = automaticOptions
+        draft.cityLinkName = cityLinkName
         draft.avoidHighwaysForCurrentRoute = avoidHighwaysForCurrentRoute
         draft.hasSetDefaultStart = hasSetDefaultStart
         draft.isLoadedReverse = isLoadedReverse
@@ -572,8 +598,39 @@ final class RouteViewModel {
         return accepted(address) ?? MultilingualStopName(names: [:], defaultTitle: preservingTitle)
     }
 
-    /// Suggests a route name from dominant roads, neighbourhood, destination, or route number.
+    private var cityLinkEndpoints: (origin: GeoCoordinate, destination: GeoCoordinate)? {
+        guard hasCompleteRoute, let first = waypoints.first, let last = waypoints.last,
+              automaticOptions?.mode == .roadTrip || (automaticOptions == nil && manualRoadSnappingEnabled && drivingTime > 3_600)
+        else { return nil }
+        return (GeoCoordinate(first.coordinate), GeoCoordinate(last.coordinate))
+    }
+
+    var cachedCityLinkName: String? {
+        guard let endpoints = cityLinkEndpoints, let cityLinkName,
+              endpoints.origin == cityLinkName.origin, endpoints.destination == cityLinkName.destination else { return nil }
+        return cityLinkName.suggestion.name
+    }
+
+    func suggestedCityLinkName() async -> RouteNameSuggestion? {
+        guard !Task.isCancelled, let endpoints = cityLinkEndpoints else { return nil }
+        if let cityLinkName, endpoints.origin == cityLinkName.origin, endpoints.destination == cityLinkName.destination {
+            return cityLinkName.suggestion
+        }
+        guard let origin = await addressResolver.placeInfo(at: endpoints.origin.clCoordinate)?.locality,
+              !Task.isCancelled,
+              let destination = await addressResolver.placeInfo(at: endpoints.destination.clCoordinate)?.locality,
+              !Task.isCancelled,
+              let suggestion = RouteNamer.cityLink(originCity: origin, destinationCity: destination),
+              let current = cityLinkEndpoints, current.origin == endpoints.origin, current.destination == endpoints.destination
+        else { return nil }
+        cityLinkName = (endpoints.origin, endpoints.destination, suggestion)
+        return suggestion
+    }
+
+    /// Suggests a route name from its endpoint cities, dominant roads, neighbourhood or stops.
     func suggestedRouteName(showsProgress: Bool = true) async -> RouteNameSuggestion? {
+        if let cityLink = await suggestedCityLinkName() { return cityLink }
+        guard !Task.isCancelled else { return nil }
         guard let geometry = currentRouteGeometry() else { return nil }
         let previousMessage = saveMessage
         defer {
@@ -799,6 +856,7 @@ final class RouteViewModel {
         manualPins = worker.manualPins
         invalidateEditedRoute()
         legCache = worker.legCache
+        roadTripIntervalWaypointIDs = worker.roadTripIntervalWaypointIDs
         if manualRoadSnappingEnabled {
             manualCalculatedRouteID = routeTaskID
             manualCalculatedWaypointIDs = waypointIDs
@@ -969,6 +1027,7 @@ final class RouteViewModel {
     func generateAutomaticRoute(from origin: MapWaypoint, through via: [MapWaypoint], to destination: MapWaypoint,
                                 stopInterval: CLLocationDistance, expressMode: Bool, stopMode: AutomaticStopMode,
                                 tripHours: Double, skipModePrompt: Bool, keepsSelectedNames: Bool = false,
+                                onRoadTripBaseline: ((RoadTripRefinement) -> Void)? = nil,
                                 onIntervalRoute: ((RouteViewModel) -> Void)? = nil) async -> CLLocationDistance? {
         guard stopInterval.isFinite, stopInterval > 0 else {
             errorMessage = "Choose a stop interval greater than zero."
@@ -1025,6 +1084,12 @@ final class RouteViewModel {
             return nil
         }
 
+        if stopMode == .roadTrip, generatedLimit > 0, let bounds = StopPlacementService.roadTripLegTimeRange(hours: tripHours),
+           sections.contains(where: { $0.leg.travelTime > bounds.upperBound }),
+           let onRoadTripBaseline, let baseline = try? savedDirection(includesOverview: false) {
+            onRoadTripBaseline(RoadTripRefinement(baseline: baseline, expressMode: expressMode))
+        }
+
         if let onIntervalRoute {
             let preview = RouteViewModel()
             preview.installIntervalRoute(sections: sections, stopInterval: stopInterval, stopMode: stopMode,
@@ -1036,16 +1101,14 @@ final class RouteViewModel {
                                                         hours: tripHours, expressMode: expressMode,
                                                         generatedLimit: generatedLimit) else { return nil }
         let selected = Self.limitGeneratedStops(placement.stops, to: generatedLimit)
-        guard let generated = await makeWaypoints(in: sections, intermediateStops: selected,
-                                                  mode: stopMode, keepsSelectedNames: keepsSelectedNames) else { return nil }
-        applyGeneratedWaypoints(generated, expressMode: expressMode)
-        // Sections without new stops still use the original Apple Maps route between their anchors.
-        for (section, stops) in zip(sections, selected) where stops.isEmpty {
-            legCache[section.leg.key] = section.leg
+        guard await installAutomaticStops(selected, in: sections, mode: stopMode, expressMode: expressMode,
+                                          keepsSelectedNames: keepsSelectedNames) else { return nil }
+        if stopMode == .roadTrip {
+            await updateRoute(estimatesGenerationTime: true)
+            await repairRoadTripSpacing(hours: tripHours)
         }
-        if hasCompleteRoute { calculatedSchedule = (routeTaskID, .now) }
 
-        let stopCount = selected.reduce(0) { $0 + $1.count }
+        let stopCount = waypoints.count - anchors.count
         var message = via.isEmpty ? "Generated \(stopCount) stops."
             : "Route includes \(via.count) selected waypoints and \(stopCount) generated stops."
         if selected != placement.stops {
@@ -1082,7 +1145,8 @@ final class RouteViewModel {
             guard !Task.isCancelled else { return nil }
             let geometry = section.geometry
             let travelTime = section.leg.travelTime
-            let canPlaceStop = mode == .regular ? geometry.totalLength >= 2 * interval : travelTime >= hours * 7_200
+            let canPlaceStop = mode == .regular ? geometry.totalLength >= 2 * interval
+                : travelTime > (StopPlacementService.roadTripLegTimeRange(hours: hours)?.upperBound ?? .infinity)
             guard canPlaceStop else {
                 placed.append([])
                 continue
@@ -1102,16 +1166,8 @@ final class RouteViewModel {
                     features: osm?.features ?? [], highwayWays: osm?.highwayWays ?? [],
                     expressMode: expressMode, addressFallback: osm == nil)
             } else {
-                let osm = await loadRouteOSM { progress in
-                    try await osmFeatureProvider.roadTripPlan(for: geometry, expectedTravelTime: travelTime,
-                                                              hours: hours, progress: progress)
-                }
+                let placement = try? await mapKitRoadTripPlan(in: section, hours: hours)
                 guard !Task.isCancelled else { return nil }
-                if osm == nil { unavailableSections += 1 }
-                else { availableSections += 1 }
-                hasReducedOSMCoverage = hasReducedOSMCoverage || osm?.degradedRanges.isEmpty == false
-                let placement = osm?.placement ?? StopPlacementService.generateTrip(
-                    geometry: geometry, expectedTravelTime: travelTime, hours: hours, features: [])
                 guard case .success(let plan) = placement else {
                     errorMessage = Self.tripTooLongMessage(hours: hours)
                     return nil
@@ -1124,6 +1180,171 @@ final class RouteViewModel {
         usesAddressFallback = unavailableSections > 0 && availableSections == 0
         hasReducedOSMCoverage = hasReducedOSMCoverage || (unavailableSections > 0 && availableSections > 0)
         return (placed, effectiveInterval)
+    }
+
+    private func mapKitRoadTripPlan(in section: AutomaticSection, hours: Double, excluding previousStop: GeoCoordinate? = nil) async throws
+        -> Result<StopPlacementResult, StopPlacementService.TripPlanError> {
+        let search = RoadTripMapKitSearch()
+        return try await StopPlacementService.planRoadTrip(geometry: section.geometry,
+                                                           expectedTravelTime: section.leg.travelTime, hours: hours) { range in
+            let features = try await search.features(along: section.geometry, in: range)
+            guard let previousStop else { return features }
+            return features.filter { $0.coordinate.distance(to: previousStop) > 20 }
+        }
+    }
+
+    /// Recheck the actual ETAs. Split a long leg or move/remove an automatically placed stop causing a short leg.
+    /// Keep the original route wherever the replacement cannot meet both time bounds.
+    private func repairRoadTripSpacing(hours: Double) async {
+        guard hasCompleteRoute, let range = StopPlacementService.roadTripLegTimeRange(hours: hours) else { return }
+        let revision = routeTaskID
+        var points = waypoints
+        var routed = legs
+        var intervalIDs = roadTripIntervalWaypointIDs
+        var index = 0
+        while index < routed.count {
+            guard !Task.isCancelled, revision == routeTaskID else { return }
+            let travelTime = routed[index].travelTime
+            var start = index
+            var end = index + 1
+            index += 1
+            if range.contains(travelTime) { continue }
+
+            if travelTime < range.lowerBound {
+                if end < points.count - 1, !points[end].isSelected, points[end].plannedDwellSeconds == 0 {
+                    end += 1
+                } else if start > 0, !points[start].isSelected, points[start].plannedDwellSeconds == 0 {
+                    start -= 1
+                } else { continue }
+            }
+
+            do {
+                let from = points[start], to = points[end]
+                let removed = points[(start + 1)..<end]
+                let direct = removed.isEmpty ? routed[start] : try await fetchLeg(from: from, to: to)
+                guard direct.travelTime >= range.lowerBound else { continue }
+                let geometry = RouteGeometry(vertices: Self.coordinates(in: direct.polyline).map(GeoCoordinate.init),
+                                             legEndVertexIndices: [])
+                let section = AutomaticSection(start: from, end: to, leg: direct, geometry: geometry)
+                let excluded = removed.first.map { GeoCoordinate($0.coordinate) }
+                let plan = try await mapKitRoadTripPlan(in: section, hours: hours, excluding: excluded).get()
+                let stops = Array(plan.stops.dropFirst().dropLast())
+                guard points.count - removed.count + stops.count <= Self.maximumAutomaticWaypoints + 2,
+                      let replacement = await makeWaypoints(in: [section], intermediateStops: [stops], mode: .roadTrip,
+                                                            keepsSelectedNames: true) else { continue }
+
+                var replacementLegs: [DrivingLeg] = []
+                if stops.isEmpty {
+                    if range.contains(direct.travelTime) { replacementLegs = [direct] }
+                } else {
+                    for (first, second) in zip(replacement, replacement.dropFirst()) {
+                        try Task.checkCancellation()
+                        let leg = try await fetchLeg(from: first, to: second)
+                        guard range.contains(leg.travelTime) else { break }
+                        replacementLegs.append(leg)
+                    }
+                }
+                guard replacementLegs.count == replacement.count - 1 else { continue }
+
+                intervalIDs.subtract(removed.map(\.id))
+                for (stop, point) in zip(stops, replacement.dropFirst()) where stop.needsAddress {
+                    intervalIDs.insert(point.id)
+                }
+                points.replaceSubrange(start...end, with: replacement)
+                routed.replaceSubrange(start..<end, with: replacementLegs)
+                index = start + replacementLegs.count
+            } catch {
+                if Task.isCancelled || isLoadingThrottled(error) { break }
+            }
+        }
+        guard !Task.isCancelled, revision == routeTaskID, points.map(\.id) != waypointIDs else { return }
+        waypoints = points
+        legCache = Dictionary(uniqueKeysWithValues: routed.map { ($0.key, $0) })
+        roadTripIntervalWaypointIDs = intervalIDs
+        routingRevision += 1
+        cacheGeneration += 1
+        calculatedSchedule = (routeTaskID, .now)
+    }
+
+    private func installAutomaticStops(_ stops: [[PlacedStop]], in sections: [AutomaticSection],
+                                       mode: AutomaticStopMode, expressMode: Bool, keepsSelectedNames: Bool) async -> Bool {
+        guard let generated = await makeWaypoints(in: sections, intermediateStops: stops,
+                                                  mode: mode, keepsSelectedNames: keepsSelectedNames) else { return false }
+        applyGeneratedWaypoints(generated, expressMode: expressMode)
+        if mode == .roadTrip {
+            let intervalFlags = stops.flatMap { $0.map(\.needsAddress) + [false] }
+            roadTripIntervalWaypointIDs = Set(zip(generated.dropFirst(), intervalFlags).compactMap { $1 ? $0.id : nil })
+        }
+        for (section, stops) in zip(sections, stops) where stops.isEmpty {
+            legCache[section.leg.key] = section.leg
+        }
+        if hasCompleteRoute { calculatedSchedule = (routeTaskID, .now) }
+        return true
+    }
+
+    func refineRoadTrip(_ request: RoadTripRefinement, initialRoute: Task<Void, Never>?,
+                        checkpoint: (RoadTripRefinement) throws -> Void) async throws -> RoadTripRefinement {
+        try Task.checkCancellation()
+        var job = request
+        let anchors = job.baseline.waypoints.map(\.mapWaypoint)
+        guard let options = job.baseline.automaticOptions, anchors.count >= 2,
+              let bounds = StopPlacementService.roadTripLegTimeRange(hours: options.tripHours),
+              job.baseline.drivingLegs.count == anchors.count - 1 else {
+            throw SQLiteDatabase.Failure("The Road Trip baseline is incomplete.")
+        }
+        let sections = try zip(zip(anchors, anchors.dropFirst()), job.baseline.drivingLegs).map { pair, saved in
+            guard let leg = saved.restore() else { throw SQLiteDatabase.Failure("A baseline leg could not be restored.") }
+            return AutomaticSection(start: pair.0, end: pair.1, leg: leg,
+                geometry: RouteGeometry(vertices: Self.coordinates(in: leg.polyline).map(GeoCoordinate.init), legEndVertexIndices: []))
+        }
+        automaticOptions = options
+        hasReducedOSMCoverage = job.hasReducedCoverage == true
+        for (index, section) in sections.enumerated() where job.placedSections[index] == nil {
+            try Task.checkCancellation()
+            guard section.leg.travelTime > bounds.upperBound else {
+                job.placedSections[index] = []
+                continue
+            }
+            saveMessage = "Checking OpenStreetMap for better Road Trip stops…"
+            defer {
+                osmRouteProgress = nil
+                NotificationCenter.default.post(name: OSMCachePrefetcher.cacheChanged, object: nil)
+            }
+            let plan = try await osmFeatureProvider.roadTripPlan(for: section.geometry,
+                expectedTravelTime: section.leg.travelTime, hours: options.tripHours) { [weak self] progress in
+                await self?.reportOSMProgress(progress)
+            }
+            try Task.checkCancellation()
+            hasReducedOSMCoverage = hasReducedOSMCoverage || !plan.degradedRanges.isEmpty
+            job.hasReducedCoverage = hasReducedOSMCoverage
+            job.placedSections[index] = Array(try plan.placement.get().stops.dropFirst().dropLast())
+            try checkpoint(job)
+        }
+
+        // OSM queries can overlap with the first route. Apple Maps requests belong to that route until it finishes.
+        saveMessage = "OpenStreetMap stops found. Waiting to calculate their driving legs…"
+        await initialRoute?.value
+        try Task.checkCancellation()
+        let stops = Self.limitGeneratedStops(sections.indices.map { job.placedSections[$0] ?? [] },
+                                             to: Self.maximumAutomaticWaypoints - (anchors.count - 2))
+        guard await installAutomaticStops(stops, in: sections, mode: .roadTrip, expressMode: job.expressMode,
+                                          keepsSelectedNames: false) else { throw CancellationError() }
+        await updateRoute(estimatesGenerationTime: true)
+        await repairRoadTripSpacing(hours: options.tripHours)
+        try Task.checkCancellation()
+        job.intervalWaypointIDs = roadTripIntervalWaypointIDs
+        job.result = try savedDirection(includesOverview: false)
+        try checkpoint(job)
+        return job
+    }
+
+    func restoreRoadTripRefinement(_ result: SavedRouteDirection, expressMode: Bool, intervalWaypointIDs: Set<UUID>) -> Bool {
+        applyGeneratedWaypoints(result.waypoints.map(\.mapWaypoint), expressMode: expressMode)
+        roadTripIntervalWaypointIDs = intervalWaypointIDs
+        automaticOptions = result.automaticOptions
+        guard restoreSavedGeometry(result) else { return false }
+        calculatedSchedule = (routeTaskID, .now)
+        return true
     }
 
     /// Spreads available slots across candidates in route order without moving any selected waypoint.
@@ -1163,6 +1384,7 @@ final class RouteViewModel {
 
     private func applyGeneratedWaypoints(_ generated: [MapWaypoint], expressMode: Bool) {
         waypointUndoStack.removeAll()
+        roadTripIntervalWaypointIDs.removeAll()
         fixedGeometryRouteID = nil
         isLoadedReverse = false
         manualRoadSnappingEnabled = false
@@ -1186,9 +1408,12 @@ final class RouteViewModel {
         let candidates = sections.map { section -> [PlacedStop] in
             guard generatedLimit > 0 else { return [] }
             let geometry = section.geometry
-            let interval = stopMode == .roadTrip && section.leg.travelTime > 0
-                ? tripHours * 3_600 * geometry.totalLength / section.leg.travelTime : stopInterval
-            let plan = StopPlacementService.generate(geometry: geometry, interval: interval, features: [],
+            if stopMode == .roadTrip {
+                let plan = StopPlacementService.generateTrip(geometry: geometry, expectedTravelTime: section.leg.travelTime,
+                                                              hours: tripHours, features: [])
+                return (try? Array(plan.get().stops.dropFirst().dropLast())) ?? []
+            }
+            let plan = StopPlacementService.generate(geometry: geometry, interval: stopInterval, features: [],
                                                       addressFallback: true)
             return Array(plan.stops.dropFirst().dropLast())
         }
@@ -1274,6 +1499,11 @@ final class RouteViewModel {
                 saveMessage = "Naming stops (\(named) of \(generatedCount))…"
                 var label = StopNaming.label(names: stop.names,
                     defaultTitle: StopNaming.title(name: stop.name, detail: stop.detail))
+                if mode == .roadTrip, let base = stop.unqualifiedRoadTripName,
+                   let locality = await addressResolver.placeInfo(at: stop.coordinate.clCoordinate)?.locality,
+                   let municipality = MultilingualStopName(names: [:], defaultTitle: locality) {
+                    label = base.qualified(by: municipality)
+                }
                 if label == nil { label = await addressResolver.addresses(at: stop.coordinate.clCoordinate, order: order) }
                 guard !Task.isCancelled else { return nil }
                 let names = label?.names ?? [:]
@@ -1443,11 +1673,12 @@ final class RouteViewModel {
     func saveRoute(routeNumber: String, name: String, color: SavedRouteColor,
                    localizedNames: [String: String]? = nil, includesReverse: Bool = true,
                    branchNames: BranchNames? = nil, returnBase: SavedRoute? = nil, returnFallback: String = "",
-                   keepsDetails: Bool = false, replacingSpecialTripID: UUID? = nil) async -> Bool {
+                   keepsDetails: Bool = false, generateCityLinkName: Bool = false,
+                   replacingSpecialTripID: UUID? = nil) async -> Bool {
         guard !Task.isCancelled, !isSavingRoute, !isRefreshingRoute, hasCompleteRoute else { return false }
         let trimmedNumber = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard keepsDetails || (!trimmedNumber.isEmpty && !trimmedName.isEmpty) else { return false }
+        let enteredName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard keepsDetails || (!trimmedNumber.isEmpty && !enteredName.isEmpty) else { return false }
 
         isSavingRoute = true
         saveMessage = "Saving route…"
@@ -1457,6 +1688,12 @@ final class RouteViewModel {
         let sourceWaypoints = waypoints
         let previousRoute = savedRoute ?? loadedPreset
         let wasReverse = isLoadedReverse && previousRoute != nil
+        let link = generateCityLinkName ? await suggestedCityLinkName() : nil
+        guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else {
+            saveMessage = "Route changed during saving. Save again."
+            return false
+        }
+        let trimmedName = link?.name ?? enteredName
         do {
             let reviews = wasReverse ? Array(loadedReverseReviewStopIDs) : []
             let current = try savedDirection(reviewStopIDs: reviews)
@@ -1537,7 +1774,7 @@ final class RouteViewModel {
         waypointUndoStack.removeAll()
     }
 
-    private func savedDirection(reviewStopIDs: [UUID] = []) throws -> SavedRouteDirection {
+    private func savedDirection(reviewStopIDs: [UUID] = [], includesOverview: Bool = true) throws -> SavedRouteDirection {
         let snapshot = try navigationSnapshot(plannedDeparture: calculatedStartETA ?? .now)
         let currentLegs = legs
         let savedWaypoints = zip(waypoints, snapshot.stops).map { waypoint, stop in
@@ -1548,7 +1785,8 @@ final class RouteViewModel {
                           requestedCoordinate: manualPins[waypoint.id].map(SavedCoordinate.init),
                           managedWaypointID: waypoint.managedWaypointID, isSelected: waypoint.isSelected)
         }
-        return SavedRouteDirection(waypoints: savedWaypoints, polyline: snapshot.geometry.vertices.map { SavedCoordinate($0.clCoordinate) },
+        let overview = includesOverview ? snapshot.geometry.vertices.map { SavedCoordinate($0.clCoordinate) } : []
+        return SavedRouteDirection(waypoints: savedWaypoints, polyline: overview,
                                    drivingLegs: currentLegs.map(SavedDrivingLeg.init), reviewStopIDs: reviewStopIDs,
                                    automaticOptions: automaticOptions)
     }

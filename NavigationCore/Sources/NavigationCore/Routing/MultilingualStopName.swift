@@ -53,4 +53,17 @@ public struct MultilingualStopName: Sendable, Equatable, Codable {
         // A nonempty existing title remains nonempty after a suffix is appended.
         MultilingualStopName(names: names.mapValues { $0 + suffix }, defaultTitle: title + suffix)!
     }
+
+    public func qualified(by municipality: MultilingualStopName) -> MultilingualStopName {
+        var qualified: [String: String] = [:]
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        for language in Set(names.keys).union(municipality.names.keys) where !StreetNameNormalizer.isMetadata(language) {
+            let name = self.name(for: language)
+            let locality = municipality.name(for: language)
+            let alreadyQualified = name.compare(locality, options: options) == .orderedSame
+                || name.range(of: ", " + locality, options: options.union([.anchored, .backwards])) != nil
+            qualified[language] = alreadyQualified ? name : "\(name), \(locality)"
+        }
+        return MultilingualStopName(names: qualified) ?? self
+    }
 }

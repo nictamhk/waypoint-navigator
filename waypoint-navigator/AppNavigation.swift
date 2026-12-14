@@ -101,6 +101,9 @@ final class AppNavigation {
     var driveError: String?
     private(set) var routeGenerationStatus: RouteGenerationStatus?
     @ObservationIgnored private var routeGenerationTask: Task<Void, Never>?
+    private(set) var roadTripRefinementStatus: RouteGenerationStatus?
+    @ObservationIgnored private var roadTripRefinementTask: Task<Void, Never>?
+    @ObservationIgnored private var roadTripRefinement: RoadTripRefinement?
     private(set) var generatedRouteRequest: GeneratedRouteRequest?
     private(set) var activeDrive: ActiveDrive?
     private(set) var isPreparingDrive = false
@@ -182,6 +185,93 @@ final class AppNavigation {
         routeGenerationStatus = nil
     }
 
+    func startRoadTripRefinement(_ job: RoadTripRefinement) {
+        do {
+            try RouteDatabase.local.saveRoadTripRefinement(job, replacing: true)
+            roadTripRefinementTask?.cancel()
+            runRoadTripRefinement(job)
+        } catch {
+            if roadTripRefinementTask == nil { roadTripRefinementStatus = .failed(error.localizedDescription) }
+        }
+    }
+
+    func resumeRoadTripRefinement() {
+        guard roadTripRefinement == nil, roadTripRefinementStatus == nil else { return }
+        do {
+            if let job = try RouteDatabase.local.loadRoadTripRefinement() { runRoadTripRefinement(job) }
+        } catch {
+            roadTripRefinementStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    private func runRoadTripRefinement(_ job: RoadTripRefinement) {
+        roadTripRefinement = job
+        let worker = RouteViewModel()
+        if let direction = job.result {
+            if worker.restoreRoadTripRefinement(direction, expressMode: job.expressMode,
+                                               intervalWaypointIDs: job.intervalWaypointIDs ?? []) {
+                roadTripRefinementStatus = .ready(worker, message: roadTripRefinementMessage(job))
+            } else {
+                roadTripRefinementStatus = .failed("The saved OpenStreetMap preview could not be opened.")
+            }
+            return
+        }
+
+        roadTripRefinementStatus = .building(worker)
+        let initialRoute = routeGenerationTask
+        roadTripRefinementTask = Task(priority: .utility) {
+            do {
+                let completed = try await worker.refineRoadTrip(job, initialRoute: initialRoute) { checkpoint in
+                    try Task.checkCancellation()
+                    try RouteDatabase.local.saveRoadTripRefinement(checkpoint)
+                    roadTripRefinement = checkpoint
+                }
+                try Task.checkCancellation()
+                let message = roadTripRefinementMessage(completed)
+                roadTripRefinementStatus = .ready(worker, message: message)
+                AccessibilityNotification.Announcement(message).post()
+            } catch {
+                guard !Task.isCancelled else { return }
+                roadTripRefinementStatus = .failed("OpenStreetMap refinement could not finish. \(error.localizedDescription)")
+            }
+            roadTripRefinementTask = nil
+        }
+    }
+
+    private func roadTripRefinementMessage(_ job: RoadTripRefinement) -> String {
+        job.hasReducedCoverage == true
+            ? "OpenStreetMap version ready with limited coverage."
+            : "OpenStreetMap version ready to review."
+    }
+
+    var canRetryRoadTripRefinement: Bool { roadTripRefinement?.result == nil && roadTripRefinement != nil }
+
+    func retryRoadTripRefinement() {
+        guard roadTripRefinementTask == nil, let job = roadTripRefinement, job.result == nil else { return }
+        runRoadTripRefinement(job)
+    }
+
+    @discardableResult
+    func discardRoadTripRefinement() -> Bool {
+        roadTripRefinementTask?.cancel()
+        roadTripRefinementTask = nil
+        do {
+            if let job = roadTripRefinement { try RouteDatabase.local.deleteRoadTripRefinement(id: job.id) }
+            roadTripRefinement = nil
+            roadTripRefinementStatus = nil
+            return true
+        } catch {
+            roadTripRefinementStatus = .failed("Could not remove the saved OpenStreetMap refinement. \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func adoptRoadTripRefinement(_ route: RouteViewModel) {
+        guard !isPreparingDrive, !isGeneratingRoute, case .ready(let candidate, _) = roadTripRefinementStatus, candidate === route,
+              discardRoadTripRefinement() else { return }
+        openGeneratedRoute(route)
+    }
+
     func openGeneratedRoute(_ route: RouteViewModel) {
         guard !isPreparingDrive else { return }
         generatedRouteRequest = GeneratedRouteRequest(route: route)
@@ -233,7 +323,7 @@ final class AppNavigation {
         }
     }
 
-    private func beginDrive(_ identity: DriveIdentity, patternKey: String,
+    private func beginDrive(_ requestedIdentity: DriveIdentity, patternKey: String,
                             prepare: @escaping () async throws -> (RouteSnapshot, SpecialRouteDraft?)) {
         guard !isPreparingDrive else { return }
         if activeDrive?.session.isDriving == true {
@@ -245,6 +335,12 @@ final class AppNavigation {
             defer { isPreparingDrive = false }
             do {
                 let (snapshot, draft) = try await prepare()
+                var identity = requestedIdentity
+                if let draft, draft.planner.branchSource == nil,
+                   let cityLink = await draft.planner.suggestedCityLinkName() {
+                    identity = DriveIdentity(routeID: nil, number: identity.number, name: cityLink.name,
+                                             color: identity.color, names: identity.names, spokenNames: identity.spokenNames)
+                }
                 let session = DriveSessionModel(history: DriveHistoryStore(database: .local), historyPatternKey: patternKey)
                 let name = draft == nil ? identity.name : "[Special] \(identity.name)"
                 let names = draft == nil ? identity.names : LocalizedText(identity.names.values.mapValues { "[Special] \($0)" })

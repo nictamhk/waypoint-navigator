@@ -2,6 +2,15 @@ import Testing
 @testable import NavigationCore
 
 struct RouteNamerTests {
+    @Test func formatsCityLinksAndRequiresBothMunicipalities() {
+        let name = RouteNamer.cityLink(originCity: " Ottawa ", destinationCity: "Toronto")
+        #expect(name?.name == "OTTAWA - TORONTO LINK")
+        #expect(name?.rule == .cityLink)
+        #expect(RouteNamer.cityLink(originCity: "Saint-Jérôme", destinationCity: "Montréal")?.name == "SAINT-JÉRÔME - MONTRÉAL LINK")
+        #expect(RouteNamer.cityLink(originCity: "Ottawa", destinationCity: nil) == nil)
+        #expect(RouteNamer.cityLink(originCity: " ", destinationCity: "Toronto") == nil)
+    }
+
     private func name(_ neighbourhood: String?, road: (name: String, rule: RouteNameRule)? = nil,
                       highwayFraction: Double = 0) -> RouteNameSuggestion {
         RouteNamer.finalize(road: road, neighbourhood: neighbourhood,

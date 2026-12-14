@@ -48,6 +48,8 @@ struct WaypointMapView: View {
     @State private var stopIntervalInput = "1000"
     @State private var isExpressModeEnabled = false
     @State private var isShowingExpressHelp = false
+    @AppStorage("roadTripUsesOpenStreetMap") private var roadTripUsesOpenStreetMap = true
+    @State private var isShowingRoadTripOSMHelp = false
     @State private var intervalRoute: RouteViewModel?
     @State private var detailedRoute: RouteViewModel?
     @State private var isUsingIntervalRoute = false
@@ -793,28 +795,60 @@ struct WaypointMapView: View {
     }
 
     private func automaticBuilder(waypoints: [MapWaypoint], legs: [DrivingLeg], availableHeight: CGFloat) -> some View {
+        let preview = mapPreview(waypoints: waypoints, legs: legs)
+        let addresses = addressSearchPanel(isAutomatic: true)
+        let options = automaticRoutePanel
         let setup = VStack(spacing: 6) {
-            addressSearchPanel(isAutomatic: true)
-            automaticRoutePanel
+            addresses
+            options
             if let message = routeViewModel.errorMessage { errorBanner(message) }
         }
-        return ViewThatFits(in: .vertical) {
-            VStack(spacing: 8) {
-                mapPreview(waypoints: waypoints, legs: legs)
-                    .frame(minHeight: 100, maxHeight: isMapExpanded ? .infinity : 170)
-                    .layoutPriority(-1)
-                setup.fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
+        return Group {
+            if automaticStopMode == .roadTrip {
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 6) {
+                        preview.frame(minHeight: 48, idealHeight: 48, maxHeight: isMapExpanded ? 112 : 88)
+                            .layoutPriority(-1)
+                        setup.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
 
-            ScrollView {
-                VStack(spacing: 8) {
-                    setup
-                    mapPreview(waypoints: waypoints, legs: legs)
-                        .frame(height: isMapExpanded ? max(180, availableHeight * 0.4) : 135)
+                    VStack(spacing: 6) {
+                        preview.frame(height: 48)
+                        ScrollView {
+                            addresses
+                            if let message = routeViewModel.errorMessage { errorBanner(message) }
+                        }
+                        .frame(idealHeight: 48)
+                        options.fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    // Keep controls reachable at accessibility sizes that cannot fit the options card.
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            preview.frame(height: 48)
+                            setup
+                        }
+                    }
+                }
+            } else {
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 8) {
+                        preview.frame(minHeight: 100, maxHeight: isMapExpanded ? .infinity : 170)
+                            .layoutPriority(-1)
+                        setup.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            setup
+                            preview.frame(height: isMapExpanded ? max(180, availableHeight * 0.4) : 135)
+                        }
+                    }
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
@@ -922,21 +956,14 @@ struct WaypointMapView: View {
 
             if automaticStopMode == .roadTrip {
                 roadTripPresetSection
+                routeOptionToggle("Use OpenStreetMap", isOn: $roadTripUsesOpenStreetMap,
+                                  help: "About OpenStreetMap refinement") { isShowingRoadTripOSMHelp = true }
             } else {
                 regularIntervalSection
             }
 
-            HStack(spacing: 10) {
-                Toggle("Expressway Usage", isOn: $isExpressModeEnabled)
-                    .toggleStyle(.switch)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                Button { isShowingExpressHelp = true } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.title3)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Express Mode help")
-            }
+            routeOptionToggle("Expressway Usage", isOn: $isExpressModeEnabled,
+                              help: "Express Mode help") { isShowingExpressHelp = true }
 
             if routeViewModel.draftStart == nil {
                 Text("Waiting for your current location to use as the start.")
@@ -950,9 +977,27 @@ struct WaypointMapView: View {
         } message: {
             Text("Route through highways are preferred when Express Mode is on")
         }
+        .alert("Use OpenStreetMap", isPresented: $isShowingRoadTripOSMHelp) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("OpenStreetMap can be used to refine stopover selection, as its richer geographical data and more granular feature classifications allow for better identification of suitable stopping locations. The route generation can take much longer, in magnitudes of tens of minutes, which will happen in background while a provisional route would be made available in the time being.")
+        }
         .padding([.horizontal, .bottom], isMapExpanded ? 6 : 10)
         .padding(.top, 4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func routeOptionToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>,
+                                   help: LocalizedStringKey, showHelp: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+            Button(help, systemImage: "questionmark.circle", action: showHelp)
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(width: 32, height: 32)
+                .buttonStyle(.plain)
+        }
     }
 
     private var generateRouteButton: some View {
@@ -991,7 +1036,7 @@ struct WaypointMapView: View {
                     .tint(tripHours == hours ? .accentColor : .secondary)
                 }
             }
-            Text("Stops favour towns and cities, then rest stops and preferred chains, then attractions.")
+            Text("Stops favour roadside services, then attractions, then towns and cities.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1096,6 +1141,8 @@ struct WaypointMapView: View {
         let hours = tripHours
         let skipModePrompt = hasAnsweredModePrompt
         let via = automaticWaypoints
+        let refine: ((RoadTripRefinement) -> Void)? = stopMode == .roadTrip && roadTripUsesOpenStreetMap
+            ? { navigation.startRoadTripRefinement($0) } : nil
         navigation.startRouteGeneration(using: worker) {
             let effectiveInterval = await worker.generateAutomaticRoute(
                 from: origin,
@@ -1105,7 +1152,8 @@ struct WaypointMapView: View {
                 expressMode: expressMode,
                 stopMode: stopMode,
                 tripHours: hours,
-                skipModePrompt: skipModePrompt
+                skipModePrompt: skipModePrompt,
+                onRoadTripBaseline: refine
             ) { preview in
                 if !Task.isCancelled { intervalRoute = preview }
             }
@@ -1121,7 +1169,9 @@ struct WaypointMapView: View {
                 if isUsingIntervalRoute { detailedRoute = worker }
                 else { showAutomaticRoute(worker) }
                 let message: String
-                if worker.usesAddressFallback {
+                if stopMode == .roadTrip {
+                    message = "Apple Maps Road Trip route ready."
+                } else if worker.usesAddressFallback {
                     message = "Route ready with interval stops. OpenStreetMap was unavailable."
                 } else if worker.hasReducedOSMCoverage {
                     message = "Detailed route ready. Some sections had limited OpenStreetMap data."
@@ -1514,6 +1564,13 @@ struct WaypointMapView: View {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(message.hasPrefix("Could not") ? .red : .secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
+            if let message = routeViewModel.roadTripSpacingMessage {
+                Label(message, systemImage: "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
             }
@@ -2362,12 +2419,14 @@ struct WaypointMapView: View {
         let tripID = specialSaveRequest?.id
         let returnBase = returnRouteNameEdited ? nil : saveBranchBase
         let returnFallback = fallbackBranchQualifier
+        let generateCityLinkName = isNewRoute && branch == nil && !routeNameEdited
         let translations = localizedRouteNames.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.value.isEmpty }
         Task {
             guard await routeViewModel.saveRoute(routeNumber: number, name: name, color: color, localizedNames: translations,
                                                  includesReverse: includesReverse, branchNames: branch,
                                                  returnBase: returnBase, returnFallback: returnFallback,
+                                                 generateCityLinkName: generateCityLinkName,
                                                  replacingSpecialTripID: tripID) else {
                 saveFailure = routeViewModel.saveMessage ?? "Could not save the route. Please try again."
                 return
@@ -2444,6 +2503,7 @@ struct WaypointMapView: View {
     }
 
     private func suggestedRouteName(returning: Bool = false) -> String {
+        if !returning, let cityLink = routeViewModel.cachedCityLinkName { return cityLink }
         let origin = routeViewModel.waypoints.first?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let destination = routeViewModel.waypoints.last?.title ?? automaticDestination?.title
         let cleanOrigin = origin.flatMap { $0.isEmpty || $0 == "Origin" ? nil : $0 } ?? "Origin"

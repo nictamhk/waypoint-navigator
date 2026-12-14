@@ -19,14 +19,14 @@ final class OSMCorridorTests: XCTestCase {
 
     func testRoadTripCacheForecastSkipsCorridorBeforeFirstLikelyStop() throws {
         let start = GeoCoordinate(latitude: 45, longitude: -75)
-        let route = RouteGeometry(vertices: [start, start.offset(eastMeters: 0, northMeters: 240_000)],
+        let route = RouteGeometry(vertices: [start, start.offset(eastMeters: 0, northMeters: 600_000)],
                                   legEndVertexIndices: [])
         let spacing = try XCTUnwrap(StopPlacementService.RoadTripSpacing(geometry: route,
                                                                         expectedTravelTime: 43_200, hours: 2))
         let windows = spacing.forecastCacheRanges()
         XCTAssertGreaterThanOrEqual(windows.count, 2)
         let first = try XCTUnwrap(windows.first)
-        XCTAssertEqual(first.lowerBound, spacing.interval - 10_000, accuracy: 1)
+        XCTAssertEqual(first.lowerBound, 0.5 * spacing.interval - 10_000, accuracy: 1)
         XCTAssertEqual(first.upperBound, 1.5 * spacing.interval + 10_000, accuracy: 1)
         let entireRoute = OSMFeatureProvider.missingRouteCells(for: route, radius: 10_000, available: [], limit: 10_000)
         let forecast = OSMFeatureProvider.missingRouteCells(for: route, radius: 10_000, available: [],
@@ -48,20 +48,18 @@ final class OSMCorridorTests: XCTestCase {
                                  kind: .roadsideStop, name: "Rest Area")
         var windows: [ClosedRange<Double>] = []
 
-        let result = try await StopPlacementService.planRoadTrip(geometry: route, expectedTravelTime: 36_000, hours: 2) {
-            range, settlementsOnly in
-            XCTAssertFalse(settlementsOnly)
+        let result = try await StopPlacementService.planRoadTrip(geometry: route, expectedTravelTime: 36_000, hours: 2) { range in
             windows.append(range)
             switch windows.count {
-            case 1: return ([first], true)
-            case 2: return ([second], true)
-            default: return ([], false)
+            case 1: return [first]
+            case 2: return [second]
+            default: return []
             }
         }.get()
 
         XCTAssertEqual(result.stops.dropFirst().prefix(2).map(\.featureID), ["fuel", "rest"])
         XCTAssertGreaterThanOrEqual(windows.count, 2)
-        XCTAssertEqual(windows[1].lowerBound, 2.45 * interval - 10_000, accuracy: 1)
+        XCTAssertEqual(windows[1].lowerBound, 1.95 * interval - 10_000, accuracy: 1)
     }
 
     func testCorridorPlansOnlyMissingCellsAndHonoursBudget() {
@@ -81,6 +79,44 @@ final class OSMCorridorTests: XCTestCase {
         XCTAssertEqual(OSMFeatureProvider.missingRouteCells(for: route, radius: 150,
                                                            available: Set(regular.dropFirst()), limit: 128),
                        Array(regular.prefix(1)))
+    }
+
+    func testRoadTripCanLimitSearchToStopWindowsAndFallBackToTimedStops() async throws {
+        let start = GeoCoordinate(latitude: 45, longitude: -75)
+        let route = RouteGeometry(vertices: [start, start.offset(eastMeters: 0, northMeters: 600_000)],
+                                  legEndVertexIndices: [])
+        let interval = route.totalLength / 6
+        var ranges: [ClosedRange<Double>] = []
+        let result = try await StopPlacementService.planRoadTrip(geometry: route, expectedTravelTime: 21_600,
+                                                               hours: 1) { range in
+            ranges.append(range)
+            return []
+        }.get()
+        XCTAssertFalse(ranges.isEmpty)
+        XCTAssertEqual(ranges[0].lowerBound, 0.5 * interval - 10_000, accuracy: 1)
+        XCTAssertEqual(result.stops[1].chainage, interval, accuracy: 1)
+        XCTAssertTrue(result.stops[1].needsAddress)
+        XCTAssertTrue(ranges.allSatisfy { $0.upperBound - $0.lowerBound <= interval + 20_001 })
+    }
+
+    func testTwoHourRoadTripBoundsIncludeTheFinalLeg() throws {
+        let start = GeoCoordinate(latitude: 45, longitude: -75)
+        let route = RouteGeometry(vertices: [start, start.offset(eastMeters: 0, northMeters: 190_000)],
+                                  legEndVertexIndices: [])
+        let duration = 3.8 * 3_600
+        let latePoint = route.coordinate(atChainage: route.totalLength * 2.9 / 3.8)
+        let tooLate = StopFeature(id: "late", coordinate: latePoint, kind: .roadsideStop, name: "Late rest area")
+        let earlyPoint = route.coordinate(atChainage: route.totalLength * 1.2 / 3.8)
+        let early = StopFeature(id: "early", coordinate: earlyPoint, kind: .roadsideStop, name: "Early rest area")
+        let result = try StopPlacementService.generateTrip(geometry: route, expectedTravelTime: duration, hours: 2,
+                                                           features: [early, tooLate]).get()
+        let bounds = try XCTUnwrap(StopPlacementService.roadTripLegTimeRange(hours: 2))
+        XCTAssertEqual(bounds, 3_600...10_800)
+        XCTAssertEqual(result.stops.count, 3)
+        XCTAssertEqual(result.stops[1].featureID, "early")
+        for (from, to) in zip(result.stops, result.stops.dropFirst()) {
+            XCTAssertTrue(bounds.contains((to.chainage - from.chainage) / route.totalLength * duration))
+        }
     }
 
     func testRoadTripSourcesAgreeOnFeaturesAndKeepingRoadsOutOfTheCache() throws {
@@ -104,7 +140,7 @@ final class OSMCorridorTests: XCTestCase {
 
         let items: [[String: Any]] = [
             ["id": 1, "type": "node", "lat": 45.0, "lon": -74.8,
-             "tags": ["amenity": "charging_station", "name:fr": "Recharge"]],
+             "tags": ["amenity": "charging_station", "name:fr": "Recharge", "addr:city": "Saint-Jérôme"]],
             ["id": 2, "type": "node", "lat": 45.0, "lon": -74.7, "tags": ["tourism": "museum", "name": "Museum"]],
             ["id": 3, "type": "node", "lat": 45.0, "lon": -74.6, "tags": ["place": "village", "name": "Village"]],
             ["id": 4, "type": "node", "lat": 45.0, "lon": -74.5, "tags": ["highway": "bus_stop", "name": "Bus"]]
@@ -114,6 +150,33 @@ final class OSMCorridorTests: XCTestCase {
         XCTAssertEqual(result.map(\.kind), [.roadsideStop, .landmark, .place])
         XCTAssertEqual(result.map(\.corridorRadius), [1_000, 10_000, 3_000])
         XCTAssertEqual(result.first?.names["fr"], "Recharge")
+        XCTAssertEqual(result.first?.municipality?.title, "Saint-Jérôme")
+    }
+
+    func testRoadTripQualifiesFacilitiesAndAttractionsButLeavesMunicipalitiesAlone() throws {
+        let origin = GeoCoordinate(latitude: 45, longitude: -75)
+        let route = RouteGeometry(vertices: [origin, origin.offset(eastMeters: 0, northMeters: 100_000)],
+                                  legEndVertexIndices: [])
+        let coordinate = route.coordinate(atChainage: route.totalLength * 0.45)
+        let city = try XCTUnwrap(MultilingualStopName(names: [:], defaultTitle: "Saint-Jérôme"))
+        let fuel = StopFeature(id: "fuel", coordinate: coordinate, kind: .roadsideStop, name: "Petro-Canada",
+                               municipality: city)
+        let museum = StopFeature(id: "museum", coordinate: coordinate, kind: .landmark, name: "Museum",
+                                 names: ["en": "Museum", "fr": "Musée"])
+        let nearby = StopFeature(id: "town", coordinate: coordinate, kind: .place, name: "Prévost")
+
+        func stop(_ features: [StopFeature]) throws -> PlacedStop {
+            let result = try StopPlacementService.generateTrip(geometry: route, expectedTravelTime: 9_000,
+                                                               hours: 1, features: features).get()
+            return try XCTUnwrap(result.stops.dropFirst().dropLast().first)
+        }
+        XCTAssertEqual(try stop([fuel, nearby]).name, "Petro-Canada, Saint-Jérôme")
+        let landmark = try stop([museum, nearby])
+        XCTAssertEqual(landmark.names["fr"], "Musée, Prévost")
+        XCTAssertEqual(landmark.unqualifiedRoadTripName?.qualified(by: city).names["fr"], "Musée, Saint-Jérôme")
+        XCTAssertEqual(try stop([nearby]).name, "Prévost")
+        let alreadyQualified = try XCTUnwrap(MultilingualStopName(names: [:], defaultTitle: "Petro-Canada, Saint-Jérôme"))
+        XCTAssertEqual(alreadyQualified.qualified(by: city), alreadyQualified)
     }
 
     func testSelectedRoadTripDestinationsUseActualCoordinatesAndRespectRadius() throws {
