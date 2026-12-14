@@ -14,10 +14,24 @@
 
     },
     "[Branch]" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "【支線】"
+          }
+        }
+      }
     },
     "[Direction]" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "【目的地】"
+          }
+        }
+      }
     },
     "{%@}" : {
 
@@ -31,6 +45,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@  ·  %2$@  ·  %3$lld stops  ·  ETA %4$@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@｜%2$@ ｜ %3$lld 個站｜預計到達時間 %4$@"
           }
         }
       }
