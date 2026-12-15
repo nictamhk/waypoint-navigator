@@ -7,6 +7,25 @@ public struct StopIdentity: Codable, Sendable, Equatable, Identifiable {
     public let names: [String: String]
     public let userDefinedLanguages: Set<String>
 
+    public func renaming(title: String, translations: [String: String]) -> StopIdentity {
+        var names = self.names
+        var userLanguages = userDefinedLanguages
+        var fields = translations
+        fields["default"] = title
+        for (key, value) in fields where !StreetNameNormalizer.isMetadata(key) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmed.isEmpty ? nil : trimmed
+            guard names[key] != name else { continue }
+            names[key] = name
+            userLanguages.insert(key)
+            if key == "default" || key == "en" || key.hasPrefix("en-") {
+                names[StreetNameNormalizer.featureTag] = nil
+                names[StreetNameNormalizer.intersectionTag] = nil
+            }
+        }
+        return StopIdentity(id: id, coordinate: coordinate, names: names, userDefinedLanguages: userLanguages)
+    }
+
     public func number(stopCount: Int) -> String {
         String(format: "%0*lld", Int32(max(4, String(stopCount).count)), id)
     }
@@ -33,6 +52,11 @@ public struct StopLink: Codable, Sendable, Equatable {
             result[StreetNameNormalizer.intersectionTag] = nil
         }
         for key in overrides where key != "default" { result[key] = original[key] }
+        let canonicalEnglishIsPreferred = identity.userDefinedLanguages.contains("en") ||
+            (identity.userDefinedLanguages.contains("fr") && result["fr"] == nil)
+        if overrides.contains("en") || (!overrides.contains("default") && canonicalEnglishIsPreferred) {
+            result[StreetNameNormalizer.streetFallbackTag] = "en"
+        }
         return result
     }
 }
@@ -82,6 +106,25 @@ public struct StopIdentityStore {
             DELETE FROM stop_identities WHERE NOT EXISTS
                 (SELECT 1 FROM pattern_stops WHERE stop_identity_id = stop_identities.id)
             """)
+    }
+
+    public func rename(id: Int64, title: String, translations: [String: String]) throws {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SQLiteDatabase.Failure("Enter a default stop name.")
+        }
+        try db.transaction {
+            let row = try db.query("""
+                SELECT id, latitude, longitude, names, user_languages FROM stop_identities WHERE id = ?
+                """, [.integer(id)]).first
+            guard let row, let identity = try Self.decode(row[...]) else {
+                throw SQLiteDatabase.Failure("This stop is no longer in the library.")
+            }
+            let edited = identity.renaming(title: title, translations: translations)
+            let encoder = JSONEncoder()
+            try db.execute("UPDATE stop_identities SET names = ?, user_languages = ? WHERE id = ?",
+                           [.blob(try encoder.encode(edited.names)), .blob(try encoder.encode(edited.userDefinedLanguages.sorted())),
+                            .integer(id)])
+        }
     }
 
     private struct Member {

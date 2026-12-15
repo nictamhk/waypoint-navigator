@@ -19,6 +19,7 @@ struct DriverView: View {
     @State private var screenAwakeID = UUID()
     @State private var showsPassengers = false
     @State private var passengerLanguageIndex = 0
+    @State private var interchange: [UUID: [SavedRoute]] = [:]
     private var passengerLanguage: String {
         let languages = session.presentationLanguages()
         return languages.isEmpty ? "en" : languages[passengerLanguageIndex % languages.count]
@@ -139,7 +140,7 @@ struct DriverView: View {
                                referenceTime: metricObservation?.fix.timestamp,
                                language: passengerLanguage,
                                isOffRoute: offRoute,
-                               hasProvisionalNextStop: provisionalProgress != nil)
+                               hasProvisionalNextStop: provisionalProgress != nil, interchange: interchange)
             } else {
                 if hasArrived {
                     Label("Destination reached", systemImage: "flag.checkered")
@@ -156,6 +157,11 @@ struct DriverView: View {
                     .layoutPriority(-1)
                 navigationMetricsPanel
             }
+        }
+        .onChange(of: navigation.libraryRevision, initial: true) { _, _ in
+            interchange = navigation.stopLibrary.connections(
+                for: navigation.activeDrive?.stopIdentities ?? [:], excluding: routeNumber
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemGroupedBackground))

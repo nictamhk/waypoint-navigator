@@ -113,6 +113,20 @@ final class RouteViewModel {
     // MARK: - Derived values
 
     var waypointIDs: [UUID] { waypoints.map(\.id) }
+    var stopIdentities: [UUID: Int64] {
+        Dictionary(uniqueKeysWithValues: waypoints.compactMap { waypoint in
+            waypoint.stopIdentityID.map { (waypoint.id, $0) }
+        })
+    }
+
+    func refreshStopNames(from library: StopLibrary) {
+        for index in waypoints.indices {
+            guard let id = waypoints[index].stopIdentityID, let identity = library.byID[id]?.identity,
+                  identity != waypoints[index].stopLink.identity else { continue }
+            waypoints[index].stopLink.identity = identity
+        }
+    }
+
     var routeTaskID: String {
         "\(routingRevision):\(waypointIDs.map(\.uuidString).joined(separator: ","))"
     }

@@ -24,8 +24,15 @@ struct ContentView: View {
                     .routeGenerationFooter(navigation)
             }
             Tab("Library", systemImage: "books.vertical", value: MainTab.library) {
-                RouteLibraryView(navigation: navigation, locationManager: locationManager)
-                    .routeGenerationFooter(navigation)
+                Group {
+                    switch navigation.librarySection {
+                    case .routes:
+                        RouteLibraryView(navigation: navigation, locationManager: locationManager)
+                    case .stops:
+                        StopLibraryView(navigation: navigation, locationManager: locationManager)
+                    }
+                }
+                .routeGenerationFooter(navigation)
             }
             Tab("Journal", systemImage: "book.closed", value: MainTab.journal) {
                 TripHistoryView(navigation: navigation, request: navigation.tripHistoryRequest)

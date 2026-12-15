@@ -13,6 +13,7 @@ struct PassengerPanel: View {
     private var isFrench: Bool { language == "fr" }
     let isOffRoute: Bool
     let hasProvisionalNextStop: Bool
+    let interchange: [UUID: [SavedRoute]]
 
     @State private var weather: PassengerWeather?
 
@@ -24,6 +25,7 @@ struct PassengerPanel: View {
                 if let name = snapshot.waypoints.last.flatMap({ session.displayName($0, language: language) }) {
                     Text(name).font(.title2)
                 }
+                if let id = snapshot.waypoints.last?.id { connectingRoutes(at: id) }
                 if let arrivedAt = session.arrivedAt {
                     Text(arrivalTime(arrivedAt, atDestination: true))
                         .font(.headline.monospacedDigit())
@@ -105,6 +107,7 @@ struct PassengerPanel: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(isFrench ? "Escale" : "Layover").font(.subheadline.bold()).foregroundStyle(.tint)
             if let name { Text(name).font(.title2.bold()) }
+            connectingRoutes(at: stop.id)
             HStack {
                 Text(isFrench ? "Départ dans" : "Departs in")
                 StopoverCountdown(departure: departure)
@@ -206,8 +209,11 @@ struct PassengerPanel: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "circle.inset.filled").frame(width: 20).foregroundStyle(.tint)
-                Text(session.displayName(snapshot.waypoints[stop.index], language: language)
-                     ?? (isFrench ? "Arrêt" : "Stop")).font(font)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(session.displayName(snapshot.waypoints[stop.index], language: language)
+                         ?? (isFrench ? "Arrêt" : "Stop")).font(font)
+                    connectingRoutes(at: stop.id)
+                }
                 Spacer(minLength: 0)
                 if next && isOffRoute {
                     Text("—")
@@ -248,6 +254,15 @@ struct PassengerPanel: View {
             .padding(.leading, 28)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func connectingRoutes(at id: UUID) -> some View {
+        if let routes = interchange[id], !routes.isEmpty {
+            StopRouteChips(routes: routes)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(isFrench ? "Correspondances" : "Connecting routes")
+                .accessibilityValue(routes.map(\.routeNumber).joined(separator: ", "))
+        }
     }
 
     private func arrivalTime(_ date: Date, atDestination: Bool) -> String {

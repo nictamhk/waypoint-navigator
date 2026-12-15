@@ -14,6 +14,7 @@ public enum StreetNameNormalizer {
 
     // This private-use tag travels with source names in the existing waypoint store.
     public static let featureTag = "x-stopsalong-feature"
+    public static let streetFallbackTag = "x-stopsalong-street-fallback"
     public static let intersectionTag = "x-stopsalong-intersection"
 
     private struct StreetType: Sendable {
@@ -88,7 +89,7 @@ public enum StreetNameNormalizer {
         let directionToken: String?
         var numberedRoad = false
 
-        func render(_ language: String, spoken: Bool) -> String {
+        func render(_ language: String, spoken: Bool, frenchStopFallback: Bool = false) -> String {
             let translates = source != language
             let head: String
             if translates {
@@ -98,7 +99,12 @@ public enum StreetNameNormalizer {
             } else {
                 head = spoken ? type.full : generic
             }
-            let name = language == "fr" || numberedRoad ? "\(head) \(distinctive)" : "\(distinctive) \(head)"
+            let formatFrenchStop = frenchStopFallback && language == "fr" && translates
+            let genericName = formatFrenchStop ? head.lowercased() : head
+            let specificName = formatFrenchStop
+                ? distinctive.split(whereSeparator: \.isWhitespace).joined(separator: "-") : distinctive
+            let name = language == "fr" || numberedRoad
+                ? "\(genericName) \(specificName)" : "\(specificName) \(genericName)"
             guard let direction else { return name }
             let full = language == "fr" ? direction.fr : direction.en
             let short = language == "fr" ? direction.frShort : direction.enShort
@@ -196,6 +202,8 @@ public enum StreetNameNormalizer {
                 ?? names.values["zh-hant-hk"] ?? names.values["zh-Hant-HK"]
             : names.resolved(preferring: [language])
         if let preferred { return (preferred, language) }
+        if language == "fr", names.values[streetFallbackTag] == "en",
+           let english = names.resolved(preferring: ["en"]) { return (english, "en") }
         if let original = original ?? names.values["default"] { return (original, nil) }
         for code in ["en", "fr", "yue"] {
             if let value = names.resolved(preferring: [code]) { return (value, code) }
@@ -203,7 +211,7 @@ public enum StreetNameNormalizer {
         return names.values.sorted { $0.key < $1.key }.first(where: { !isMetadata($0.key) }).map { ($0.value, $0.key) }
     }
 
-    public static func isMetadata(_ key: String) -> Bool { key == featureTag || key == intersectionTag }
+    public static func isMetadata(_ key: String) -> Bool { key == featureTag || key == intersectionTag || key == streetFallbackTag }
 
     public static func streetLanguage(of name: String) -> String? {
         isHyphenatedSaintName(name) ? "fr" : parse(name, hint: nil)?.source
@@ -255,13 +263,14 @@ public enum StreetNameNormalizer {
         guard let (text, suppliedLanguage) = selection(names, original: original, language: language) else { return nil }
         guard translates, suppliedLanguage != language, names.values[featureTag] == nil,
               language == "en" || language == "fr" else { return text }
-        if let intersection = intersection(names) {
+        if names.values[streetFallbackTag] == nil, let intersection = intersection(names) {
             return intersection.compactMap { displayName($0, language: language) }.joined(separator: " / ")
         }
         let parts = components(text, street: true)
         let localized = parts.map { part in
             guard language != "en" || !isHyphenatedSaintName(part) else { return part }
-            return parse(part, hint: suppliedLanguage)?.render(language, spoken: false) ?? part
+            return parse(part, hint: suppliedLanguage)?.render(language, spoken: false,
+                frenchStopFallback: names.values[streetFallbackTag] == "en") ?? part
         }
         return localized == parts ? text : localized.joined(separator: " / ")
     }
@@ -271,7 +280,8 @@ public enum StreetNameNormalizer {
                                   dictionaryMatches: (String, String) -> Bool = { _, _ in false }) -> [SpeechName] {
         guard let (text, suppliedLanguage) = selection(names, original: original, language: language) else { return [] }
         let street = names.values[featureTag] == nil
-        if street, suppliedLanguage != language, let intersection = intersection(names) {
+        if street, suppliedLanguage != language, names.values[streetFallbackTag] == nil,
+           let intersection = intersection(names) {
             return intersection.flatMap {
                 spokenName($0, language: language, translates: translates, inQuebec: inQuebec,
                            dictionaryMatches: dictionaryMatches)
@@ -290,7 +300,8 @@ public enum StreetNameNormalizer {
             }
             let target = translates && suppliedLanguage != language && (language == "en" || language == "fr")
                 ? language : parsed.source
-            return speechName(parsed.render(target, spoken: true), language: target)
+            return speechName(parsed.render(target, spoken: true,
+                                           frenchStopFallback: names.values[streetFallbackTag] == "en"), language: target)
         }
     }
 

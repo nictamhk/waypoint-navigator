@@ -257,10 +257,13 @@ struct NetworkHomeView: View {
     
     private var homeActions: some View {
         HStack(spacing: 8) {
-            Button(action: navigation.openRouteSearch) {
+            Menu {
+                Button("Route Library", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                       action: navigation.openRouteSearch)
+                Button("Stop Library", systemImage: "bus", action: navigation.openStopLibrary)
+            } label: {
                 homeActionLabel("Find a Route", icon: "magnifyingglass", prominent: true)
             }
-            .accessibilityHint("Opens route search with the route number pad and prefix and suffix filters")
 
             Menu {
                 Button("Manual", systemImage: "hand.draw") {

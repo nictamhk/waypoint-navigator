@@ -33,9 +33,7 @@ struct RouteLibraryView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            AppPageTitle("Route Library")
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+            LibraryHeader(navigation: navigation)
 
             Group {
                 if let loadError = navigation.libraryError {

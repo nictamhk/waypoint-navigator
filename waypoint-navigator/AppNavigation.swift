@@ -6,6 +6,10 @@ enum MainTab: Hashable {
     case home, planner, library, journal, settings
 }
 
+enum LibrarySection: Hashable {
+    case routes, stops
+}
+
 enum PlannerEntryMode: Hashable {
     case manual
     case automatic
@@ -74,6 +78,7 @@ struct ActiveDrive {
     let snapshot: RouteSnapshot
     let session: DriveSessionModel
     let specialDraft: SpecialRouteDraft?
+    let stopIdentities: [UUID: Int64]
 
     var nextStopLabel: String {
         if let stop = session.displayNextStop, snapshot.waypoints.indices.contains(stop.index) {
@@ -91,6 +96,7 @@ struct ActiveDrive {
 @MainActor @Observable
 final class AppNavigation {
     var tab: MainTab = .home
+    var librarySection: LibrarySection = .routes
     var showsDrive = false
     private(set) var isDriveCoverOpen = false
     private(set) var specialSaveOffer: SpecialRouteSaveRequest?
@@ -110,7 +116,10 @@ final class AppNavigation {
     private(set) var editRequest: RouteEditRequest?
     private(set) var plannerEntryRequest: PlannerEntryRequest?
     private(set) var routeSearchRequestID: UUID?
-    private(set) var routes: [SavedRoute] = []
+    private(set) var routes: [SavedRoute] = [] {
+        didSet { stopLibrary = StopLibrary(routes: routes) }
+    }
+    private(set) var stopLibrary = StopLibrary()
     private(set) var libraryRevision = 0
     private(set) var libraryError: String?
     private(set) var recentRouteIDs: [UUID] = []
@@ -286,7 +295,18 @@ final class AppNavigation {
 
     func openRouteSearch() {
         routeSearchRequestID = UUID()
+        librarySection = .routes
         tab = .library
+    }
+
+    func openStopLibrary() {
+        librarySection = .stops
+        tab = .library
+    }
+
+    func renameStop(_ id: Int64, title: String, translations: [String: String]) throws {
+        try StopIdentityStore(RouteDatabase.local.connection()).rename(id: id, title: title, translations: translations)
+        reloadRoutes()
     }
 
     func delete(_ route: SavedRoute) throws {
@@ -300,8 +320,9 @@ final class AppNavigation {
         let identity = DriveIdentity(route: route, reversed: reversed)
         beginDrive(identity, patternKey: reversed ? "reverse" : "forward") {
             let planner = RouteViewModel()
-            planner.loadSavedRoute(route, reversed: reversed)
-            if reversed, route.reverseDirection == nil {
+            let latest = self.routes.first { $0.id == route.id } ?? route
+            planner.loadSavedRoute(latest, reversed: reversed)
+            if reversed, latest.reverseDirection == nil {
                 await planner.reverseEditedRoute()
                 guard planner.isLoadedReverse else {
                     throw DrivePreparationError.refreshFailed(planner.saveMessage ?? "Could not calculate the reverse direction.")
@@ -309,22 +330,24 @@ final class AppNavigation {
             }
             if !planner.hasCompleteRoute { await planner.updateRoute() }
             if let error = planner.errorMessage { throw DrivePreparationError.refreshFailed(error) }
-            return (try await planner.prepareDriveSnapshot(), nil)
+            let snapshot = try await planner.prepareDriveSnapshot()
+            return (snapshot, nil, planner.stopIdentities)
         }
     }
 
     func startDrive(from planner: RouteViewModel, identity: DriveIdentity) {
         let patternKey = planner.isLoadedReverse ? "reverse" : "forward"
         beginDrive(identity, patternKey: patternKey) {
+            planner.refreshStopNames(from: self.stopLibrary)
             let snapshot = try await planner.prepareDriveSnapshot()
             let draft = identity.routeID == nil ? SpecialRouteDraft(
                 planner: planner.draftForSavingDrive(departure: snapshot.plannedDeparture), suggestedIdentity: identity) : nil
-            return (snapshot, draft)
+            return (snapshot, draft, planner.stopIdentities)
         }
     }
 
     private func beginDrive(_ requestedIdentity: DriveIdentity, patternKey: String,
-                            prepare: @escaping () async throws -> (RouteSnapshot, SpecialRouteDraft?)) {
+                            prepare: @escaping () async throws -> (RouteSnapshot, SpecialRouteDraft?, [UUID: Int64])) {
         guard !isPreparingDrive else { return }
         if activeDrive?.session.isDriving == true {
             driveError = "A drive is already in progress. Resume it from Home to end it before starting another."
@@ -334,7 +357,7 @@ final class AppNavigation {
         Task {
             defer { isPreparingDrive = false }
             do {
-                let (snapshot, draft) = try await prepare()
+                let (snapshot, draft, stopIdentities) = try await prepare()
                 var identity = requestedIdentity
                 if let draft, draft.planner.branchSource == nil,
                    let cityLink = await draft.planner.suggestedCityLinkName() {
@@ -354,7 +377,8 @@ final class AppNavigation {
                 try session.startDrive(snapshot: snapshot, assignsSpecialNumber: draft != nil)
                 let displayedIdentity = DriveIdentity(routeID: identity.routeID, number: session.announcementContent.number,
                                                       name: name, color: identity.color, names: names, spokenNames: identity.spokenNames)
-                activeDrive = ActiveDrive(identity: displayedIdentity, snapshot: snapshot, session: session, specialDraft: draft)
+                activeDrive = ActiveDrive(identity: displayedIdentity, snapshot: snapshot, session: session,
+                                          specialDraft: draft, stopIdentities: stopIdentities)
                 if let id = identity.routeID { recordRouteActivity(id) }
                 isDriveCoverOpen = true
                 showsDrive = true

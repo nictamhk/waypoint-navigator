@@ -16,13 +16,26 @@ struct WaypointNameEditor: View {
     private let waypoint: MapWaypoint
     private let languages: [String]
     @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
-    private let onSave: (String, [String: String], Int?, UUID?) -> Void
+    private let canonicalImpact: ((String, [String: String]) -> Int)?
+    private let onSave: (String, [String: String], Int?, UUID?) throws -> Void
+    @State private var showingConfirmation = false
+    @State private var saveError: String?
 
-    init(waypoint: MapWaypoint, allowsDwell: Bool, onSave: @escaping (String, [String: String], Int?, UUID?) -> Void) {
+    init(stop: StopLibraryEntry, onSave: @escaping (String, [String: String]) throws -> Void) {
+        let names = stop.identity.names
+        let waypoint = MapWaypoint(coordinate: stop.identity.coordinate.clCoordinate,
+                                   title: names["default"], names: names)
+        self.init(waypoint: waypoint, allowsDwell: false, canonicalImpact: { title, translations in
+            stop.affectedRoutes(by: stop.identity.renaming(title: title, translations: translations))
+        }) { title, translations, _, _ in try onSave(title, translations) }
+    }
+
+    init(waypoint: MapWaypoint, allowsDwell: Bool, canonicalImpact: ((String, [String: String]) -> Int)? = nil,
+         onSave: @escaping (String, [String: String], Int?, UUID?) throws -> Void) {
         _title = State(initialValue: waypoint.title ?? waypoint.names["default"] ?? "")
         _names = State(initialValue: waypoint.names.filter { $0.key != "default" })
         languages = ["en", "fr"] + (DrivePreferences.includesCantonese ? ["yue"] : []) + waypoint.names.keys.filter {
-            !["default", "en", "fr", "yue", StreetNameNormalizer.featureTag, StreetNameNormalizer.intersectionTag].contains($0)
+            !["default", "en", "fr", "yue"].contains($0) && !StreetNameNormalizer.isMetadata($0)
                 && !$0.hasPrefix("yue-") && !$0.hasPrefix("zh-")
         }.sorted()
         let minutes = min(max(waypoint.plannedDwellSeconds / 60, Self.dwellRange.lowerBound), Self.dwellRange.upperBound)
@@ -30,6 +43,7 @@ struct WaypointNameEditor: View {
         self.allowsDwell = allowsDwell
         self.waypoint = waypoint
         _managedWaypointID = State(initialValue: waypoint.managedWaypointID)
+        self.canonicalImpact = canonicalImpact
         self.onSave = onSave
     }
 
@@ -42,7 +56,11 @@ struct WaypointNameEditor: View {
                 } header: {
                     Text("Default name")
                 } footer: {
-                    Text("Shown on the route builder. Also used as a fallback when no suitable localized name is available.")
+                    if canonicalImpact == nil {
+                        Text("Shown on the route builder. Also used as a fallback when no suitable localized name is available.")
+                    } else {
+                        Text("Shared by saved routes that use this stop.")
+                    }
                 }
 
                 Section {
@@ -107,9 +125,26 @@ struct WaypointNameEditor: View {
                 }
             }
             .task {
+                guard canonicalImpact == nil else { return }
                 nearby = (try? RouteDatabase.local.nearbyWaypoints(at: waypoint.coordinate)) ?? []
             }
-            .navigationTitle("Edit waypoint")
+            .navigationTitle(canonicalImpact == nil ? "Edit waypoint" : "Edit stop names")
+            .confirmationDialog("Save shared stop names?", isPresented: $showingConfirmation, titleVisibility: .visible) {
+                Button("Save shared names", action: save)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                if let canonicalImpact {
+                    let count = canonicalImpact(title, editedTranslations)
+                    Text("Names will update on \(count) saved routes. Route-specific overrides are kept.")
+                }
+            }
+            .alert("Could not save stop names", isPresented: Binding(
+                get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -117,10 +152,8 @@ struct WaypointNameEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        // Include empty fields so clearing an existing override is persisted.
-                        let overrides = Dictionary(uniqueKeysWithValues: languages.map { ($0, names[$0] ?? "") })
-                        onSave(title, overrides, allowsDwell ? dwellMinutes * 60 : nil, managedWaypointID)
-                        dismiss()
+                        if canonicalImpact == nil { save() }
+                        else { showingConfirmation = true }
                     }
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -134,14 +167,30 @@ struct WaypointNameEditor: View {
         }
     }
 
+    private var editedTranslations: [String: String] {
+        Dictionary(uniqueKeysWithValues: languages.map { ($0, names[$0] ?? "") })
+    }
+
+    private func save() {
+        do {
+            try onSave(title, editedTranslations, allowsDwell ? dwellMinutes * 60 : nil, managedWaypointID)
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+
     private var dwellMinutes: Int { Int(dwellInput) ?? 0 }
 
     private func fallbackName(for language: String) -> String {
-        let values = waypoint.names.filter {
+        let source = canonicalImpact == nil ? waypoint.names : names
+        let values = source.filter {
             $0.key != language && $0.key != "default" &&
                 (title == waypoint.title || !StreetNameNormalizer.isMetadata($0.key))
         }
-        return StreetNameNormalizer.displayName(LocalizedText(values), original: title, language: language,
+        let original = canonicalImpact != nil && language == "fr" && names["en"]?.isEmpty == false
+            ? names["en"] : title
+        return StreetNameNormalizer.displayName(LocalizedText(values), original: original, language: language,
                                                 translates: bilingualNames) ?? "Use fallback name"
     }
 

@@ -173,6 +173,11 @@ struct WaypointMapView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(uiColor: .systemGroupedBackground))
         }
+        .onChange(of: navigation.libraryRevision) { _, _ in
+            routeViewModel.refreshStopNames(from: navigation.stopLibrary)
+            intervalRoute?.refreshStopNames(from: navigation.stopLibrary)
+            detailedRoute?.refreshStopNames(from: navigation.stopLibrary)
+        }
         .task(id: routeViewModel.routeTaskID) {
             let editor = routeViewModel
             let revision = editor.routeTaskID

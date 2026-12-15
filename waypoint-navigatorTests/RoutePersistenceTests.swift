@@ -187,6 +187,45 @@ struct RoutePersistenceTests {
         #expect(try db.connection().query("SELECT id FROM stop_identities").count == 2)
     }
 
+    @Test func stopLibraryRenamesAndRefreshesConnectionsWithoutChangingDriveData() throws {
+        try withLibrary { db in
+            let first = try db.save(line("1", [stop(0, "Main"), stop(400, "End")]))
+            let other = try db.save(line("2A", [stop(25, "Local", edited: true), stop(700, "Return")]))
+            let id = try #require(first.waypoints[0].stopIdentityID)
+            let stop = first.waypoints[0]
+            let store = try StopIdentityStore(db.connection())
+            let before = StopLibrary(routes: [first, other])
+            let entry = try #require(before.byID[id])
+            let impact = entry.identity.renaming(title: "Jim Mortson Drive", translations: ["en": "Jim Mortson Drive", "fr": ""])
+            #expect(entry.affectedRoutes(by: impact) == 2)
+            try store.rename(id: id, title: "Jim Mortson Drive", translations: ["en": "Jim Mortson Drive", "fr": ""])
+            let routes = try db.loadAll()
+            let renamed = try #require(routes.first)
+            #expect(renamed.waypoints[0].title == "Jim Mortson Drive")
+            #expect(renamed.waypoints[0].latitude == stop.latitude)
+            #expect(renamed.waypoints[0].estimatedArrival == stop.estimatedArrival)
+            #expect(renamed.drivingLegs == first.drivingLegs)
+            #expect(renamed.waypoints[0].stopLink.identity?.userDefinedLanguages == ["default", "en", "fr"])
+            let name = LocalizedText(renamed.waypoints[0].names)
+            #expect(StreetNameNormalizer.displayName(name, language: "fr") == "promenade Jim-Mortson")
+            #expect(StreetNameNormalizer.spokenName(name, language: "fr").map(\.text) == ["promenade Jim-Mortson"])
+            #expect(routes.last?.waypoints[0].title == "Local")
+            #expect(routes.last?.waypoints[0].names["fr"] == "FR Local")
+            #expect(first.waypoints[0].title == "Main")
+
+            var duplicate = other
+            duplicate.id = UUID()
+            duplicate.routeNumber = "2a"
+            let catalog = StopLibrary(routes: routes + [duplicate])
+            let ids = [stop.id: id]
+            #expect(catalog.byID[id]?.numberedRoutes.map(\.routeNumber) == ["1", "2A"])
+            #expect(catalog.connections(for: ids, excluding: "1")[stop.id]?.map(\.routeNumber) == ["2A"])
+            #expect(catalog.connections(for: ids, excluding: "2a")[stop.id]?.map(\.routeNumber) == ["1"])
+            try db.archive(other.id)
+            #expect(try StopLibrary(routes: db.loadAll()).connections(for: ids, excluding: "1").isEmpty)
+        }
+    }
+
     @Test func routeAffixesAcceptOnlyTwoASCIILetters() {
         #expect(RouteNumberParts.sanitizedAffix("a2-bc") == "AB")
         #expect(RouteNumberParts.sanitizedAffix("Ａßé9") == "")
