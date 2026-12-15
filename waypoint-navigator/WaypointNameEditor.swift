@@ -16,6 +16,7 @@ struct WaypointNameEditor: View {
     private let waypoint: MapWaypoint
     private let languages: [String]
     @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
+    private let previewRoutes: [SavedRoute]?
     private let canonicalImpact: ((String, [String: String]) -> Int)?
     private let onSave: (String, [String: String], Int?, UUID?) throws -> Void
     @State private var showingConfirmation = false
@@ -25,12 +26,13 @@ struct WaypointNameEditor: View {
         let names = stop.identity.names
         let waypoint = MapWaypoint(coordinate: stop.identity.coordinate.clCoordinate,
                                    title: names["default"], names: names)
-        self.init(waypoint: waypoint, allowsDwell: false, canonicalImpact: { title, translations in
+        self.init(waypoint: waypoint, allowsDwell: false, previewRoutes: stop.numberedRoutes, canonicalImpact: { title, translations in
             stop.affectedRoutes(by: stop.identity.renaming(title: title, translations: translations))
         }) { title, translations, _, _ in try onSave(title, translations) }
     }
 
-    init(waypoint: MapWaypoint, allowsDwell: Bool, canonicalImpact: ((String, [String: String]) -> Int)? = nil,
+    init(waypoint: MapWaypoint, allowsDwell: Bool, previewRoutes: [SavedRoute]? = nil,
+         canonicalImpact: ((String, [String: String]) -> Int)? = nil,
          onSave: @escaping (String, [String: String], Int?, UUID?) throws -> Void) {
         _title = State(initialValue: waypoint.title ?? waypoint.names["default"] ?? "")
         _names = State(initialValue: waypoint.names.filter { $0.key != "default" })
@@ -43,6 +45,7 @@ struct WaypointNameEditor: View {
         self.allowsDwell = allowsDwell
         self.waypoint = waypoint
         _managedWaypointID = State(initialValue: waypoint.managedWaypointID)
+        self.previewRoutes = previewRoutes
         self.canonicalImpact = canonicalImpact
         self.onSave = onSave
     }
@@ -50,6 +53,24 @@ struct WaypointNameEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let previewRoutes {
+                    Section {
+                        VStack(spacing: 8) {
+                            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Text("🚏 \(name.isEmpty ? String(localized: "Unnamed stop") : name)")
+                                .font(.title3.bold())
+                                .multilineTextAlignment(.center)
+                            if !previewRoutes.isEmpty {
+                                StopRouteChips(routes: previewRoutes, centered: true)
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("Routes serving this stop")
+                                    .accessibilityValue(previewRoutes.map(\.routeNumber).joined(separator: ", "))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                }
                 Section {
                     TextField("Default stop name", text: $title)
                         .textInputAutocapitalization(.words)

@@ -197,6 +197,9 @@
         }
       }
     },
+    "🚏 %@" : {
+
+    },
     "0" : {
 
     },
@@ -270,6 +273,9 @@
 
     },
     "All trips" : {
+
+    },
+    "Alphabetical" : {
 
     },
     "Announcement text" : {
@@ -1164,6 +1170,9 @@
     "Routes" : {
 
     },
+    "Routes serving this stop" : {
+
+    },
     "Routes Starting Here" : {
 
     },
@@ -1225,9 +1234,6 @@
     "Search route names" : {
 
     },
-    "Search route numbers" : {
-
-    },
     "Search routes by" : {
 
     },
@@ -1280,6 +1286,9 @@
 
     },
     "Shrink map" : {
+
+    },
+    "Sort stops by" : {
 
     },
     "Start" : {
@@ -1459,6 +1468,16 @@
     },
     "Use up to two letters A–Z in each prefix and suffix." : {
 
+    },
+    "Version %@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Version %1$@ (%2$@)"
+          }
+        }
+      }
     },
     "Votre conducteur est %@" : {
 

@@ -104,4 +104,18 @@ final class StreetNameNormalizerTests: XCTestCase {
             XCTAssertEqual(shared.first?.language, expected)
         }
     }
+
+    func testNamesInBothDictionariesUseTheAnnouncementLanguage() {
+        for inQuebec in [true, false] {
+            for language in ["en", "fr"] {
+                let shared = StreetNameNormalizer.spokenName(.init(), original: "Lisa", language: language,
+                                                            inQuebec: inQuebec) { _, _ in true }
+                XCTAssertEqual(shared, [.init(text: "Lisa", language: language)])
+            }
+        }
+        let englishOnly = StreetNameNormalizer.spokenName(.init(), original: "Lisa", language: "fr", inQuebec: true) {
+            _, language in language == "en"
+        }
+        XCTAssertEqual(englishOnly, [.init(text: "Lisa", language: "en")])
+    }
 }

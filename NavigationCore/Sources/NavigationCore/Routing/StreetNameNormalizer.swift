@@ -252,8 +252,9 @@ public enum StreetNameNormalizer {
         }
         let regionalLanguage = inQuebec ? "fr" : "en"
         let otherLanguage = inQuebec ? "en" : "fr"
-        if dictionaryMatches(name, otherLanguage), !dictionaryMatches(name, regionalLanguage) {
-            return otherLanguage
+        if dictionaryMatches(name, otherLanguage) {
+            if !dictionaryMatches(name, regionalLanguage) { return otherLanguage }
+            if requestedLanguage == "en" || requestedLanguage == "fr" { return requestedLanguage }
         }
         return regionalLanguage
     }

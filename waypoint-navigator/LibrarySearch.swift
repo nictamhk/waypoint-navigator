@@ -43,13 +43,13 @@ struct LibrarySearch: View {
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 6) {
             Picker("Search routes by", selection: $query.mode) {
                 ForEach(LibraryRouteQuery.Mode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
 
             if query.mode == .name {
                 HStack(spacing: 8) {
@@ -68,37 +68,47 @@ struct LibrarySearch: View {
                 .padding(8)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
             } else {
-                HStack {
-                    Button {
-                        showsNumberPad.toggle()
-                    } label: {
-                        HStack {
-                            Image(systemName: "number")
-                            Text(query.formattedNumber.isEmpty ? "Search route numbers" : query.formattedNumber)
-                                .monospacedDigit()
-                            Spacer()
-                            Image(systemName: showsNumberPad ? "chevron.up" : "chevron.down")
-                                .font(.caption)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(showsNumberPad ? "Hides number pad" : "Shows number pad")
-                    if !query.formattedNumber.isEmpty {
-                        Button("Clear number", systemImage: "xmark.circle.fill") { query.clearNumber() }
-                            .labelStyle(.iconOnly)
-                            .padding(.trailing, 8)
-                    }
-                }
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
+                LibraryRouteNumberField(routes: routes, query: $query, showsNumberPad: $showsNumberPad)
             }
         }
         .onChange(of: query.mode) { _, mode in
             nameFocused = false
             showsNumberPad = mode == .number
         }
+    }
+}
+
+struct LibraryRouteNumberField: View {
+    let routes: [SavedRoute]
+    @Binding var query: LibraryRouteQuery
+    @Binding var showsNumberPad: Bool
+
+    var body: some View {
+        HStack {
+            Button {
+                showsNumberPad.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: "number")
+                    Text(query.formattedNumber.isEmpty ? "Search route numbers" : query.formattedNumber)
+                        .monospacedDigit()
+                    Spacer()
+                    Image(systemName: showsNumberPad ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showsNumberPad ? "Hides number pad" : "Shows number pad")
+            if !query.formattedNumber.isEmpty {
+                Button("Clear number", systemImage: "xmark.circle.fill") { query.clearNumber() }
+                    .labelStyle(.iconOnly)
+                    .padding(.trailing, 8)
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
         .onChange(of: routes.map(\.routeNumber), initial: true) { _, numbers in
             let parts = numbers.map(RouteNumberParts.init)
             if let prefix = query.prefix, !parts.contains(where: { $0.prefix == prefix }) { query.prefix = nil }

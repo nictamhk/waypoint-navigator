@@ -174,7 +174,8 @@ struct AnnouncementContent {
             let preferred = [voice, language]
             let localized = spokenRouteNames.resolved(preferring: preferred)
                 ?? routeNames.resolved(preferring: preferred) ?? routeName
-            let route = [number, localized.contains("→") ? "" : localized].filter { !$0.isEmpty }.joined(separator: " ")
+            let spokenRouteName = localized.contains("→") ? "" : localized
+            let route = [number, spokenRouteName].filter { !$0.isEmpty }.joined(separator: " ")
             func phrase(_ key: String) -> String { AnnouncementMessage.localized(key, language: language) }
             func name(_ index: Int) -> [StreetNameNormalizer.SpeechName] {
                 let waypoint = snapshot.waypoints[index]
@@ -220,14 +221,23 @@ struct AnnouncementContent {
                 let template = templates[message.textKey(language)] ?? message.defaultTemplate(language: language)
                 var parts: [SpeechPart] = []
                 var pending = ""
+                var pauseBefore = 0.0
                 func flush() {
                     if pending.contains(where: { $0.isLetter || $0.isNumber }) {
-                        parts.append(SpeechPart(text: pending, voice: voice))
+                        parts.append(SpeechPart(text: pending, voice: voice, pauseBefore: pauseBefore))
                     }
                     pending = ""
+                    pauseBefore = 0
                 }
                 for segment in message.segments(template) {
-                    if let token = segment.token, let names = stopNames[token], !names.isEmpty {
+                    if segment.token == "route", message == .welcome || message == .terminus,
+                       number.contains(where: { $0.isLetter || $0.isNumber }),
+                       spokenRouteName.contains(where: { $0.isLetter || $0.isNumber }) {
+                        pending += number
+                        flush()
+                        pending = spokenRouteName
+                        pauseBefore = 0.2
+                    } else if let token = segment.token, let names = stopNames[token], !names.isEmpty {
                         for (index, name) in names.enumerated() {
                             if index > 0 {
                                 flush()

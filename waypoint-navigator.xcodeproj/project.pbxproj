@@ -9,9 +9,12 @@
 /* Begin PBXAggregateTarget section */
 		AC7200000000000000000001 /* Build Number */ = {
 			isa = PBXAggregateTarget;
-			buildConfigurationList = AC7200000000000000000002;
-			buildPhases = (AC7200000000000000000003 /* Generate Build Number */);
-			dependencies = ();
+			buildConfigurationList = AC7200000000000000000002 /* Build configuration list for PBXAggregateTarget "Build Number" */;
+			buildPhases = (
+				AC7200000000000000000003 /* Generate Build Number */,
+			);
+			dependencies = (
+			);
 			name = "Build Number";
 			productName = "Build Number";
 		};
@@ -36,6 +39,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 9504DEC130B1EE2A00E18C1C;
 			remoteInfo = "waypoint-navigator";
+		};
+		950C8D6B30D0EFAC00A8ED13 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9504DEBA30B1EE2A00E18C1C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC7200000000000000000001;
+			remoteInfo = "Build Number";
 		};
 		AC7100000000000000000007 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -66,6 +76,7 @@
 		9504DED930B1EE2D00E18C1C /* waypoint-navigatorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "waypoint-navigatorUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9504DF3930B92E0500E18C1C /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		950C8B2330C7CD1100A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
+		950C8DA130D0EFAC00A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D1530BE7FAF0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427DFD30C123CD0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
@@ -157,6 +168,11 @@
 			sourceTree = "<group>";
 		};
 		950C8B2630C7CD1100A8ED13 /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
+		950C8DA430D0EFAC00A8ED13 /* Products */ = {
 			isa = PBXGroup;
 			name = Products;
 			sourceTree = "<group>";
@@ -272,7 +288,7 @@
 			buildRules = (
 			);
 			dependencies = (
-				AC7200000000000000000004,
+				AC7200000000000000000004 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AC7100000000000000000002 /* DriveWidget */,
@@ -353,6 +369,10 @@
 					ProductGroup = 95427D8F30C0B3760064D169 /* Products */;
 					ProjectRef = 95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */;
 				},
+				{
+					ProductGroup = 950C8DA430D0EFAC00A8ED13 /* Products */;
+					ProjectRef = 950C8DA130D0EFAC00A8ED13 /* waypoint-navigator.xcodeproj */;
+				},
 			);
 			projectRoot = "";
 			targets = (
@@ -394,10 +414,15 @@
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = ("$(SRCROOT)/Configuration/GenerateBuildNumber.sh");
-			outputPaths = ("$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Configuration/GenerateBuildNumber.sh",
+			);
 			name = "Generate Build Number";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber",
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/Configuration/GenerateBuildNumber.sh\"";
@@ -406,9 +431,15 @@
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)", "$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			files = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+				"$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber",
+			);
 			name = "Stamp Build Number";
+			outputPaths = (
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -eu\nread -r number < \"$SCRIPT_INPUT_FILE_1\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $number\" \"$SCRIPT_INPUT_FILE_0\"";
@@ -417,9 +448,15 @@
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)", "$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			files = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+				"$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber",
+			);
 			name = "Stamp Build Number";
+			outputPaths = (
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -eu\nread -r number < \"$SCRIPT_INPUT_FILE_1\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $number\" \"$SCRIPT_INPUT_FILE_0\"";
@@ -458,10 +495,6 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		AC7200000000000000000004 = {
-			isa = PBXTargetDependency;
-			target = AC7200000000000000000001 /* Build Number */;
-		};
 		9504DED130B1EE2D00E18C1C /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 9504DEC130B1EE2A00E18C1C /* waypoint-navigator */;
@@ -477,19 +510,14 @@
 			target = AC7100000000000000000008 /* DriveWidget */;
 			targetProxy = AC7100000000000000000007 /* PBXContainerItemProxy */;
 		};
+		AC7200000000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC7200000000000000000001 /* Build Number */;
+			targetProxy = 950C8D6B30D0EFAC00A8ED13 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		AC7200000000000000000005 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = { ENABLE_USER_SCRIPT_SANDBOXING = NO; };
-			name = Debug;
-		};
-		AC7200000000000000000006 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = { ENABLE_USER_SCRIPT_SANDBOXING = NO; };
-			name = Release;
-		};
 		9504DEE130B1EE2D00E18C1C /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -617,12 +645,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = StopsAlong;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 104;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
-				CURRENT_PROJECT_VERSION = 104;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
@@ -655,12 +683,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = StopsAlong;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 104;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
-				CURRENT_PROJECT_VERSION = 104;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
@@ -772,11 +800,11 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 104;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/DriveWidget.plist;
-				CURRENT_PROJECT_VERSION = 104;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Waypoint Drive";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -797,11 +825,11 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 104;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/DriveWidget.plist;
-				CURRENT_PROJECT_VERSION = 104;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Waypoint Drive";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -817,15 +845,23 @@
 			};
 			name = Release;
 		};
+		AC7200000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+			};
+			name = Debug;
+		};
+		AC7200000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		AC7200000000000000000002 = {
-			isa = XCConfigurationList;
-			buildConfigurations = (AC7200000000000000000005 /* Debug */, AC7200000000000000000006 /* Release */);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
 		9504DEBD30B1EE2A00E18C1C /* Build configuration list for PBXProject "waypoint-navigator" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -867,6 +903,15 @@
 			buildConfigurations = (
 				AC710000000000000000000B /* Debug */,
 				AC710000000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC7200000000000000000002 /* Build configuration list for PBXAggregateTarget "Build Number" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC7200000000000000000005 /* Debug */,
+				AC7200000000000000000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
