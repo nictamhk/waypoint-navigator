@@ -22,7 +22,7 @@ struct RouteDatabase: Sendable {
 
     func connection() throws -> SQLiteDatabase {
         let db = try SQLiteDatabase(url: databaseURL)
-        try db.initialize(version: 9, schema: Self.schema) { version in
+        try db.initialize(version: 10, schema: Self.schema) { version in
             if version == 1 { try upgradeVersionOne(in: db) }
             if version < 3 { try db.script(Self.tripHistorySchema) }
             if version < 4 { try db.script(Self.directionOptionsUpgrade) }
@@ -31,6 +31,7 @@ struct RouteDatabase: Sendable {
             if version < 7 { try db.script(Self.specialRouteNumberSchema) }
             if version < 8 { try db.script(Self.branchNameOverridesUpgrade) }
             if version < 9 { try db.script(Self.roadTripRefinementSchema) }
+            if version < 10 { try StopIdentityStore(db).upgrade() }
         }
         try importLegacyFile(at: legacyRoutesURL, marker: "route-library-cutover-v2", in: db) { data in
             let reconciling = try !db.query("SELECT 1 FROM migrations WHERE name = 'legacy-json-v1'").isEmpty
@@ -41,6 +42,7 @@ struct RouteDatabase: Sendable {
                     try write(record.route, to: db, importing: true)
                 }
             }
+            try StopIdentityStore(db).associate()
         }
         return db
     }
@@ -207,17 +209,15 @@ struct RouteDatabase: Sendable {
             }
             stored.id = try existingID(for: route, in: db) ?? route.id
             try write(stored, to: db, importing: false)
-            if let colors = try db.query("""
-                SELECT COALESCE(r.legacy_red, f.red), COALESCE(r.legacy_green, f.green),
-                       COALESCE(r.legacy_blue, f.blue), COALESCE(r.legacy_alpha, f.alpha)
-                FROM routes r JOIN route_families f ON f.id = r.family_id WHERE r.id = ?
-                """, [.text(stored.id.uuidString)]).first {
-                stored.color = Self.color(colors, at: 0) ?? stored.color
+            try StopIdentityStore(db).associate(routeID: stored.id.uuidString)
+            guard let saved = try readRoutes(from: db, matching: .text(stored.id.uuidString)).first else {
+                throw Self.invalidRecord
             }
             if let replacingSpecialTripID {
-                try linkSpecialTrip(replacingSpecialTripID, to: stored, in: db)
+                try linkSpecialTrip(replacingSpecialTripID, to: saved, in: db)
             }
-            return stored
+            try Task.checkCancellation()
+            return saved
         }
     }
 
@@ -246,7 +246,9 @@ struct RouteDatabase: Sendable {
                 UPDATE routes SET saved_at = ?, reverse_failure = CASE WHEN ? = 1 THEN NULL ELSE reverse_failure END
                 WHERE id = ?
                 """, [.real(Date().timeIntervalSince1970), .integer(reversed ? 1 : 0), id])
+            try StopIdentityStore(db).associate(routeID: route.id.uuidString)
             guard let stored = try readRoutes(from: db, matching: id).first else { throw Self.invalidRecord }
+            try Task.checkCancellation()
             return stored
         }
     }
@@ -260,7 +262,10 @@ struct RouteDatabase: Sendable {
 
     func archive(_ id: UUID) throws {
         let db = try connection()
-        try db.transaction { try archive(.text(id.uuidString), in: db) }
+        try db.transaction {
+            try archive(.text(id.uuidString), in: db)
+            try StopIdentityStore(db).removeOrphans()
+        }
     }
 
     private func archive(_ id: Value, in db: SQLiteDatabase) throws {
@@ -418,6 +423,13 @@ struct RouteDatabase: Sendable {
         let version = Value.text(UUID().uuidString)
         try db.execute("INSERT OR IGNORE INTO patterns VALUES (?, ?, ?, ?)",
                        [pattern, .text(route.id.uuidString), .text(key), .integer(reversed ? 1 : 0)])
+        // Keep unchanged occurrences in their established groups even if another group is now closer.
+        let previous = try db.query("""
+            SELECT s.editor_waypoint_id, s.latitude, s.longitude, s.stop_identity_id, s.road_bearing, s.placement_kind
+            FROM pattern_versions v JOIN pattern_stops s ON s.version_id = v.id
+            WHERE v.pattern_id = ? AND v.is_current = 1 AND s.stop_identity_id IS NOT NULL
+            """, [pattern])
+        let priorStops = Dictionary(grouping: previous, by: { $0[0].string })
         try db.execute("UPDATE pattern_versions SET is_current = 0 WHERE pattern_id = ? AND is_current = 1", [pattern])
         try db.execute("""
             INSERT INTO pattern_versions (id, pattern_id, revision, is_current, headsign, manual_road_snapping,
@@ -440,19 +452,26 @@ struct RouteDatabase: Sendable {
             // still uses those IDs per route while the network uses the separate location.
             links[waypoint.id] = location.waypoint
             let sequence = Value.integer(Int64(index))
+            let link = direction.automaticOptions?.mode == .roadTrip ? StopLink() : waypoint.stopLink
+            let prior = direction.automaticOptions?.mode == .roadTrip ? nil : priorStops[waypoint.id.uuidString]?.first {
+                $0[1].double == waypoint.latitude && $0[2].double == waypoint.longitude && $0[5].string == link.kind?.rawValue
+            }
             try db.execute("""
                 INSERT INTO pattern_stops (version_id, stop_sequence, visit_id, editor_waypoint_id, location_id,
                                            latitude, longitude, title, leg_time, estimated_arrival, planned_dwell_s,
-                                           pin_latitude, pin_longitude, is_selected)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           pin_latitude, pin_longitude, is_selected, name_overrides, placement_kind,
+                                           stop_identity_id, road_bearing)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, [version, sequence, .text("\(pattern.string ?? key)/\(waypoint.id.uuidString)/\(index)"),
                       .text(waypoint.id.uuidString), location.id, .real(waypoint.latitude), .real(waypoint.longitude),
-                      Self.text(waypoint.title), Self.real(waypoint.travelTimeFromPrevious),
+                      Self.text(waypoint.originalTitle), Self.real(waypoint.travelTimeFromPrevious),
                       Self.real(waypoint.estimatedArrival?.timeIntervalSince1970),
                       .integer(Int64(waypoint.plannedDwellSeconds)), Self.real(waypoint.requestedCoordinate?.latitude),
-                      Self.real(waypoint.requestedCoordinate?.longitude), .integer(waypoint.isSelected ? 1 : 0)])
+                      Self.real(waypoint.requestedCoordinate?.longitude), .integer(waypoint.isSelected ? 1 : 0),
+                      .blob(try JSONEncoder().encode(link.overrides.sorted())), Self.text(link.kind?.rawValue),
+                      prior?[3] ?? .null, prior?[4] ?? .null])
             try db.executeMany("INSERT OR REPLACE INTO pattern_stop_names VALUES (?, ?, ?, ?, NULL)",
-                               waypoint.names.sorted(by: { $0.key < $1.key }).map {
+                               waypoint.originalNames.sorted(by: { $0.key < $1.key }).map {
                                    [version, sequence, .text($0.key), .text($0.value)]
                                })
         }
@@ -514,8 +533,10 @@ struct RouteDatabase: Sendable {
             """, [version]), by: { $0[0].int })
         let waypoints = try db.query("""
             SELECT stop_sequence, editor_waypoint_id, s.latitude, s.longitude, title, leg_time, estimated_arrival,
-                   planned_dwell_s, pin_latitude, pin_longitude, l.waypoint_id, s.is_selected
+                   planned_dwell_s, pin_latitude, pin_longitude, l.waypoint_id, s.is_selected, s.name_overrides, s.placement_kind,
+                   i.id, i.latitude, i.longitude, i.names, i.user_languages
             FROM pattern_stops s JOIN waypoint_locations l ON l.id = s.location_id
+            LEFT JOIN stop_identities i ON i.id = s.stop_identity_id
             WHERE version_id = ? ORDER BY stop_sequence
             """, [version]).map { row in
                 guard let id = Self.uuid(row[1]), let lat = row[2].double, let lon = row[3].double else {
@@ -528,11 +549,14 @@ struct RouteDatabase: Sendable {
                 let pin = row[8].double.flatMap { latitude in
                     row[9].double.map { SavedCoordinate(CLLocationCoordinate2D(latitude: latitude, longitude: $0)) }
                 }
+                let overrides = try row[12].data.map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+                let link = StopLink(identity: try StopIdentityStore.decode(row[14...]), overrides: overrides,
+                                    kind: row[13].string.flatMap(StopFeatureKind.init))
                 return SavedWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
                                      title: row[4].string, travelTimeFromPrevious: row[5].double,
                                      estimatedArrival: row[6].double.map(Date.init(timeIntervalSince1970:)), names: translations,
                                      plannedDwellSeconds: Int(row[7].int ?? 0), requestedCoordinate: pin,
-                                     managedWaypointID: Self.uuid(row[10]), isSelected: row[11].int != 0)
+                                     managedWaypointID: Self.uuid(row[10]), isSelected: row[11].int != 0, stopLink: link)
             }
         let points = try db.query("""
             SELECT latitude, longitude FROM shape_points WHERE version_id = ? ORDER BY sequence

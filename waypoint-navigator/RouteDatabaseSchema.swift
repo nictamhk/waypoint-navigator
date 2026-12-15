@@ -1,3 +1,5 @@
+import NavigationCore
+
 extension RouteDatabase {
     static let roadTripRefinementSchema = """
         CREATE TABLE IF NOT EXISTS road_trip_refinement (
@@ -225,5 +227,6 @@ extension RouteDatabase {
             observed_at REAL NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL,
             PRIMARY KEY(run_id, sequence)
         );
+        \(StopIdentityStore.schema)
         """
 }

@@ -1,4 +1,5 @@
 import MapKit
+import NavigationCore
 
 func intermediateDwellDuration<Waypoint>(in waypoints: [Waypoint], seconds: KeyPath<Waypoint, Int>) -> TimeInterval {
     waypoints.dropFirst().dropLast().reduce(0) { total, waypoint in
@@ -11,7 +12,13 @@ struct SavedWaypoint: Codable {
     let id: UUID
     let latitude: Double
     let longitude: Double
-    let title: String?
+    let originalTitle: String?
+    var stopLink: StopLink
+    var stopIdentityID: Int64? { stopLink.identity?.id }
+    var title: String? {
+        if stopLink.overrides.contains("default") { return originalTitle }
+        return stopLink.identity?.names["default"] ?? originalTitle
+    }
     /// Estimated drive time from the previous waypoint; nil for the route origin.
     let travelTimeFromPrevious: TimeInterval?
     let estimatedArrival: Date?
@@ -20,28 +27,32 @@ struct SavedWaypoint: Codable {
     let requestedCoordinate: SavedCoordinate?
     let isSelected: Bool
     /// Language code -> stop name, for bilingual announcements. "default" is the untagged name.
-    /// Empty for routes saved before this field existed, and for stops the user renamed.
-    let names: [String: String]
+    /// Keep the underlying route data separate from the current canonical label.
+    let originalNames: [String: String]
+    var names: [String: String] { stopLink.displayNames(original: originalNames, title: originalTitle) }
 
     init(id: UUID, coordinate: CLLocationCoordinate2D, title: String?,
          travelTimeFromPrevious: TimeInterval?, estimatedArrival: Date?,
          names: [String: String] = [:], plannedDwellSeconds: Int = 0,
-         requestedCoordinate: SavedCoordinate? = nil, managedWaypointID: UUID? = nil, isSelected: Bool = true) {
+         requestedCoordinate: SavedCoordinate? = nil, managedWaypointID: UUID? = nil,
+         isSelected: Bool = true, stopLink: StopLink = StopLink()) {
         self.id = id
         latitude = coordinate.latitude
         longitude = coordinate.longitude
-        self.title = title
+        self.originalTitle = title
+        self.stopLink = stopLink
         self.travelTimeFromPrevious = travelTimeFromPrevious
         self.estimatedArrival = estimatedArrival
         self.plannedDwellSeconds = plannedDwellSeconds
         self.requestedCoordinate = requestedCoordinate
         self.managedWaypointID = managedWaypointID
         self.isSelected = isSelected
-        self.names = names
+        self.originalNames = names
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, latitude, longitude, title, travelTimeFromPrevious, estimatedArrival, names, plannedDwellSeconds
+        case id, latitude, longitude, travelTimeFromPrevious, estimatedArrival, plannedDwellSeconds, stopLink
+        case originalTitle = "title", originalNames = "names"
         case requestedCoordinate, managedWaypointID, isSelected
     }
 
@@ -50,10 +61,11 @@ struct SavedWaypoint: Codable {
         id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         latitude = try values.decode(Double.self, forKey: .latitude)
         longitude = try values.decode(Double.self, forKey: .longitude)
-        title = try values.decodeIfPresent(String.self, forKey: .title)
+        originalTitle = try values.decodeIfPresent(String.self, forKey: .originalTitle)
+        stopLink = try values.decodeIfPresent(StopLink.self, forKey: .stopLink) ?? StopLink()
         travelTimeFromPrevious = try values.decodeIfPresent(TimeInterval.self, forKey: .travelTimeFromPrevious)
         estimatedArrival = try values.decodeIfPresent(Date.self, forKey: .estimatedArrival)
-        names = try values.decodeIfPresent([String: String].self, forKey: .names) ?? [:]
+        originalNames = try values.decodeIfPresent([String: String].self, forKey: .originalNames) ?? [:]
         plannedDwellSeconds = try values.decodeIfPresent(Int.self, forKey: .plannedDwellSeconds) ?? 0
         requestedCoordinate = try values.decodeIfPresent(SavedCoordinate.self, forKey: .requestedCoordinate)
         managedWaypointID = try values.decodeIfPresent(UUID.self, forKey: .managedWaypointID)
@@ -63,8 +75,8 @@ struct SavedWaypoint: Codable {
 
     var mapWaypoint: MapWaypoint {
         MapWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
-                    title: title, names: names, plannedDwellSeconds: plannedDwellSeconds,
-                    managedWaypointID: managedWaypointID, isSelected: isSelected)
+                    title: originalTitle, names: originalNames, plannedDwellSeconds: plannedDwellSeconds,
+                    managedWaypointID: managedWaypointID, isSelected: isSelected, stopLink: stopLink)
     }
 }
 
@@ -302,21 +314,35 @@ enum SavedRouteStore {
 struct MapWaypoint: Identifiable {
     let id: UUID
     let coordinate: CLLocationCoordinate2D
-    let title: String?
+    let originalTitle: String?
+    var stopLink: StopLink
+    var stopIdentityID: Int64? { stopLink.identity?.id }
+    var title: String? {
+        if stopLink.overrides.contains("default") { return originalTitle }
+        return stopLink.identity?.names["default"] ?? originalTitle
+    }
     /// Language code -> stop name ("default" = untagged name), filled for automatically generated stops.
-    /// Renaming a stop by hand clears it, because the typed title then replaces every language.
-    let names: [String: String]
+    /// Explicit language overrides are recorded on the route occurrence.
+    let originalNames: [String: String]
+    var names: [String: String] { stopLink.displayNames(original: originalNames, title: originalTitle) }
     let plannedDwellSeconds: Int
     let managedWaypointID: UUID?
     let isSelected: Bool
 
+    func at(_ coordinate: CLLocationCoordinate2D, selected: Bool? = nil) -> MapWaypoint {
+        MapWaypoint(id: id, coordinate: coordinate, title: originalTitle, names: originalNames,
+                    plannedDwellSeconds: plannedDwellSeconds, managedWaypointID: managedWaypointID,
+                    isSelected: selected ?? isSelected, stopLink: stopLink)
+    }
+
     init(id: UUID = UUID(), coordinate: CLLocationCoordinate2D, title: String? = nil,
          names: [String: String] = [:], plannedDwellSeconds: Int = 0, managedWaypointID: UUID? = nil,
-         isSelected: Bool = true) {
+         isSelected: Bool = true, stopLink: StopLink = StopLink()) {
         self.id = id
         self.coordinate = coordinate
-        self.title = title
-        self.names = names
+        self.originalTitle = title
+        self.stopLink = stopLink
+        self.originalNames = names
         self.plannedDwellSeconds = plannedDwellSeconds
         self.managedWaypointID = managedWaypointID
         self.isSelected = isSelected

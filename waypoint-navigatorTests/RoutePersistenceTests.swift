@@ -29,6 +29,164 @@ struct RoutePersistenceTests {
                           reverseDirection: .init(waypoints: [end, start], polyline: [], drivingLegs: [], reviewStopIDs: [end.id]))
     }
 
+    private func stop(_ north: Double, _ name: String, edited: Bool = false, id: UUID = UUID()) -> SavedWaypoint {
+        let point = GeoCoordinate(latitude: 45, longitude: -75).offset(eastMeters: 0, northMeters: north)
+        return SavedWaypoint(id: id, coordinate: point.clCoordinate, title: name, travelTimeFromPrevious: 45,
+                             estimatedArrival: Date(timeIntervalSince1970: 123), names: ["fr": "FR " + name],
+                             plannedDwellSeconds: 90, stopLink: StopLink(overrides: edited ? ["default", "fr"] : []))
+    }
+
+    private func line(_ number: String, _ stops: [SavedWaypoint], roadTrip: Bool = false) -> SavedRoute {
+        let points = stops.map { SavedCoordinate($0.mapWaypoint.coordinate) }
+        let legs = zip(stops, stops.dropFirst()).map { a, b in
+            SavedDrivingLeg(fromWaypointID: a.id, toWaypointID: b.id,
+                            points: [a, b].map { SavedMapPoint(MKMapPoint($0.mapWaypoint.coordinate)) },
+                            distance: 100, travelTime: 45)
+        }
+        return SavedRoute(routeNumber: number, name: "Test", color: .blue, waypoints: stops,
+                          polyline: points, drivingLegs: legs,
+                          automaticOptions: roadTrip ? .init(mode: .roadTrip, stopInterval: 500, tripHours: 2) : nil)
+    }
+
+    @Test func identityBackfillIsBoundedDeterministicAndNonDestructive() throws {
+        try withLibrary { database in
+            let stops = [stop(0, "A"), stop(30, "B"), stop(60, "B"), stop(90, "C")]
+            let original = line("1", stops)
+            _ = try database.save(original)
+            let db = try database.connection()
+            // Recreate v9 records, including the original automatically resolved names.
+            try db.script("""
+                DROP TRIGGER retire_stop_links;
+                DROP TRIGGER archive_stop_links;
+                DROP INDEX physical_candidates;
+                DROP INDEX identity_members;
+                ALTER TABLE pattern_stops DROP COLUMN stop_identity_id;
+                ALTER TABLE pattern_stops DROP COLUMN name_overrides;
+                ALTER TABLE pattern_stops DROP COLUMN placement_kind;
+                ALTER TABLE pattern_stops DROP COLUMN road_bearing;
+                DROP TABLE stop_identities;
+                PRAGMA user_version = 9;
+                """)
+            let loaded = try #require(database.loadAll().first)
+            let first = try #require(loaded.waypoints.first?.stopLink.identity)
+            #expect(first.coordinate.latitude == stops[1].latitude)
+            #expect(first.names["default"] == "B")
+            #expect(first.number(stopCount: 1451) == "0001")
+            #expect(first.number(stopCount: 10000) == "00001")
+            #expect(loaded.waypoints.prefix(3).allSatisfy { $0.stopIdentityID == first.id })
+            #expect(loaded.waypoints.last?.stopIdentityID != first.id)
+            #expect(loaded.waypoints.map(\.originalTitle) == stops.map(\.title))
+            #expect(loaded.waypoints.map(\.id) == stops.map(\.id))
+            #expect(loaded.waypoints.map(\.latitude) == stops.map(\.latitude))
+            #expect(loaded.waypoints.map(\.estimatedArrival) == stops.map(\.estimatedArrival))
+            #expect(loaded.waypoints.map(\.plannedDwellSeconds) == stops.map(\.plannedDwellSeconds))
+            #expect(loaded.drivingLegs == original.drivingLegs)
+            #expect(loaded.polyline.map(\.latitude) == original.polyline.map(\.latitude))
+            try db.transaction { try StopIdentityStore(db).upgrade() }
+            let reopened = try #require(database.loadAll().first)
+            #expect(reopened.waypoints.map(\.stopIdentityID) == loaded.waypoints.map(\.stopIdentityID))
+            #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    @Test func identityChangesFollowPhysicalEditsAndArchiveWithoutNumberReuse() throws {
+        try withLibrary { database in
+            let saved = try database.save(line("1", [stop(0, "Auto"), stop(10, "Custom", edited: true), stop(500, "End")]))
+            let identity = try #require(saved.waypoints[0].stopLink.identity)
+            #expect(identity.names["default"] == "Custom")
+            #expect(identity.userDefinedLanguages == ["default", "fr"])
+            let other = try database.save(line("2", [stop(500, "Return"), stop(40, "Different")]))
+            #expect(other.waypoints[1].stopLink.identity == identity)
+            #expect(other.waypoints[1].names["fr"] == "FR Custom")
+            #expect(other.waypoints[1].latitude != identity.coordinate.latitude)
+            let custom = try database.save(line("3", [stop(20, "Local", edited: true)]))
+            #expect(custom.waypoints[0].title == "Local")
+            #expect(custom.waypoints[0].names["fr"] == "FR Local")
+            #expect(custom.waypoints[0].stopLink.identity == identity)
+            let moved = stop(180, "Moved", id: custom.waypoints[0].id)
+            let edited = try database.saveDirection(line("3", [moved]).forwardDirection, reversed: false, of: custom)
+            let movedID = try #require(edited.waypoints[0].stopIdentityID)
+            #expect(movedID != identity.id)
+            #expect(edited.waypoints[0].latitude == moved.latitude)
+            try database.archive(custom.id)
+            try database.archive(saved.id)
+            let remaining = try #require(database.loadAll().first)
+            #expect(remaining.waypoints[1].stopLink.identity == identity)
+            let new = try database.save(line("4", [stop(180, "New")]))
+            #expect(try #require(new.waypoints[0].stopIdentityID) > movedID)
+            let db = try database.connection()
+            #expect(try db.query("SELECT id FROM stop_identities WHERE id = ?", [.integer(movedID)]).isEmpty)
+            #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    @Test func roadTripsAndRolledBackSavesDoNotContributeStops() throws {
+        try withLibrary { database in
+            let trip = try database.save(line("R", [stop(0, "Town"), stop(500, "Town B")], roadTrip: true))
+            #expect(trip.waypoints.allSatisfy { $0.stopIdentityID == nil })
+            let db = try database.connection()
+            let store = StopIdentityStore(db)
+            let geometry = RouteGeometry(vertices: trip.waypoints.map { GeoCoordinate($0.mapWaypoint.coordinate) },
+                                         legEndVertexIndices: [])
+            #expect(try store.candidates(along: geometry).isEmpty)
+            #expect(try store.match(geometry.vertices[0]) == nil)
+            try db.script("""
+                CREATE TRIGGER fail_link BEFORE UPDATE OF stop_identity_id ON pattern_stops
+                BEGIN SELECT RAISE(ABORT, 'rollback'); END;
+                """)
+            #expect(throws: SQLiteDatabase.Failure.self) { try database.save(line("1", [stop(0, "Start")])) }
+            #expect(try db.query("SELECT id FROM stop_identities").isEmpty)
+            try db.script("DROP TRIGGER fail_link;")
+            _ = try database.save(line("1", [stop(0, "Start"), stop(500, "End")]))
+            let second = try database.save(line("2", [stop(20, "Drift"), stop(500, "End")]))
+            let candidates = try store.candidates(along: geometry)
+            #expect(candidates.count == 4)
+            #expect(candidates.contains { $0.feature.coordinate.latitude == second.waypoints[0].latitude })
+            #expect(try database.loadAll().first?.waypoints.first?.title == "Town")
+        }
+    }
+
+    @Test func builderUsesSharedNamesWithoutMovingPinsOrChangingNavigation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = RouteDatabase(databaseURL: dir.appendingPathComponent("network.sqlite3"),
+                               legacyRoutesURL: dir.appendingPathComponent("routes.json"),
+                               legacySnapshotURL: dir.appendingPathComponent("snapshot.json"))
+        let base = try db.save(line("1", [stop(0, "First", edited: true), stop(400, "Last")]))
+        let builder = RouteViewModel(database: db) { from, to in
+            let points = [from.coordinate, to.coordinate]
+            return DrivingLeg(key: LegKey(from: from.id, to: to.id),
+                              polyline: MKPolyline(coordinates: points, count: 2),
+                              distance: GeoCoordinate(from.coordinate).distance(to: GeoCoordinate(to.coordinate)),
+                              travelTime: 45)
+        }
+        let pin = stop(35, "Unrelated geocoder result").mapWaypoint
+        let end = stop(430, "Another result").mapWaypoint
+        let interval = await builder.generateAutomaticRoute(from: pin, through: [], to: end,
+            stopInterval: 1000, expressMode: false, stopMode: .regular, tripHours: 2, skipModePrompt: true)
+        #expect(interval == 1000)
+        #expect(builder.waypoints.first?.stopIdentityID == base.waypoints.first?.stopIdentityID)
+        #expect(builder.waypoints.first?.title == "First")
+        #expect(builder.waypoints.last?.title == "Last")
+        let original = try builder.navigationSnapshot()
+        #expect(original.waypoints.first?.coordinate == GeoCoordinate(pin.coordinate))
+        #expect(original.waypoints.last?.coordinate == GeoCoordinate(end.coordinate))
+        let reverse = try await builder.buildReverseDirection(from: builder.waypoints, automaticOptions:
+            .init(mode: .regular, stopInterval: 1000, tripHours: 2))
+        #expect(reverse.waypoints.last?.title == "First")
+        #expect(reverse.waypoints.last?.latitude == pin.coordinate.latitude)
+        builder.updateWaypointNames(id: pin.id, title: "First", overrides: ["fr": "Premier"])
+        let edited = try builder.navigationSnapshot(plannedDeparture: original.plannedDeparture)
+        #expect(edited.geometry == original.geometry)
+        #expect(edited.stops == original.stops)
+        #expect(edited.waypoints.first?.name.values["fr"] == "Premier")
+        let moved = stop(180, "Elsewhere").mapWaypoint.coordinate
+        #expect(builder.relocateManualWaypoint(id: pin.id, to: moved, snapToRoad: false))
+        #expect(builder.waypoints.first?.stopIdentityID == nil)
+        #expect(builder.waypoints.first?.coordinate.latitude == moved.latitude)
+        #expect(try db.connection().query("SELECT id FROM stop_identities").count == 2)
+    }
+
     @Test func routeAffixesAcceptOnlyTwoASCIILetters() {
         #expect(RouteNumberParts.sanitizedAffix("a2-bc") == "AB")
         #expect(RouteNumberParts.sanitizedAffix("Ａßé9") == "")
@@ -60,7 +218,7 @@ struct RoutePersistenceTests {
             try database.deleteRoadTripRefinement(id: job.id)
             try database.saveRoadTripRefinement(job)
             #expect(try database.loadRoadTripRefinement() == nil)
-            #expect(try connection.query("PRAGMA user_version").first?.first?.int == 9)
+            #expect(try connection.query("PRAGMA user_version").first?.first?.int == 10)
         }
     }
 
@@ -144,7 +302,7 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 9)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 10)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
             #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
@@ -168,7 +326,7 @@ struct RoutePersistenceTests {
             let migrated = try #require(database.loadAll().first { $0.id == branch.id })
             #expect(migrated.displayName(reversed: false) == "Gimli Link via PTH 9")
             #expect(migrated.displayName(reversed: true) == "Gimli Link to Winnipeg")
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 9)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 10)
 
             var names = try #require(migrated.branchNames)
             names.setName("Lakeshore Express", reversed: false)

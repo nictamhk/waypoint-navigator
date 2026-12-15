@@ -69,9 +69,20 @@ public struct HighwayWay: Sendable, Equatable {
     }
 }
 
+/// A route occurrence with a verified approach/departure direction, never an identity centroid.
+public struct SavedStopCandidate: Sendable, Equatable {
+    public let feature: StopFeature
+    public let bearing: Double
+
+    public init(feature: StopFeature, bearing: Double) {
+        self.feature = feature
+        self.bearing = bearing
+    }
+}
+
 public struct PlacedStop: Codable, Sendable, Equatable {
     public let chainage: Double
-    /// Always snapped to the route polyline.
+    /// May retain the physical coordinate of a verified saved stop.
     public let coordinate: GeoCoordinate
     public let name: String?
     public let detail: String?
@@ -151,10 +162,12 @@ public enum StopPlacementService {
     ///   on a highway, because MapKit's highway preference is only a preference.
     public static func generate(geometry: RouteGeometry, interval: Double,
                                 features: [StopFeature], highwayWays: [HighwayWay] = [],
-                                expressMode: Bool = false, addressFallback: Bool = false) -> StopPlacementResult {
+                                expressMode: Bool = false, addressFallback: Bool = false,
+                                savedStops: [SavedStopCandidate] = []) -> StopPlacementResult {
         let requested = max(interval, 1)
         let highways = expressMode ? highwaySegments(geometry, highwayWays) : []
-        let pool = makePool(geometry: geometry, features: features, highways: highways)
+        var pool = makePool(geometry: geometry, features: features, highways: highways)
+        pool.saved = savedCandidates(savedStops, geometry: geometry, highways: highways)
 
         // A uniform spacing of total / 47 guarantees room for both mandatory endpoints
         // and at most 46 intermediate stops, even before feature availability is known.
@@ -399,6 +412,7 @@ public enum StopPlacementService {
 
     private struct Pool {
         var urban: [StopFeatureKind: [Candidate]] = [:]   // each list sorted by chainage
+        var saved: [Candidate] = []
         var exits: [Candidate] = []                       // sorted by chainage
     }
 
@@ -451,6 +465,24 @@ public enum StopPlacementService {
         return pool
     }
 
+    private static func savedCandidates(_ stops: [SavedStopCandidate], geometry: RouteGeometry,
+                                        highways: [Segment]) -> [Candidate] {
+        stops.compactMap { stop -> Candidate? in
+            let feature = stop.feature
+            guard tierOrder.contains(feature.kind) || feature.kind == .highwayExit,
+                  usableName(feature) != nil,
+                  let hit = geometry.project(feature.coordinate, window: 0...geometry.totalLength),
+                  hit.distance <= min(3, feature.corridorRadius ?? corridor(for: feature.kind)),
+                  bearingDifference(stop.bearing, hit.segmentBearing) <= 30 else { return nil }
+            let onHighway = highways.contains {
+                hit.chainage >= $0.start - highwayExitSlack && hit.chainage <= $0.end + highwayExitSlack
+            }
+            guard onHighway == (feature.kind == .highwayExit) else { return nil }
+            return Candidate(feature: feature, chainage: hit.chainage, snapped: feature.coordinate,
+                             lateral: hit.lateralOffset)
+        }.sorted { $0.chainage == $1.chainage ? $0.feature.id < $1.feature.id : $0.chainage < $1.chainage }
+    }
+
     /// Signed distance (metres) of `point` to the right of a route heading `bearing` (degrees) at `snapped`.
     private static func lateralOffset(of point: GeoCoordinate, from snapped: GeoCoordinate, bearing: Double) -> Double {
         let east = (point.longitude - snapped.longitude) * cos(snapped.latitude * .pi / 180) * 111_320
@@ -475,7 +507,7 @@ public enum StopPlacementService {
             // Highway rule: named exits at least `exitSpacing` apart; the interval does not apply.
             if let segment = highways.first(where: { windowStart >= $0.start && windowStart <= $0.end }) {
                 let earliest = max(segment.start, cursor + exitSpacing)
-                let exit = pool.exits.first { candidate in
+                let externalExit = pool.exits.first { candidate in
                     guard candidate.chainage >= earliest,
                           candidate.chainage <= segment.end + highwayExitSlack,
                           candidate.chainage <= latest,
@@ -483,7 +515,18 @@ public enum StopPlacementService {
                           !usedNames.contains(label.name.lowercased()) else { return false }
                     return true
                 }
-                if let exit, let label = exitLabels(exit.feature) {
+                // A historic exit is usable only alongside a currently eligible named exit.
+                let savedExit = externalExit.flatMap { target in
+                    pool.saved.first { stop in
+                        guard stop.feature.kind == .highwayExit, stop.chainage >= earliest,
+                              stop.chainage <= min(latest, segment.end + highwayExitSlack),
+                              abs(stop.chainage - target.chainage) <= 50,
+                              stop.snapped.distance(to: target.snapped) <= 50,
+                              let label = exitLabels(stop.feature) else { return false }
+                        return !usedNames.contains(label.name.lowercased())
+                    }
+                }
+                if let exit = savedExit ?? externalExit, let label = exitLabels(exit.feature) {
                     output.append(PlacedStop(
                         chainage: exit.chainage, coordinate: exit.snapped, name: label.name, detail: label.detail,
                         featureID: exit.feature.id, isMandatory: false, isHighwayExit: true,
@@ -505,8 +548,17 @@ public enum StopPlacementService {
             }
             windowEnd = min(windowEnd, latest)
 
-            var chosen: Candidate?
-            for kind in tierOrder {
+            let target = geometry.coordinate(atChainage: windowStart)
+            let start = firstIndex(in: pool.saved, atOrAfter: windowStart)
+            let nearby = pool.saved[start...].prefix { $0.chainage <= min(windowEnd, windowStart + 50) }
+            var chosen = nearby.first { candidate in
+                guard candidate.feature.kind != .highwayExit, candidate.snapped.distance(to: target) <= 50,
+                      let name = usableName(candidate.feature), !usedNames.contains(name.lowercased()) else { return false }
+                return output.allSatisfy { candidate.snapped.distance(to: $0.coordinate) >= interval }
+                    && candidate.snapped.distance(to: geometry.coordinate(atChainage: total)) >= interval
+                    && candidate.snapped.distance(to: geometry.coordinate(atChainage: 0)) >= interval
+            }
+            for kind in tierOrder where chosen == nil {
                 guard let list = pool.urban[kind] else { continue }
                 var inWindow: [Candidate] = []
                 var index = firstIndex(in: list, atOrAfter: windowStart)

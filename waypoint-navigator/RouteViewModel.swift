@@ -66,6 +66,8 @@ final class RouteViewModel {
     private var automaticOptions: AutomaticRouteOptions?
     private let osmFeatureProvider = OSMFeatureProvider()
     private let addressResolver = AddressResolver.shared
+    private let database: RouteDatabase
+    @ObservationIgnored private var stopStore: StopIdentityStore?
     private var cityLinkName: (origin: GeoCoordinate, destination: GeoCoordinate, suggestion: RouteNameSuggestion)?
     // Preserve the actual taps so editing/reordering does not progressively move a stop.
     private var manualPins: [UUID: CLLocationCoordinate2D] = [:]
@@ -103,7 +105,8 @@ final class RouteViewModel {
         return calculatedSchedule.start
     }
 
-    init(legFetcher: ((MapWaypoint, MapWaypoint) async throws -> DrivingLeg)? = nil) {
+    init(database: RouteDatabase? = nil, legFetcher: ((MapWaypoint, MapWaypoint) async throws -> DrivingLeg)? = nil) {
+        self.database = database ?? .local
         self.legFetcher = legFetcher
     }
 
@@ -205,7 +208,7 @@ final class RouteViewModel {
 
     /// The planner can change while a drive is in progress. Preserve the route that actually started.
     func draftForSavingDrive(departure: Date) -> RouteViewModel {
-        let draft = RouteViewModel(legFetcher: legFetcher)
+        let draft = RouteViewModel(database: database, legFetcher: legFetcher)
         draft.waypoints = waypoints
         draft.legCache = Dictionary(uniqueKeysWithValues: legs.map { ($0.key, $0) })
         draft.manualPins = manualPins
@@ -310,9 +313,14 @@ final class RouteViewModel {
             let fallback = index == 0 ? "Origin" : (index == waypoints.count - 1 ? "Destination" : "Stop \(index)")
             nameValues["default"] = waypoint.title ?? nameValues["default"] ?? fallback
             let name = LocalizedText(nameValues)
-            let nameSource: Waypoint.NameSource = waypoint.names.isEmpty
-                ? (waypoint.title == nil ? .placeholder : .user)
-                : .landmark
+            let nameSource: Waypoint.NameSource
+            if !waypoint.stopLink.overrides.isEmpty || waypoint.stopLink.identity?.userDefinedLanguages.isEmpty == false {
+                nameSource = .user
+            } else if waypoint.names.isEmpty {
+                nameSource = waypoint.title == nil ? .placeholder : .user
+            } else {
+                nameSource = .landmark
+            }
             return Waypoint(id: waypoint.id, coordinate: GeoCoordinate(waypoint.coordinate),
                             name: name, source: source, nameSource: nameSource, isLocked: waypoint.isSelected)
         }
@@ -432,6 +440,32 @@ final class RouteViewModel {
         return nearest.coordinate
     }
 
+    private func sharedStops() -> StopIdentityStore? {
+        if stopStore == nil, let connection = try? database.connection() {
+            stopStore = StopIdentityStore(connection)
+        }
+        return stopStore
+    }
+
+    private func associated(_ point: MapWaypoint, mode: AutomaticStopMode, bearing: Double? = nil,
+                            draft: [MapWaypoint]? = nil) -> MapWaypoint {
+        var result = point
+        result.stopLink.identity = nil
+        guard mode == .regular else { return result }
+        let coordinate = GeoCoordinate(point.coordinate)
+        result.stopLink.identity = try? sharedStops()?.match(coordinate, bearing: bearing, kind: point.stopLink.kind) { id in
+            (draft ?? waypoints).allSatisfy { other in
+                other.id == point.id || other.stopIdentityID != id ||
+                    coordinate.distance(to: GeoCoordinate(other.coordinate)) <= StopIdentityStore.radius
+            }
+        }
+        return result
+    }
+
+    private func savedCandidates(for geometry: RouteGeometry) -> [SavedStopCandidate] {
+        (try? sharedStops()?.candidates(along: geometry)) ?? []
+    }
+
     // MARK: - Editing waypoints
 
     /// Seeds the route with the first live location, even if the user began adding stops
@@ -475,7 +509,8 @@ final class RouteViewModel {
                      snapToRoad: Bool = false) -> UUID {
         let id = UUID()
         let initialTitle = title ?? "Stop \(waypoints.count)"
-        waypoints.append(MapWaypoint(id: id, coordinate: coordinate, title: initialTitle))
+        let point = MapWaypoint(id: id, coordinate: coordinate, title: initialTitle)
+        waypoints.append(associated(point, mode: automaticOptions?.mode ?? .regular))
         if snapToRoad {
             manualRoadSnappingEnabled = true
             manualPins[id] = coordinate
@@ -533,9 +568,9 @@ final class RouteViewModel {
             manualRoadSnappingEnabled = true
         }
         if manualRoadSnappingEnabled { manualPins[id] = coordinate }
-        waypoints[index] = MapWaypoint(id: id, coordinate: coordinate,
-                                       title: waypoint.title, names: waypoint.names,
-                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID)
+        var moved = waypoint.at(coordinate, selected: true)
+        moved.stopLink.kind = nil
+        waypoints[index] = associated(moved, mode: automaticOptions?.mode ?? .regular)
         legCache = legCache.filter { $0.key.from != id && $0.key.to != id }
         // The prefix algorithm identifies changes by ID. Truncate its
         // reusable prefix at the changed coordinate as well.
@@ -549,20 +584,30 @@ final class RouteViewModel {
 
     func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
+        let matched = associated(initial, mode: automaticOptions?.mode ?? .regular)
+        if matched.stopLink.identity?.names.isEmpty == false {
+            if let index = waypoints.firstIndex(where: { $0.id == id }) { waypoints[index] = matched }
+            return
+        }
+        guard !initial.stopLink.overrides.contains("default") else { return }
         let initialTitle = initial.title
         let requestedCoordinate = manualPins[id] ?? initial.coordinate
         let resolved = await suggestedStopNames(at: requestedCoordinate,
-                                                preservingTitle: preservingTitle ? initialTitle : nil)
+                                                preservingTitle: preservingTitle ? initialTitle : nil,
+                                                checksIdentity: false)
         guard !Task.isCancelled, let index = waypoints.firstIndex(where: { $0.id == id }),
               waypoints[index].title == initialTitle, waypoints[index].names == initial.names else { return }
         let current = waypoints[index]
         let currentPin = manualPins[id] ?? current.coordinate
         guard currentPin.latitude == requestedCoordinate.latitude,
               currentPin.longitude == requestedCoordinate.longitude else { return }
-        waypoints[index] = MapWaypoint(id: id, coordinate: current.coordinate,
-                                        title: resolved?.title ?? fallback, names: resolved?.names ?? [:],
-                                        plannedDwellSeconds: current.plannedDwellSeconds, managedWaypointID: current.managedWaypointID,
-                                        isSelected: current.isSelected)
+        var names = resolved?.names ?? [:]
+        for key in current.stopLink.overrides { names[key] = current.originalNames[key] }
+        let named = MapWaypoint(id: id, coordinate: current.coordinate, title: resolved?.title ?? fallback,
+                                names: names, plannedDwellSeconds: current.plannedDwellSeconds,
+                                managedWaypointID: current.managedWaypointID, isSelected: current.isSelected,
+                                stopLink: current.stopLink)
+        waypoints[index] = associated(named, mode: automaticOptions?.mode ?? .regular)
     }
 
     /// Used by manual map pins and Regular automatic endpoints.
@@ -575,7 +620,10 @@ final class RouteViewModel {
     func suggestedStopNames(at coordinate: CLLocationCoordinate2D,
                             reverseGeocodingOrder: ReverseGeocodingOrder = .streetFirst,
                             preservingTitle: String? = nil,
-                            usesRegularOSMFeatures: Bool = true) async -> MultilingualStopName? {
+                            usesRegularOSMFeatures: Bool = true, checksIdentity: Bool = true) async -> MultilingualStopName? {
+        if checksIdentity, automaticOptions?.mode != .roadTrip, reverseGeocodingOrder == .streetFirst,
+           let identity = try? sharedStops()?.match(GeoCoordinate(coordinate)),
+           let label = MultilingualStopName(names: identity.names) { return label }
         // Address search can select a specific POI. Never attach names from a different
         // nearby feature simply because the coordinates are close.
         func accepted(_ label: MultilingualStopName?) -> MultilingualStopName? {
@@ -705,8 +753,10 @@ final class RouteViewModel {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = waypoint.title ?? "Stop \(index)"
         let displayTitle = trimmed.isEmpty ? fallback : trimmed
-        var names = waypoint.names
+        var link = waypoint.stopLink
+        var names = waypoint.originalNames
         if displayTitle != waypoint.title {
+            link.overrides.insert("default")
             names[StreetNameNormalizer.featureTag] = nil
             names[StreetNameNormalizer.intersectionTag] = nil
         }
@@ -714,12 +764,16 @@ final class RouteViewModel {
             let key = language.lowercased()
             guard key != "default", !key.isEmpty else { continue }
             let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cleaned != (waypoint.names[key] ?? "") else { continue }
+            if cleaned.isEmpty { link.overrides.remove(key) }
+            else { link.overrides.insert(key) }
             names[key] = cleaned.isEmpty ? nil : cleaned
         }
-        names["default"] = displayTitle
+        let rawTitle = displayTitle == waypoint.title ? waypoint.originalTitle : displayTitle
+        if link.overrides.contains("default") { names["default"] = rawTitle }
         let dwell = max(0, plannedDwellSeconds ?? waypoint.plannedDwellSeconds)
         let sharedID = managedWaypointID ?? waypoint.managedWaypointID
-        guard displayTitle != waypoint.title || names != waypoint.names || dwell != waypoint.plannedDwellSeconds ||
+        guard displayTitle != waypoint.title || names != waypoint.originalNames || dwell != waypoint.plannedDwellSeconds ||
                 sharedID != waypoint.managedWaypointID else { return }
         recordWaypointEdit()
         if savedRoute != nil || loadedPreset != nil {
@@ -727,8 +781,8 @@ final class RouteViewModel {
             saveMessage = nil
         }
         waypoints[index] = MapWaypoint(id: waypoint.id, coordinate: waypoint.coordinate,
-                                        title: displayTitle, names: names, plannedDwellSeconds: dwell, managedWaypointID: sharedID,
-                                        isSelected: waypoint.isSelected)
+                                        title: rawTitle, names: names, plannedDwellSeconds: dwell, managedWaypointID: sharedID,
+                                        isSelected: waypoint.isSelected, stopLink: link)
     }
 
     func moveWaypoints(from source: IndexSet, to destination: Int) {
@@ -776,8 +830,9 @@ final class RouteViewModel {
         recordWaypointEdit()
         let id = UUID()
         let index = waypoints.count - 1
-        let point = MapWaypoint(id: id, coordinate: coordinate,
-                                title: title ?? (replacingDestination ? "Destination" : "Stop \(index)"))
+        let pin = MapWaypoint(id: id, coordinate: coordinate,
+                              title: title ?? (replacingDestination ? "Destination" : "Stop \(index)"))
+        let point = associated(pin, mode: automaticOptions?.mode ?? .regular)
         if replacingDestination {
             manualPins.removeValue(forKey: waypoints[index].id)
             waypoints[index] = point
@@ -805,7 +860,7 @@ final class RouteViewModel {
 
         let revision = routeTaskID
         let previousMessage = saveMessage
-        let worker = RouteViewModel(legFetcher: legFetcher)
+        let worker = RouteViewModel(database: database, legFetcher: legFetcher)
         let via = waypoints.dropFirst().dropLast().filter { $0.isSelected || $0.plannedDwellSeconds > 0 }
         isRefreshingRoute = true
         routeRefreshError = nil
@@ -847,11 +902,19 @@ final class RouteViewModel {
         recordWaypointEdit(retainingGeometry: true)
         // A pending name lookup may have finished while directions were being fetched.
         let oldPoints = Dictionary(uniqueKeysWithValues: waypoints.map { ($0.id, $0) })
+        let renamed = waypoints.filter { !$0.isSelected && !$0.stopLink.overrides.isEmpty }
         waypoints = worker.waypoints.map { point in
-            guard let old = oldPoints[point.id] else { return point }
-            return MapWaypoint(id: point.id, coordinate: point.coordinate, title: old.title, names: old.names,
-                               plannedDwellSeconds: old.plannedDwellSeconds, managedWaypointID: old.managedWaypointID,
-                               isSelected: old.isSelected)
+            if let old = oldPoints[point.id] {
+                return associated(old.at(point.coordinate), mode: automaticOptions?.mode ?? .regular)
+            }
+            guard automaticOptions?.mode == .regular, let id = point.stopIdentityID,
+                  let old = renamed.first(where: { $0.stopIdentityID == id && GeoCoordinate($0.coordinate)
+                      .distance(to: GeoCoordinate(point.coordinate)) < 1 }) else { return point }
+            var link = point.stopLink
+            link.overrides = old.stopLink.overrides
+            return MapWaypoint(id: point.id, coordinate: point.coordinate, title: old.originalTitle,
+                               names: old.originalNames, plannedDwellSeconds: point.plannedDwellSeconds,
+                               managedWaypointID: point.managedWaypointID, isSelected: point.isSelected, stopLink: link)
         }
         manualPins = worker.manualPins
         invalidateEditedRoute()
@@ -991,7 +1054,7 @@ final class RouteViewModel {
         recordWaypointEdit()
         let index = nearest.index + 1
         let point = MapWaypoint(coordinate: coordinate, title: title ?? "Stop \(index)")
-        waypoints.insert(point, at: index)
+        waypoints.insert(associated(point, mode: automaticOptions?.mode ?? .regular), at: index)
         invalidateEditedRoute()
         return point.id
     }
@@ -1037,7 +1100,10 @@ final class RouteViewModel {
             errorMessage = "Choose up to \(Self.maximumAutomaticWaypoints) waypoints between Start and End."
             return nil
         }
-        let anchors = [origin] + via + [destination]
+        var anchors: [MapWaypoint] = []
+        for point in [origin] + via + [destination] {
+            anchors.append(associated(point, mode: stopMode, draft: anchors))
+        }
         guard Set(anchors.map(\.id)).count == anchors.count,
               zip(anchors, anchors.dropFirst()).allSatisfy({
                   GeoCoordinate($0.coordinate).distance(to: GeoCoordinate($1.coordinate)) >= Self.minimumSnapSpacing
@@ -1091,7 +1157,7 @@ final class RouteViewModel {
         }
 
         if let onIntervalRoute {
-            let preview = RouteViewModel()
+            let preview = RouteViewModel(database: database)
             preview.installIntervalRoute(sections: sections, stopInterval: stopInterval, stopMode: stopMode,
                                          tripHours: tripHours, generatedLimit: generatedLimit, expressMode: expressMode)
             if preview.hasCompleteRoute, preview.navigationSnapshotValidationError == nil { onIntervalRoute(preview) }
@@ -1164,7 +1230,7 @@ final class RouteViewModel {
                 hasReducedOSMCoverage = hasReducedOSMCoverage || osm?.degradedRanges.isEmpty == false
                 result = StopPlacementService.generate(geometry: geometry, interval: interval,
                     features: osm?.features ?? [], highwayWays: osm?.highwayWays ?? [],
-                    expressMode: expressMode, addressFallback: osm == nil)
+                    expressMode: expressMode, addressFallback: osm == nil, savedStops: savedCandidates(for: geometry))
             } else {
                 let placement = try? await mapKitRoadTripPlan(in: section, hours: hours)
                 guard !Task.isCancelled else { return nil }
@@ -1414,7 +1480,7 @@ final class RouteViewModel {
                 return (try? Array(plan.get().stops.dropFirst().dropLast())) ?? []
             }
             let plan = StopPlacementService.generate(geometry: geometry, interval: stopInterval, features: [],
-                                                      addressFallback: true)
+                                                      addressFallback: true, savedStops: savedCandidates(for: geometry))
             return Array(plan.stops.dropFirst().dropLast())
         }
         let selected = Self.limitGeneratedStops(candidates, to: generatedLimit)
@@ -1422,7 +1488,10 @@ final class RouteViewModel {
         var built: [DrivingLeg] = []
         for (section, stops) in zip(sections, selected) {
             let sectionPoints = [section.start] + stops.enumerated().map { index, stop in
-                MapWaypoint(coordinate: stop.coordinate.clCoordinate, title: "Stop \(points.count + index)", isSelected: false)
+                let point = MapWaypoint(coordinate: stop.coordinate.clCoordinate,
+                                        title: stop.name ?? "Stop \(points.count + index)", names: stop.names,
+                                        isSelected: false, stopLink: StopLink(kind: stop.kind))
+                return associated(point, mode: stopMode, bearing: section.geometry.bearing(atChainage: stop.chainage))
             } + [section.end]
             points.append(contentsOf: sectionPoints.dropFirst())
             if stops.isEmpty {
@@ -1482,12 +1551,13 @@ final class RouteViewModel {
         let origin = first.start
         let originTitle = origin.title == "Current Location" ? nil : StopNaming.withoutTravelDirection(origin.title)
         var originLabel = StopNaming.label(names: origin.names, defaultTitle: originTitle)
-        if !keepsSelectedNames, originLabel == nil || origin.names.isEmpty {
+        let hasOriginName = origin.stopLink.identity?.names.isEmpty == false
+        if !keepsSelectedNames, !hasOriginName, originLabel == nil || origin.names.isEmpty {
             originLabel = await suggestedStopNames(at: origin.coordinate, reverseGeocodingOrder: order,
                                                    preservingTitle: originTitle, usesRegularOSMFeatures: usesOSMEndpoints)
         }
         guard !Task.isCancelled else { return nil }
-        drafts.append((keepsSelectedNames ? origin : MapWaypoint(id: origin.id, coordinate: origin.coordinate,
+        drafts.append((keepsSelectedNames || hasOriginName ? origin : MapWaypoint(id: origin.id, coordinate: origin.coordinate,
                                    title: originLabel?.title ?? StopNaming.withoutTravelDirection(origin.title) ?? "Start",
                                    names: originLabel?.names ?? [:],
                                    plannedDwellSeconds: origin.plannedDwellSeconds, managedWaypointID: origin.managedWaypointID), 0))
@@ -1497,6 +1567,14 @@ final class RouteViewModel {
             for stop in stops {
                 named += 1
                 saveMessage = "Naming stops (\(named) of \(generatedCount))…"
+                let source = MapWaypoint(coordinate: stop.coordinate.clCoordinate, title: stop.name, names: stop.names,
+                                         isSelected: false, stopLink: StopLink(kind: stop.kind))
+                let matched = associated(source, mode: mode, bearing: section.geometry.bearing(atChainage: stop.chainage),
+                                         draft: waypoints + drafts.map(\.point))
+                if matched.stopLink.identity?.names.isEmpty == false {
+                    drafts.append((matched, offset + stop.chainage))
+                    continue
+                }
                 var label = StopNaming.label(names: stop.names,
                     defaultTitle: StopNaming.title(name: stop.name, detail: stop.detail))
                 if mode == .roadTrip, let base = stop.unqualifiedRoadTripName,
@@ -1510,11 +1588,11 @@ final class RouteViewModel {
                 drafts.append((MapWaypoint(coordinate: stop.coordinate.clCoordinate,
                     title: label?.title ?? "Stop \(drafts.count)",
                     names: stop.kind?.representsNamedPlace == true ? StreetNameNormalizer.markingNonStreet(names) : names,
-                    isSelected: false), offset + stop.chainage))
+                    isSelected: false, stopLink: matched.stopLink), offset + stop.chainage))
             }
             offset += section.geometry.totalLength
             let anchor = section.end
-            if keepsSelectedNames {
+            if keepsSelectedNames || anchor.stopLink.identity?.names.isEmpty == false {
                 drafts.append((anchor, offset))
                 continue
             }
@@ -1545,12 +1623,12 @@ final class RouteViewModel {
         let titleByIndex = Dictionary(uniqueKeysWithValues: zip(nameOrder, titles))
         return drafts.enumerated().map { index, draft in
             let point = draft.point
-            guard !viaIDs.contains(point.id), let title = point.title, let distinctTitle = titleByIndex[index],
+            guard point.stopIdentityID == nil, !viaIDs.contains(point.id), let title = point.title, let distinctTitle = titleByIndex[index],
                   title != distinctTitle else { return point }
             let suffix = String(distinctTitle.dropFirst(title.count))
             return MapWaypoint(id: point.id, coordinate: point.coordinate, title: distinctTitle,
                                names: point.names.mapValues { $0 + suffix }, plannedDwellSeconds: point.plannedDwellSeconds,
-                               managedWaypointID: point.managedWaypointID, isSelected: point.isSelected)
+                               managedWaypointID: point.managedWaypointID, isSelected: point.isSelected, stopLink: point.stopLink)
         }
     }
 
@@ -1699,7 +1777,7 @@ final class RouteViewModel {
             let current = try savedDirection(reviewStopIDs: reviews)
             if keepsDetails {
                 guard let previousRoute else { return false }
-                let route = try RouteDatabase.local.saveDirection(current, reversed: wasReverse, of: previousRoute)
+                let route = try database.saveDirection(current, reversed: wasReverse, of: previousRoute)
                 finishSaving(route, reversed: wasReverse)
                 saveMessage = "Saved changes to route \(route.routeNumber)."
                 return true
@@ -1741,7 +1819,7 @@ final class RouteViewModel {
                 guard !Task.isCancelled, revision == routeTaskID, generation == cacheGeneration else { return false }
                 branchNames = names
             }
-            let route = try RouteDatabase.local.save(SavedRoute(
+            let route = try database.save(SavedRoute(
                 id: previousRoute?.id ?? UUID(), routeNumber: trimmedNumber, name: trimmedName, color: color,
                 waypoints: forward.waypoints, polyline: forward.polyline,
                 manualRoadSnapping: wasReverse ? previousRoute?.manualRoadSnapping ?? false : manualRoadSnappingEnabled,
@@ -1767,6 +1845,8 @@ final class RouteViewModel {
     }
 
     private func finishSaving(_ route: SavedRoute, reversed: Bool) {
+        let saved = reversed ? route.reverseDirection?.waypoints : route.waypoints
+        if let saved, saved.map(\.id) == waypointIDs { waypoints = saved.map(\.mapWaypoint) }
         fixedGeometryRouteID = routeTaskID
         savedRoute = route
         loadedPreset = route
@@ -1778,12 +1858,13 @@ final class RouteViewModel {
         let snapshot = try navigationSnapshot(plannedDeparture: calculatedStartETA ?? .now)
         let currentLegs = legs
         let savedWaypoints = zip(waypoints, snapshot.stops).map { waypoint, stop in
-            SavedWaypoint(id: waypoint.id, coordinate: waypoint.coordinate, title: waypoint.title,
+            SavedWaypoint(id: waypoint.id, coordinate: waypoint.coordinate, title: waypoint.originalTitle,
                           travelTimeFromPrevious: stop.index == 0 ? nil : currentLegs[stop.index - 1].travelTime,
-                          estimatedArrival: stop.baselineArrival, names: waypoint.names,
+                          estimatedArrival: stop.baselineArrival, names: waypoint.originalNames,
                           plannedDwellSeconds: waypoint.plannedDwellSeconds,
                           requestedCoordinate: manualPins[waypoint.id].map(SavedCoordinate.init),
-                          managedWaypointID: waypoint.managedWaypointID, isSelected: waypoint.isSelected)
+                          managedWaypointID: waypoint.managedWaypointID, isSelected: waypoint.isSelected,
+                          stopLink: waypoint.stopLink)
         }
         let overview = includesOverview ? snapshot.geometry.vertices.map { SavedCoordinate($0.clCoordinate) } : []
         return SavedRouteDirection(waypoints: savedWaypoints, polyline: overview,
@@ -1882,10 +1963,7 @@ final class RouteViewModel {
                 do {
                     if manualBuild {
                         let inputs = waypoints.map { waypoint in
-                            MapWaypoint(id: waypoint.id, coordinate: manualPins[waypoint.id] ?? waypoint.coordinate,
-                                        title: waypoint.title, names: waypoint.names,
-                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID,
-                                        isSelected: waypoint.isSelected)
+                            waypoint.at(manualPins[waypoint.id] ?? waypoint.coordinate)
                         }
                         let result = try await buildIncrementalManualRoute(inputs, reusePrefix: !refreshAllLegs)
                         guard !Task.isCancelled, generation == cacheGeneration,
@@ -1893,11 +1971,8 @@ final class RouteViewModel {
                         let originalCoordinates = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, $0.coordinate) })
                         // Keep any title changes that arrived while the request was in flight.
                         waypoints = waypoints.map { waypoint in
-                            MapWaypoint(id: waypoint.id,
-                                        coordinate: result.snapped[waypoint.id] ?? originalCoordinates[waypoint.id] ?? waypoint.coordinate,
-                                        title: waypoint.title, names: waypoint.names,
-                                        plannedDwellSeconds: waypoint.plannedDwellSeconds, managedWaypointID: waypoint.managedWaypointID,
-                                        isSelected: waypoint.isSelected)
+                            let snapped = result.snapped[waypoint.id] ?? originalCoordinates[waypoint.id] ?? waypoint.coordinate
+                            return associated(waypoint.at(snapped), mode: automaticOptions?.mode ?? .regular)
                         }
                         legCache = Dictionary(uniqueKeysWithValues: result.legs.map { ($0.key, $0) })
                         manualCalculatedRouteID = calculatingRouteID
@@ -2017,7 +2092,7 @@ final class RouteViewModel {
             throw RouteSnapshotConversionError.incompleteRoute
         }
         let via = Array(forward.dropFirst().dropLast().filter(\.isSelected).reversed())
-        let worker = RouteViewModel(legFetcher: legFetcher)
+        let worker = RouteViewModel(database: database, legFetcher: legFetcher)
         if let options = automaticOptions {
             let result = await worker.generateAutomaticRoute(from: start, through: via, to: end,
                 stopInterval: options.stopInterval, expressMode: !avoidHighwaysForCurrentRoute,
@@ -2084,11 +2159,7 @@ final class RouteViewModel {
                                                              incoming: built.last!) {
                 built.removeLast()
                 built.append(contentsOf: corrected.legs)
-                effective[effective.count - 1] = MapWaypoint(
-                    id: b.id, coordinate: corrected.snapped[b.id] ?? b.coordinate,
-                    title: b.title, names: b.names, plannedDwellSeconds: b.plannedDwellSeconds, managedWaypointID: b.managedWaypointID,
-                    isSelected: b.isSelected
-                )
+                effective[effective.count - 1] = b.at(corrected.snapped[b.id] ?? b.coordinate)
             } else {
                 // Keep the existing A → B preview and fetch only the missing B → C leg.
                 built.append(try await fetchLeg(from: b, to: next))
