@@ -187,6 +187,16 @@
     "+%lld" : {
 
     },
+    "🚏 #%@ - %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "🚏 #%1$@ - %2$@"
+          }
+        }
+      }
+    },
     "0" : {
 
     },
@@ -421,6 +431,12 @@
     "Complete route calculations before starting a drive." : {
 
     },
+    "Connecting routes" : {
+
+    },
+    "Correspondances" : {
+
+    },
     "Could Not Clear Cache" : {
 
     },
@@ -428,6 +444,9 @@
 
     },
     "Could not refresh route: %@" : {
+
+    },
+    "Could not save stop names" : {
 
     },
     "Create a Branch" : {
@@ -455,6 +474,9 @@
 
     },
     "Default stop name" : {
+
+    },
+    "Delay +%lld mins" : {
 
     },
     "Delete" : {
@@ -489,6 +511,9 @@
 
     },
     "Destination reached" : {
+
+    },
+    "Destination unavailable" : {
 
     },
     "Direction" : {
@@ -557,6 +582,9 @@
     "Duration" : {
 
     },
+    "Early -%lld mins" : {
+
+    },
     "Edit" : {
 
     },
@@ -564,6 +592,9 @@
 
     },
     "Edit Route" : {
+
+    },
+    "Edit stop names" : {
 
     },
     "Edit stopover duration" : {
@@ -766,6 +797,9 @@
     "Location access is off. Turn it on in Settings to see your position." : {
 
     },
+    "Location unavailable" : {
+
+    },
     "m" : {
 
     },
@@ -802,10 +836,16 @@
     "Move stops" : {
 
     },
+    "Multi-hour intercity trips" : {
+
+    },
     "Mute announcements" : {
 
     },
     "Names in Other Languages" : {
+
+    },
+    "Names will update on %lld saved routes. Route-specific overrides are kept." : {
 
     },
     "Nearby areas will appear here after an automatic download." : {
@@ -815,6 +855,12 @@
 
     },
     "Nearby OpenStreetMap data downloads when you open the app, starting with areas closest to you and extending up to 20 km. Automatic downloads pause on mobile data when they reach the limit." : {
+
+    },
+    "Nearby Routes" : {
+
+    },
+    "Nearby Stops" : {
 
     },
     "New Branch" : {
@@ -841,7 +887,16 @@
     "No saved routes" : {
 
     },
+    "No saved stops" : {
+
+    },
+    "No stops within 200 m." : {
+
+    },
     "No timed trips" : {
+
+    },
+    "No timing" : {
 
     },
     "No waypoints were recorded." : {
@@ -854,6 +909,9 @@
 
     },
     "OK" : {
+
+    },
+    "On Time" : {
 
     },
     "On-time performance" : {
@@ -874,13 +932,16 @@
     "OpenPlanetData" : {
 
     },
-    "Opens route search with the route number pad and prefix and suffix filters" : {
+    "Opens the Route Library" : {
 
     },
     "Opens the route with stops at the selected interval." : {
 
     },
     "Opens the waypoint card" : {
+
+    },
+    "Opens this drive in the Trip Journal" : {
 
     },
     "OpenStreetMap Cache" : {
@@ -1042,6 +1103,9 @@
     "Review refined route" : {
 
     },
+    "Route %@" : {
+
+    },
     "Route %@, %@" : {
       "localizations" : {
         "en" : {
@@ -1079,6 +1143,9 @@
     "Route Name" : {
 
     },
+    "Route number" : {
+
+    },
     "Route Number" : {
 
     },
@@ -1092,6 +1159,12 @@
 
     },
     "Route through highways are preferred when Express Mode is on" : {
+
+    },
+    "Routes" : {
+
+    },
+    "Routes Starting Here" : {
 
     },
     "Routes you save will appear here." : {
@@ -1113,6 +1186,12 @@
 
     },
     "Save route permanently?" : {
+
+    },
+    "Save shared names" : {
+
+    },
+    "Save shared stop names?" : {
 
     },
     "Save the current direction only." : {
@@ -1146,13 +1225,31 @@
     "Search route names" : {
 
     },
+    "Search route numbers" : {
+
+    },
     "Search routes by" : {
+
+    },
+    "Search stop names" : {
+
+    },
+    "Search stop numbers" : {
+
+    },
+    "Search stops by" : {
 
     },
     "Settings" : {
 
     },
+    "Shared by saved routes that use this stop." : {
+
+    },
     "Shared waypoint" : {
+
+    },
+    "Short trips within a city" : {
 
     },
     "Show %lld more" : {
@@ -1165,9 +1262,6 @@
 
     },
     "Show full route" : {
-
-    },
-    "Show less" : {
 
     },
     "Show route on map" : {
@@ -1212,6 +1306,25 @@
     "Stop" : {
 
     },
+    "Stop %@, %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stop %1$@, %2$@"
+          }
+        }
+      }
+    },
+    "Stop Library" : {
+
+    },
+    "Stop name" : {
+
+    },
+    "Stop number" : {
+
+    },
     "Stop placement" : {
 
     },
@@ -1224,7 +1337,13 @@
     "Stopover for 1 minute" : {
 
     },
+    "Stops" : {
+
+    },
     "Stops favour roadside services, then attractions, then towns and cities." : {
+
+    },
+    "Stops from shared routes will appear here." : {
 
     },
     "Storage" : {
@@ -1312,6 +1431,9 @@
 
     },
     "Unmute announcements" : {
+
+    },
+    "Unnamed stop" : {
 
     },
     "Use Current Location" : {

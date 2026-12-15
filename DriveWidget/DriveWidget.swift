@@ -93,17 +93,16 @@ private struct JourneyCard: View {
     var body: some View {
         Group {
             if state.status == .arrived {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Badge(attributes: context.attributes, arrived: true)
-                        Text("Out of Service").font(.caption.weight(.semibold))
-                    }
-                    ArrivedDestination(destination: context.attributes.destination)
+                ViewThatFits(in: .vertical) {
+                    arrivedCard(showConnections: small)
+                    arrivedCard(showConnections: false)
                 }
             } else if small {
                 ViewThatFits(in: .vertical) {
-                    compactLayout(tight: false)
-                    compactLayout(tight: true)
+                    compactLayout(tight: false, showConnections: true)
+                    compactLayout(tight: true, showConnections: true)
+                    compactLayout(tight: false, showConnections: false)
+                    compactLayout(tight: true, showConnections: false)
                 }
             } else {
                 lockScreenCard
@@ -113,7 +112,18 @@ private struct JourneyCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func compactLayout(tight: Bool) -> some View {
+    private func arrivedCard(showConnections: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Badge(attributes: context.attributes, arrived: true)
+                Text("Out of Service").font(.caption.weight(.semibold))
+            }
+            ArrivedDestination(destination: context.attributes.destination)
+            if showConnections { connectionChips }
+        }
+    }
+
+    private func compactLayout(tight: Bool, showConnections: Bool) -> some View {
         VStack(alignment: .leading, spacing: tight ? 0 : 1) {
             HStack(spacing: 3) {
                 Badge(attributes: context.attributes)
@@ -121,20 +131,57 @@ private struct JourneyCard: View {
                     .font(.caption2).lineLimit(1)
             }
             HStack(alignment: .center, spacing: 4) {
-                Text(state.compactNextName ?? status)
-                    .font(.headline.bold())
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 1)
-                if state.status != .arrived {
-                    Minutes(context: context, numberFont: tight ? .title3.bold() : .title2.bold())
-                        .foregroundStyle(delayed ? Color.red : Color.primary)
-                        .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: tight ? 0 : 1) {
+                    Text(state.compactNextName ?? status)
+                        .font(.headline.bold())
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showConnections { connectionChips }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Minutes(context: context, numberFont: tight ? .title3.bold() : .title2.bold())
+                    .foregroundStyle(delayed ? Color.red : Color.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
             }
             compactDestination
             compactStatusAndDelay(tight: tight)
         }
+    }
+
+    @ViewBuilder private var connectionChips: some View {
+        if let routes = state.connectingRoutes, !routes.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                if routes.count >= 4 { connectionRow(routes.prefix(4)) }
+                if routes.count >= 3 { connectionRow(routes.prefix(3)) }
+                if routes.count >= 2 { connectionRow(routes.prefix(2)) }
+                connectionRow(routes.prefix(1))
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+    }
+
+    private func connectionRow(_ routes: ArraySlice<DriveActivityAttributes.ConnectionChip>) -> some View {
+        HStack(spacing: 3) {
+            ForEach(routes) { route in
+                let luminance = 0.2126 * linear(route.red) + 0.7152 * linear(route.green) + 0.0722 * linear(route.blue)
+                Text(verbatim: route.number)
+                    .font(.caption2.bold().monospacedDigit())
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .foregroundStyle(luminance > 0.179 ? Color.black : Color.white)
+                    .background(Color(red: route.red, green: route.green, blue: route.blue),
+                                in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Connecting routes")
+        .accessibilityValue(routes.map(\.number).joined(separator: ", "))
+    }
+
+    private func linear(_ channel: Double) -> Double {
+        channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
     }
 
     private var compactDestination: some View {

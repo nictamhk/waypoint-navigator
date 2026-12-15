@@ -117,7 +117,12 @@ final class AppNavigation {
     private(set) var plannerEntryRequest: PlannerEntryRequest?
     private(set) var routeSearchRequestID: UUID?
     private(set) var routes: [SavedRoute] = [] {
-        didSet { stopLibrary = StopLibrary(routes: routes) }
+        didSet {
+            stopLibrary = StopLibrary(routes: routes)
+            if let drive = activeDrive, drive.session.isDriving {
+                drive.session.setInterchange(stopLibrary.connections(for: drive.stopIdentities, excluding: drive.identity.number))
+            }
+        }
     }
     private(set) var stopLibrary = StopLibrary()
     private(set) var libraryRevision = 0
@@ -131,7 +136,12 @@ final class AppNavigation {
     }
 
     func openTripHistory(for route: SavedRoute) {
-        tripHistoryRequest = TripHistoryRequest(route: TripHistoryRoute(route))
+        tripHistoryRequest = TripHistoryRequest(destination: .route(TripHistoryRoute(route)))
+        tab = .journal
+    }
+
+    func openTripHistory(tripID: UUID) {
+        tripHistoryRequest = TripHistoryRequest(destination: .trip(tripID))
         tab = .journal
     }
 
@@ -140,10 +150,14 @@ final class AppNavigation {
         return recentRouteIDs.compactMap { lookup[$0] }
     }
 
-    func reloadRoutes() {
+    func reloadRoutes(recordingActivityFor routeID: UUID? = nil) {
         do {
             routes = SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll())
-            recentRouteIDs = try RouteDatabase.local.recentRouteIDs()
+            if let routeID {
+                recentRouteIDs = try RouteDatabase.local.recordActivity(routeID)
+            } else {
+                recentRouteIDs = try RouteDatabase.local.recentRouteIDs()
+            }
             libraryError = nil
             libraryRevision += 1
         } catch {
@@ -294,7 +308,12 @@ final class AppNavigation {
     }
 
     func openRouteSearch() {
+        openRouteLibrary()
         routeSearchRequestID = UUID()
+    }
+
+    func openRouteLibrary() {
+        routeSearchRequestID = nil
         librarySection = .routes
         tab = .library
     }
@@ -374,7 +393,13 @@ final class AppNavigation {
                 session.announcementContent.routeName = name
                 session.announcementContent.routeNames = names
                 session.announcementContent.spokenRouteNames = identity.spokenNames
+                if draft == nil {
+                    session.setInterchange(stopLibrary.connections(for: stopIdentities, excluding: identity.number))
+                }
                 try session.startDrive(snapshot: snapshot, assignsSpecialNumber: draft != nil)
+                if draft != nil {
+                    session.setInterchange(stopLibrary.connections(for: stopIdentities, excluding: session.announcementContent.number))
+                }
                 let displayedIdentity = DriveIdentity(routeID: identity.routeID, number: session.announcementContent.number,
                                                       name: name, color: identity.color, names: names, spokenNames: identity.spokenNames)
                 activeDrive = ActiveDrive(identity: displayedIdentity, snapshot: snapshot, session: session,

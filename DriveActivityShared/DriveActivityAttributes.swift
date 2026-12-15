@@ -22,6 +22,14 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         case arrived = "Terminus reached"
     }
 
+    struct ConnectionChip: Codable, Hashable, Identifiable {
+        let number: String
+        let red: Double
+        let green: Double
+        let blue: Double
+        var id: String { number }
+    }
+
     struct ContentState: Codable, Hashable {
         var status: Status
         var updated: Date
@@ -34,6 +42,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var showsFrenchNextName: Bool?
         var alternateNextNames: [String]?
         var nextNameIndex: Int?
+        var connectingRoutes: [ConnectionChip]?
         var scheduled: Date?
         var arrival: Date?
         var stopoverDeparture: Date?
@@ -101,6 +110,7 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         func needsUpdate(after old: Self) -> Bool {
             if status != old.status || stopID != old.stopID || occurrence != old.occurrence
                 || stopoverDeparture != old.stopoverDeparture
+                || connectingRoutes != old.connectingRoutes
                 || destinationTimeZoneIdentifier != old.destinationTimeZoneIdentifier
                 || originTimeZoneIdentifier != old.originTimeZoneIdentifier { return true }
             func changed(_ lhs: Double?, _ rhs: Double?, by threshold: Double) -> Bool {

@@ -1756,9 +1756,10 @@ final class RouteViewModel {
         return true
     }
 
-    func saveRouteChanges() async {
-        guard let route = savedRoute ?? loadedPreset else { return }
-        await saveRoute(routeNumber: route.routeNumber, name: route.name, color: route.color, keepsDetails: true)
+    @discardableResult
+    func saveRouteChanges() async -> Bool {
+        guard let route = savedRoute ?? loadedPreset else { return false }
+        return await saveRoute(routeNumber: route.routeNumber, name: route.name, color: route.color, keepsDetails: true)
     }
 
     @discardableResult

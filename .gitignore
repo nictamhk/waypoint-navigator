@@ -1,1 +1,6 @@
 agent.md
+
+# Xcode build counter, local to this checkout
+/Configuration/.build-number
+/Configuration/.build-number.lock
+/Configuration/.build-number.tmp

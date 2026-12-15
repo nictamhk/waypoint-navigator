@@ -812,7 +812,7 @@ struct WaypointMapView: View {
             if automaticStopMode == .roadTrip {
                 ViewThatFits(in: .vertical) {
                     VStack(spacing: 6) {
-                        preview.frame(minHeight: 48, idealHeight: 48, maxHeight: isMapExpanded ? 112 : 88)
+                        preview.frame(minHeight: 48, idealHeight: 48, maxHeight: .infinity)
                             .layoutPriority(-1)
                         setup.fixedSize(horizontal: false, vertical: true)
                     }
@@ -839,7 +839,7 @@ struct WaypointMapView: View {
             } else {
                 ViewThatFits(in: .vertical) {
                     VStack(spacing: 8) {
-                        preview.frame(minHeight: 100, maxHeight: isMapExpanded ? .infinity : 170)
+                        preview.frame(minHeight: 100, idealHeight: 100, maxHeight: .infinity)
                             .layoutPriority(-1)
                         setup.fixedSize(horizontal: false, vertical: true)
                     }
@@ -952,12 +952,7 @@ struct WaypointMapView: View {
     private var automaticRoutePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Route Options").font(.subheadline.weight(.semibold))
-            Picker("Stop placement", selection: $automaticStopMode) {
-                ForEach(AutomaticStopMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
+            automaticStopModePicker
 
             if automaticStopMode == .roadTrip {
                 roadTripPresetSection
@@ -990,6 +985,27 @@ struct WaypointMapView: View {
         .padding([.horizontal, .bottom], isMapExpanded ? 6 : 10)
         .padding(.top, 4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var automaticStopModePicker: some View {
+        VStack(spacing: 3) {
+            Picker("Stop placement", selection: $automaticStopMode) {
+                ForEach(AutomaticStopMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(AutomaticStopMode.allCases) { mode in
+                    Text(mode == .regular ? "Short trips within a city" : "Multi-hour intercity trips")
+                        .font(.caption2.smallCaps().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
     }
 
     private func routeOptionToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>,
@@ -2443,8 +2459,7 @@ struct WaypointMapView: View {
 
     private func persistRouteChanges() {
         Task {
-            await routeViewModel.saveRouteChanges()
-            finishRouteSave()
+            if await routeViewModel.saveRouteChanges() { finishRouteSave() }
         }
     }
 
@@ -2452,7 +2467,7 @@ struct WaypointMapView: View {
         if let savedRoute = routeViewModel.savedRoute {
             provisionalIdentity = DriveIdentity(route: savedRoute)
         }
-        navigation.reloadRoutes()
+        navigation.reloadRoutes(recordingActivityFor: routeViewModel.savedRoute?.id)
     }
 
     private func configureRouteNumberFields(from fullNumber: String) {

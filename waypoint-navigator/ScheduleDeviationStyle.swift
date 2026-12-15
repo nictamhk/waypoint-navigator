@@ -7,10 +7,18 @@ struct ScheduleDeviationStyle {
 
     let seconds: TimeInterval?
 
-    var label: String {
-        guard let deviation = seconds, deviation.isFinite else { return "—" }
-        guard abs(deviation) >= 30 else { return "On time" }
-        guard let minutes = Int(exactly: (abs(deviation) / 60).rounded()) else { return "—" }
+    var label: String { label(forTripOutcome: false) }
+    var tripOutcomeLabel: String { label(forTripOutcome: true) }
+
+    private func label(forTripOutcome: Bool) -> String {
+        guard let deviation = seconds, let minutes = Int(exactly: (abs(deviation) / 60).rounded()) else {
+            return forTripOutcome ? String(localized: "No timing") : "—"
+        }
+        if forTripOutcome {
+            if minutes == 0 { return String(localized: "On Time") }
+            return deviation > 0 ? String(localized: "Delay +\(minutes) mins") : String(localized: "Early -\(minutes) mins")
+        }
+        if minutes == 0 { return "On time" }
         return deviation > 0 ? "Delay +\(minutes) min" : "Early -\(minutes) min"
     }
 

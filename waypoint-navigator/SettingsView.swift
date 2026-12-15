@@ -6,6 +6,13 @@ struct SettingsView: View {
     @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
 
+    private var versionLabel: Text {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let hexadecimal = build.flatMap { UInt64($0) }.map { String($0, radix: 16, uppercase: true) } ?? "—"
+        return Text("Version \(version) (\(hexadecimal))")
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -30,6 +37,9 @@ struct SettingsView: View {
                 }
                 Section("Audio") {
                     NavigationLink("Announcements") { AnnouncementSettingsView() }
+                }
+                Section {
+                    versionLabel.foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Settings")

@@ -87,6 +87,23 @@ final class DriveSessionModel {
         baseline.addingTimeInterval(scheduleOffset)
     }
 
+    private(set) var interchange: [UUID: [SavedRoute]] = [:]
+    @ObservationIgnored private var activityInterchange: [UUID: [DriveActivityAttributes.ConnectionChip]] = [:]
+
+    func setInterchange(_ connections: [UUID: [SavedRoute]]) {
+        interchange = connections
+        activityInterchange = connections.mapValues { routes in
+            // The compact activity has limited room and a bounded ActivityKit payload.
+            var seen = Set<String>()
+            return routes.prefix(4).compactMap { route -> DriveActivityAttributes.ConnectionChip? in
+                let number = String(Self.activityLabel(route.routeNumber).prefix(16))
+                guard seen.insert(number).inserted else { return nil }
+                return .init(number: number, red: route.color.red, green: route.color.green, blue: route.color.blue)
+            }
+        }
+        LiveActivityManager.shared.setConnectingRoutes(activityInterchange, session: sessionGeneration)
+    }
+
     func scheduleDeviation(at progress: Double, timestamp: Date) -> TimeInterval? {
         guard hasCalibratedSchedule, let planned = snapshot?.plannedArrival(at: progress) else { return nil }
         return deviation(at: timestamp, plannedPassage: planned)
@@ -282,10 +299,14 @@ final class DriveSessionModel {
         content.stopoverDeparture = stopoverDeparture
         if status == .arrived {
             content.progress = 1
+            if let terminus = snapshot.stops.last {
+                content.connectingRoutes = activityInterchange[terminus.id]
+            }
             return content
         }
         if let stop {
             content.stopID = stop.id
+            content.connectingRoutes = activityInterchange[stop.id]
             content.occurrence = stop.index
             let names = presentationLanguages().map {
                 Self.activityLabel(displayName(snapshot.waypoints[stop.index], language: $0) ?? "Stop")

@@ -81,12 +81,22 @@ final class LiveActivityManager {
         held = State(status: .gpsUnavailable, updated: date, totalStops: held.totalStops,
                      stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName,
                      nextNameFrench: held.nextNameFrench, alternateNextNames: held.alternateNextNames,
-                     nextNameIndex: held.nextNameIndex,
+                     nextNameIndex: held.nextNameIndex, connectingRoutes: held.connectingRoutes,
                      lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival,
                      destinationTimeZoneIdentifier: held.destinationTimeZoneIdentifier,
                      originTimeZoneIdentifier: held.originTimeZoneIdentifier)
         previous = held
         input?.yield(held)
+    }
+
+    func setConnectingRoutes(_ routes: [UUID: [DriveActivityAttributes.ConnectionChip]], session id: UUID) {
+        guard sessionID == id, var state = previous else { return }
+        if let stop = lastFixState?.stopID { lastFixState?.connectingRoutes = routes[stop] }
+        let chips = state.stopID.flatMap { routes[$0] }
+        guard state.connectingRoutes != chips else { return }
+        state.connectingRoutes = chips
+        previous = state
+        input?.yield(state)
     }
 
     func setRouteTimeZones(origin: TimeZone?, destination: TimeZone?, session id: UUID) {

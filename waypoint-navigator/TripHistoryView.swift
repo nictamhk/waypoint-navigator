@@ -53,7 +53,8 @@ struct TripHistoryView: View {
     }
 
     let navigation: AppNavigation
-    let request: TripHistoryRequest?
+    private let requestedRoute: TripHistoryRoute?
+    @State private var tripPath: [UUID]
     @State private var filters: Filters
     @State private var routes: [TripHistoryRoute] = []
     @State private var trips: [TripHistorySummary] = []
@@ -67,18 +68,33 @@ struct TripHistoryView: View {
 
     init(navigation: AppNavigation, request: TripHistoryRequest?) {
         self.navigation = navigation
-        self.request = request
-        _filters = State(initialValue: Filters(routeID: request?.route.id))
+        switch request?.destination {
+        case .route(let route):
+            requestedRoute = route
+            _tripPath = State(initialValue: [])
+            _filters = State(initialValue: Filters(routeID: route.id))
+        case .trip(let id):
+            requestedRoute = nil
+            _tripPath = State(initialValue: [id])
+            _filters = State(initialValue: Filters())
+        case nil:
+            requestedRoute = nil
+            _tripPath = State(initialValue: [])
+            _filters = State(initialValue: Filters())
+        }
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $tripPath) {
             VStack(spacing: 0) {
                 journalHeader
                 tripList
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: UUID.self) { id in
+                TripHistoryDetailView(navigation: navigation, id: id, onDeletion: reload)
+            }
             .task(id: filters) { reload() }
             .onChange(of: navigation.activeHistoryTripID) { _, _ in reload() }
             .onChange(of: navigation.libraryRevision) { _, _ in reload() }
@@ -134,9 +150,7 @@ struct TripHistoryView: View {
                 ForEach(groupedDays, id: \.day) { group in
                     Section {
                         ForEach(group.trips) { trip in
-                            NavigationLink {
-                                TripHistoryDetailView(navigation: navigation, id: trip.id, onDeletion: reload)
-                            } label: {
+                            NavigationLink(value: trip.id) {
                                 tripRow(trip)
                             }
                             .swipeActions(allowsFullSwipe: false) {
@@ -239,7 +253,7 @@ struct TripHistoryView: View {
 
     private var selectedRoute: TripHistoryRoute? {
         guard let id = filters.routeID else { return nil }
-        return routes.first { $0.id == id } ?? (request?.route.id == id ? request?.route : nil)
+        return routes.first { $0.id == id } ?? (requestedRoute?.id == id ? requestedRoute : nil)
     }
 
     private var routeFilter: some View {
@@ -369,7 +383,7 @@ struct TripHistoryView: View {
         let selected = routes.first { $0.id == filters.routeID }
         do {
             routes = try TripHistoryStore.local.routes()
-            for route in [request?.route, selected].compactMap({ $0 }) {
+            for route in [requestedRoute, selected].compactMap({ $0 }) {
                 if !routes.contains(where: { $0.id == route.id }) { routes.insert(route, at: 0) }
             }
             loadPage(after: nil)

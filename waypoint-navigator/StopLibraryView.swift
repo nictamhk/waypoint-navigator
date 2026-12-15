@@ -356,9 +356,7 @@ struct StopLibraryView: View {
 
     private func displayName(_ stop: StopLibraryEntry) -> String {
         let language = locale.language.languageCode?.identifier ?? "en"
-        let names = StopLink(identity: stop.identity).displayNames(original: [:], title: nil)
-        return StreetNameNormalizer.displayName(LocalizedText(names), language: language, translates: translatesNames)
-            ?? String(localized: "Unnamed stop")
+        return stop.displayName(language: language, translates: translatesNames)
     }
 }
 
@@ -375,7 +373,7 @@ struct StopRouteChips: View {
     }
 }
 
-private struct RouteChipRows: Layout {
+struct RouteChipRows: Layout {
     private let spacing: CGFloat = 4
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

@@ -6,6 +6,17 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXAggregateTarget section */
+		AC7200000000000000000001 /* Build Number */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = AC7200000000000000000002;
+			buildPhases = (AC7200000000000000000003 /* Generate Build Number */);
+			dependencies = ();
+			name = "Build Number";
+			productName = "Build Number";
+		};
+/* End PBXAggregateTarget section */
+
 /* Begin PBXBuildFile section */
 		9504DEFA30B3777D00E18C1C /* NavigationCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9504DEF930B3777D00E18C1C /* NavigationCore */; };
 		AC7100000000000000000004 /* DriveWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AC7100000000000000000001 /* DriveWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -186,6 +197,7 @@
 				9504DEBF30B1EE2A00E18C1C /* Frameworks */,
 				9504DEC030B1EE2A00E18C1C /* Resources */,
 				AC7100000000000000000005 /* Embed App Extensions */,
+				AC7200000000000000000007 /* Stamp Build Number */,
 			);
 			buildRules = (
 			);
@@ -255,10 +267,12 @@
 			buildConfigurationList = AC710000000000000000000A /* Build configuration list for PBXNativeTarget "DriveWidget" */;
 			buildPhases = (
 				AC7100000000000000000009 /* Sources */,
+				AC7200000000000000000008 /* Stamp Build Number */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AC7200000000000000000004,
 			);
 			fileSystemSynchronizedGroups = (
 				AC7100000000000000000002 /* DriveWidget */,
@@ -342,6 +356,7 @@
 			);
 			projectRoot = "";
 			targets = (
+				AC7200000000000000000001 /* Build Number */,
 				AC7100000000000000000008 /* DriveWidget */,
 				9504DEC130B1EE2A00E18C1C /* waypoint-navigator */,
 				9504DECE30B1EE2D00E18C1C /* waypoint-navigatorTests */,
@@ -373,6 +388,43 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AC7200000000000000000003 /* Generate Build Number */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/Configuration/GenerateBuildNumber.sh");
+			outputPaths = ("$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			name = "Generate Build Number";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/Configuration/GenerateBuildNumber.sh\"";
+		};
+		AC7200000000000000000007 /* Stamp Build Number */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)", "$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			name = "Stamp Build Number";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nread -r number < \"$SCRIPT_INPUT_FILE_1\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $number\" \"$SCRIPT_INPUT_FILE_0\"";
+		};
+		AC7200000000000000000008 /* Stamp Build Number */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)", "$(BUILT_PRODUCTS_DIR)/WaypointBuildNumber");
+			name = "Stamp Build Number";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nread -r number < \"$SCRIPT_INPUT_FILE_1\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $number\" \"$SCRIPT_INPUT_FILE_0\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		9504DEBE30B1EE2A00E18C1C /* Sources */ = {
@@ -406,6 +458,10 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		AC7200000000000000000004 = {
+			isa = PBXTargetDependency;
+			target = AC7200000000000000000001 /* Build Number */;
+		};
 		9504DED130B1EE2D00E18C1C /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 9504DEC130B1EE2A00E18C1C /* waypoint-navigator */;
@@ -424,6 +480,16 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		AC7200000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { ENABLE_USER_SCRIPT_SANDBOXING = NO; };
+			name = Debug;
+		};
+		AC7200000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { ENABLE_USER_SCRIPT_SANDBOXING = NO; };
+			name = Release;
+		};
 		9504DEE130B1EE2D00E18C1C /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -551,11 +617,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = StopsAlong;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
+				CURRENT_PROJECT_VERSION = 104;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
@@ -569,7 +636,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "COMP7506.waypoint-navigator";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -588,11 +655,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = StopsAlong;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
+				CURRENT_PROJECT_VERSION = 104;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
@@ -606,7 +674,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "COMP7506.waypoint-navigator";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -704,17 +772,18 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/DriveWidget.plist;
+				CURRENT_PROJECT_VERSION = 104;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Waypoint Drive";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "COMP7506.waypoint-navigator.DriveWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -728,17 +797,18 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = TUAYQRNG94;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Configuration/DriveWidget.plist;
+				CURRENT_PROJECT_VERSION = 104;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_KEY_CFBundleDisplayName = "Waypoint Drive";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "COMP7506.waypoint-navigator.DriveWidget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -750,6 +820,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		AC7200000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC7200000000000000000005 /* Debug */, AC7200000000000000000006 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		9504DEBD30B1EE2A00E18C1C /* Build configuration list for PBXProject "waypoint-navigator" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

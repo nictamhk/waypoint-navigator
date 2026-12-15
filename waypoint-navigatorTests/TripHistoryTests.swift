@@ -23,6 +23,8 @@ struct TripHistoryTests {
                                      stops: [stop], warnings: [])
             let first = UUID(), second = UUID(), interrupted = UUID(), active = UUID()
             let writer = DriveHistoryStore(database: database)
+            let reader = TripHistoryStore(database: database)
+            #expect(try reader.latestCompletedTrip() == nil)
             for (id, line, offset) in [(first, route, 0), (second, variant, 10),
                                         (interrupted, route, 20), (active, route, 30)] {
                 try writer.start(id: id, snapshot: plan, routeID: line.id, patternKey: nil,
@@ -42,7 +44,6 @@ struct TripHistoryTests {
             _ = try database.save(route)
             try database.archive(route.id)
 
-            let reader = TripHistoryStore(database: database)
             #expect(try reader.routes().first(where: { $0.id == route.id })?.color == color)
             let ids = try reader.trips(routeID: route.id, since: nil, status: nil, activeTripID: active, after: nil).map(\.id)
             #expect(ids == [active, interrupted, first])
@@ -64,6 +65,19 @@ struct TripHistoryTests {
             #expect(stats[route.id]?.count == 3)
             #expect(stats[route.id]?.lastTravelledAt == start.addingTimeInterval(30))
             #expect(stats[variant.id]?.count == 1)
+
+            let lastDrive = try reader.latestCompletedTrip()
+            #expect(lastDrive?.id == first)
+            #expect(lastDrive?.endedAt == passage)
+            #expect(lastDrive?.destination == "Original stop")
+            #expect(lastDrive?.lastStopDelay == 60)
+
+            let laterCompletion = UUID()
+            try writer.start(id: laterCompletion, snapshot: plan, routeID: variant.id, patternKey: nil,
+                             number: variant.routeNumber, name: variant.name, color: variant.color,
+                             at: start.addingTimeInterval(-10))
+            try writer.finish(id: laterCompletion, reason: "destination_reached", at: passage.addingTimeInterval(60))
+            #expect(try reader.latestCompletedTrip()?.id == laterCompletion)
         }
     }
 

@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import NavigationCore
 
@@ -6,6 +7,12 @@ struct StopLibraryEntry: Identifiable {
     let routes: [SavedRoute]
     let numberedRoutes: [SavedRoute]
     var id: Int64 { identity.id }
+
+    func displayName(language: String, translates: Bool) -> String {
+        let names = StopLink(identity: identity).displayNames(original: [:], title: nil)
+        return StreetNameNormalizer.displayName(LocalizedText(names), language: language, translates: translates)
+            ?? String(localized: "Unnamed stop")
+    }
 
     func affectedRoutes(by names: StopIdentity) -> Int {
         routes.count { route in
@@ -22,6 +29,7 @@ struct StopLibraryEntry: Identifiable {
 struct StopLibrary {
     let entries: [StopLibraryEntry]
     let byID: [Int64: StopLibraryEntry]
+    private let byLatitude: [StopLibraryEntry]
 
     init(routes: [SavedRoute] = []) {
         var identities: [Int64: StopIdentity] = [:]
@@ -43,6 +51,33 @@ struct StopLibrary {
             return StopLibraryEntry(identity: identity, routes: serving, numberedRoutes: numbered)
         }
         byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        byLatitude = entries.sorted { $0.identity.coordinate.latitude < $1.identity.coordinate.latitude }
+    }
+
+    func nearbyStops(from coordinate: GeoCoordinate) -> [StopLibraryEntry] {
+        let radius = 200.0
+        let latitudeMargin = radius / 110_000
+        let origin = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let south = coordinate.latitude - latitudeMargin
+        let north = coordinate.latitude + latitudeMargin
+        var lower = 0
+        var upper = byLatitude.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if byLatitude[middle].identity.coordinate.latitude < south {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        let candidates = byLatitude[lower...].prefix { $0.identity.coordinate.latitude <= north }
+        return candidates.compactMap { stop -> (stop: StopLibraryEntry, distance: Double)? in
+            let point = stop.identity.coordinate
+            let distance = origin.distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude))
+            return distance <= radius ? (stop, distance) : nil
+        }.sorted {
+            $0.distance == $1.distance ? $0.stop.id < $1.stop.id : $0.distance < $1.distance
+        }.map(\.stop)
     }
 
     func connections(for stops: [UUID: Int64], excluding currentNumber: String) -> [UUID: [SavedRoute]] {

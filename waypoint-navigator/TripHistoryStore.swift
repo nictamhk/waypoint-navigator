@@ -22,8 +22,13 @@ struct TripHistoryRoute: Identifiable {
 }
 
 struct TripHistoryRequest: Identifiable {
+    enum Destination {
+        case route(TripHistoryRoute)
+        case trip(UUID)
+    }
+
     let id = UUID()
-    let route: TripHistoryRoute
+    let destination: Destination
 }
 
 enum TripHistoryStatus: String, CaseIterable, Identifiable {
@@ -220,6 +225,18 @@ struct TripHistoryStore {
             \(Self.summaryQuery) ORDER BY d.started_at DESC, d.id DESC
             """
         return try database.connection().query(sql, values + Self.runTimingParameters).map(summary)
+    }
+
+    func latestCompletedTrip() throws -> TripHistorySummary? {
+        let (conditions, values) = runFilter(routeID: nil, since: nil, until: nil, status: .completed, activeTripID: nil)
+        let row = try database.connection().query("""
+            WITH selected_runs AS (
+                SELECT d.* FROM runs d WHERE \(conditions.joined(separator: " AND "))
+                ORDER BY d.ended_at DESC, d.started_at DESC, d.id DESC LIMIT 1
+            ), \(Self.runTimingQuery)
+            \(Self.summaryQuery)
+            """, values + Self.runTimingParameters).first
+        return try row.map(summary)
     }
 
     func journalMetrics(routeID: UUID?, since: Date?, until: Date? = nil,
