@@ -56,17 +56,24 @@ public struct RouteMatcher: Sendable {
     private let configuration: Configuration
     private var filter: ProgressFilter?
     private var progress = 0.0
+    private var restoredProgress: Double?
     private var reverseCount = 0
 
-    public init(geometry: RouteGeometry, configuration: Configuration = Configuration()) {
+    public init(geometry: RouteGeometry, configuration: Configuration = Configuration(), restoringProgress: Double? = nil) {
         self.geometry = geometry
         self.configuration = configuration
+        if let restoringProgress, restoringProgress.isFinite,
+           restoringProgress >= 0, restoringProgress <= geometry.totalLength {
+            progress = restoringProgress
+            restoredProgress = restoringProgress
+        }
     }
 
     public mutating func reset(geometry: RouteGeometry) {
         self.geometry = geometry
         filter = nil
         progress = 0
+        restoredProgress = nil
         reverseCount = 0
     }
 
@@ -132,6 +139,10 @@ public struct RouteMatcher: Sendable {
             if let predicted, let anchor {
                 total += min(pow((c.chainage - predicted) / predictedSigma, 2), 25)
                 if c.chainage < anchor - tolerance - 2 * accuracy { total += 50 }
+            } else if let restoredProgress {
+                // Disambiguate overlapping passes without restricting reacquisition to the old position.
+                total += min(abs(c.chainage - restoredProgress) / 100, 1)
+                if c.chainage < restoredProgress - tolerance { total += 1 }
             }
             return total
         }
@@ -164,7 +175,10 @@ public struct RouteMatcher: Sendable {
         if reacquired || fix.horizontalAccuracy > 35 || (headingDelta ?? 0) > 45 { confidence = lowerConfidence(confidence, .medium) }
         if farFromRoute || best.distance > max(30, 3 * accuracy) || (headingDelta ?? 0) > 90 { confidence = .low }
 
-        if confidence != .low { progress = max(progress, chainage) }
+        if confidence != .low {
+            progress = max(progress, chainage)
+            restoredProgress = nil
+        }
         let behind = progress - chainage > configuration.backwardTolerance
         reverseCount = (behind || state.speed < -1.5) ? reverseCount + 1 : 0
 

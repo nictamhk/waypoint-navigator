@@ -7,6 +7,9 @@ struct StopLibraryEntry: Identifiable {
     let routes: [SavedRoute]
     let numberedRoutes: [SavedRoute]
     var id: Int64 { identity.id }
+    var isTerminus: Bool {
+        routes.contains { $0.waypoints.last?.stopIdentityID == id || $0.reverseDirection?.waypoints.last?.stopIdentityID == id }
+    }
 
     func displayName(language: String, translates: Bool) -> String {
         let names = StopLink(identity: identity).displayNames(original: [:], title: nil)

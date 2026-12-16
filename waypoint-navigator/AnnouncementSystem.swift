@@ -47,6 +47,13 @@ struct DepartureEvidence {
 struct AnnouncementEngine {
     static let terminusLeadTime: TimeInterval = 30
 
+    struct ResumeState: Codable, Equatable {
+        let welcomed: Bool
+        let observedOrigin: Bool
+        let calledStop: Int?
+        let reminderStop: Int?
+    }
+
     private var departure = DepartureEvidence()
     private var previousFix: Date?
     private var welcomed = false
@@ -61,6 +68,18 @@ struct AnnouncementEngine {
     private var lastETA: Double?
     private var target: Int?
     private var eligible = false
+
+    init(resuming state: ResumeState? = nil) {
+        guard let state else { return }
+        welcomed = state.welcomed
+        observedOrigin = state.observedOrigin
+        calledStop = state.calledStop
+        reminderStop = state.reminderStop
+    }
+
+    var resumeState: ResumeState {
+        ResumeState(welcomed: welcomed, observedOrigin: observedOrigin, calledStop: calledStop, reminderStop: reminderStop)
+    }
 
     mutating func suspend() {
         departure = DepartureEvidence()

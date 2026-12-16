@@ -10,8 +10,8 @@ private actor DriveLocationProcessor {
     private var lastFix: LocationFix?
     private var lastFixWall: Date?
 
-    init(geometry: RouteGeometry) {
-        service = RouteMatchingService(geometry: geometry)
+    init(geometry: RouteGeometry, restoringProgress: Double? = nil) {
+        service = RouteMatchingService(geometry: geometry, restoringProgress: restoringProgress)
     }
 
     func ingest(_ fix: LocationFix, liveGPS: Bool, now: Date) -> RouteMatchingService.Observation {
@@ -82,6 +82,11 @@ final class DriveSessionModel {
     private let historyPatternKey: String?
     private var recordingHistory = false
     private var nextHistoryVisit = 0
+    private var canResumeFromDisk = false
+    private var lastCheckpointAt: Date?
+    private var lastCheckpoint: DriveResumeCheckpoint?
+    private var awaitingRecoveryFix = false
+    private var unobservedThrough: Double?
 
     func calibratedArrival(_ baseline: Date) -> Date {
         baseline.addingTimeInterval(scheduleOffset)
@@ -138,6 +143,7 @@ final class DriveSessionModel {
             arrivalAnnouncementTask?.cancel()
             arrivalAnnouncementTask = nil
         }
+        saveResumeCheckpoint()
     }
 
     func repeatNextStop() {
@@ -475,18 +481,23 @@ final class DriveSessionModel {
 
     func startDrive(snapshot: RouteSnapshot, liveGPS: Bool = true,
                     replaySpeed: Double = 10, addJitter: Bool = false,
-                    addDropout: Bool = false, assignsSpecialNumber: Bool = false) throws {
+                    addDropout: Bool = false, assignsSpecialNumber: Bool = false, stopIdentities: [UUID: Int64] = [:],
+                    resumeContext: DriveResumeContext? = nil, resuming interrupted: InterruptedDrive? = nil) throws {
         try snapshot.validateForDrive()
         if Self.activeSession === self, isDriving { return }
-        let generation = UUID()
+        let generation = interrupted?.id ?? UUID()
         var historyTripID: UUID?
-        if liveGPS, let history {
+        let startedAt = now()
+        if let interrupted, liveGPS, history != nil {
+            historyTripID = interrupted.id
+        } else if liveGPS, let history {
             do {
                 announcementContent.number = try history.start(
                     id: generation, snapshot: snapshot, routeID: activityRouteID, patternKey: historyPatternKey,
                     number: announcementContent.number,
                     name: announcementContent.routeNames.historyDisplayName ?? announcementContent.routeName,
-                    color: activityRouteColor, at: now(), assignsSpecialNumber: assignsSpecialNumber)
+                    color: activityRouteColor, at: startedAt, assignsSpecialNumber: assignsSpecialNumber,
+                    stopIdentities: stopIdentities, resumeContext: resumeContext)
                 historyTripID = generation
             } catch {
                 Self.storageLog.error("Could not start recording the drive: \(error.localizedDescription, privacy: .public)")
@@ -510,22 +521,37 @@ final class DriveSessionModel {
         scheduler.onCompleted = { [weak self] in self?.announcementCompleted($0) }
         Self.activeSession = self
         self.snapshot = snapshot
-        let processor = DriveLocationProcessor(geometry: snapshot.geometry)
+        let processor = DriveLocationProcessor(geometry: snapshot.geometry, restoringProgress: interrupted?.progress)
         self.processor = processor
         latest = nil
         lastReliableObservation = nil
-        lastReliableProgress = nil
+        lastReliableProgress = interrupted?.progress
         arrivedAt = nil
-        skippedStopIDs.removeAll()
-        scheduleOffset = 0
-        hasCalibratedSchedule = false
+        skippedStopIDs = interrupted?.checkpoint?.skippedStopIDs ?? []
+        scheduleOffset = interrupted?.scheduleOffset ?? 0
+        hasCalibratedSchedule = interrupted?.progress != nil
         clearStopover()
-        lastStopoverSequence = 0
-        nextHistoryVisit = 0
+        if let stopID = interrupted?.checkpoint?.activeStopoverID,
+           let stop = snapshot.stops.first(where: { $0.id == stopID }) {
+            activeStopover = stop
+            if stop.plannedDwell >= Self.minimumLayoverDuration {
+                plannedStopoverDeparture = calibratedArrival(stop.baselineDeparture)
+            }
+            departureWarningRequested = interrupted?.checkpoint?.departureWarningRequested ?? false
+        }
+        lastStopoverSequence = interrupted?.checkpoint?.lastStopoverSequence ?? 0
+        nextHistoryVisit = interrupted?.nextHistoryVisit ?? 0
         lastHistoryTripID = historyTripID
         recordingHistory = historyTripID != nil
-        announcementEngine = AnnouncementEngine()
+        canResumeFromDisk = recordingHistory && (resumeContext != nil || interrupted != nil)
+        lastCheckpointAt = startedAt
+        lastCheckpoint = interrupted?.checkpoint
+        awaitingRecoveryFix = interrupted?.progress != nil
+        unobservedThrough = interrupted?.checkpoint?.unobservedThrough
+        announcementEngine = AnnouncementEngine(resuming: interrupted?.checkpoint?.announcements)
+        if let interrupted { announcementsMuted = interrupted.checkpoint?.announcementsMuted ?? false }
         scheduler.stop()
+        if interrupted?.checkpoint?.welcomeStarted == true { scheduler.restoreWelcome(for: generation) }
         rawFix = nil
         signal = .acquiring
         acceptedCount = 0
@@ -552,6 +578,7 @@ final class DriveSessionModel {
         }
 
         state = liveGPS ? .acquiringGPS : .driving
+        if interrupted != nil { saveResumeCheckpoint() }
         if liveGPS, let color = activityRouteColor {
             let attributes = DriveActivityAttributes(sessionID: generation, routeID: activityRouteID ?? snapshot.id,
                 routeNumber: Self.activityLabel(announcementContent.number), routeName: Self.activityLabel(announcementContent.routeName),
@@ -613,6 +640,9 @@ final class DriveSessionModel {
                 guard !Task.isCancelled, self.sessionGeneration == generation else { return }
                 self.receive(signal: signal)
                 self.announceStopoverDepartureIfNeeded(at: currentTime)
+                if self.lastCheckpointAt.map({ currentTime.timeIntervalSince($0) >= 60 }) == true {
+                    self.saveResumeCheckpoint()
+                }
             }
         }
     }
@@ -733,6 +763,10 @@ final class DriveSessionModel {
             let reachedDestination = observation.verdict == .good
                 && isAtDestination(observation.fix, matchedChainage: match.chainage, in: snapshot)
             let progress = reachedDestination ? routeLength : min(max(match.progress, 0), routeLength)
+            if awaitingRecoveryFix {
+                unobservedThrough = max(unobservedThrough ?? 0, progress)
+                awaitingRecoveryFix = false
+            }
             if firstMatch, let passage = snapshot.plannedArrival(at: progress) {
                 // Preserve the original schedule for departures near the origin.
                 // Beyond 25 m, start a fresh timetable at the matched position.
@@ -753,13 +787,17 @@ final class DriveSessionModel {
         }
 
         updateStopover(in: snapshot, observation: observation, confirmedProgress: confirmedProgress)
+        defer {
+            if let progress = confirmedProgress, recordingHistory {
+                recordHistory(in: snapshot, progress: progress, firstMatch: firstMatch,
+                              timestamp: observation.fix.timestamp, reachedDestination: false)
+            } else if canResumeFromDisk, resumeCheckpoint != lastCheckpoint {
+                saveResumeCheckpoint()
+            }
+        }
         if let progress = confirmedProgress {
             markSkippedStops(in: snapshot, from: wasOffRoute ? previousProgress : nil,
                              to: progress, excluding: previousStopover)
-            if recordingHistory {
-                recordHistory(in: snapshot, progress: progress, firstMatch: firstMatch,
-                              timestamp: observation.fix.timestamp, reachedDestination: false)
-            }
         }
         scheduler.revalidate()
         if activityRouteColor != nil {
@@ -910,19 +948,55 @@ final class DriveSessionModel {
             guard progress >= min(boundary, snapshot.geometry.totalLength) else { break }
             if skippedStopIDs.contains(stop.waypointID) {
                 visits.append(.init(stop: stop, outcome: .skipped))
-            } else if firstMatch && progress > stop.chainage + 25 {
+            } else if (firstMatch ? progress : unobservedThrough ?? 0) > stop.chainage + 25 {
                 visits.append(.init(stop: stop, outcome: .unknown))
             } else {
                 visits.append(.init(stop: stop, outcome: .passed, observedAt: timestamp))
             }
         }
-        guard firstMatch || !visits.isEmpty else { return }
+        let savedAt = now()
+        let checkpoint = canResumeFromDisk ? resumeCheckpoint : nil
+        let checkpointDue = checkpoint != nil && (checkpoint != lastCheckpoint
+            || lastCheckpointAt.map { savedAt.timeIntervalSince($0) >= 5 } != false)
+        guard firstMatch || !visits.isEmpty || checkpointDue || reachedDestination else { return }
         do {
             try history.record(id: sessionGeneration, visits: visits, scheduleOffset: scheduleOffset,
-                               progress: progress, at: timestamp)
+                               progress: progress, at: timestamp, checkpoint: checkpoint, savedAt: savedAt,
+                               arrivedAt: reachedDestination ? savedAt : nil)
             nextHistoryVisit += visits.count
+            if let checkpoint {
+                lastCheckpoint = checkpoint
+                lastCheckpointAt = savedAt
+            }
+            if reachedDestination { recordingHistory = false }
         } catch {
             Self.storageLog.error("Could not record waypoint progress: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private var resumeCheckpoint: DriveResumeCheckpoint {
+        DriveResumeCheckpoint(activeStopoverID: activeStopover?.id, lastStopoverSequence: lastStopoverSequence,
+            departureWarningRequested: departureWarningRequested, skippedStopIDs: skippedStopIDs,
+            announcementsMuted: announcementsMuted, welcomeStarted: !scheduler.needsWelcome(for: sessionGeneration),
+            announcements: announcementEngine.resumeState,
+            unobservedThrough: unobservedThrough)
+    }
+
+    func saveResumeCheckpoint() {
+        guard isDriving, canResumeFromDisk, recordingHistory, let history else { return }
+        let checkpoint = resumeCheckpoint
+        let savedAt = now()
+        do {
+            if let progress = lastReliableProgress, let timestamp = lastReliableObservation?.fix.timestamp {
+                try history.record(id: sessionGeneration, visits: [], scheduleOffset: scheduleOffset,
+                                   progress: progress, at: timestamp, checkpoint: checkpoint, savedAt: savedAt)
+            } else {
+                try history.checkpoint(id: sessionGeneration, state: checkpoint, at: savedAt)
+            }
+            lastCheckpoint = checkpoint
+            lastCheckpointAt = savedAt
+        } catch {
+            Self.storageLog.error("Could not save drive recovery: \(error.localizedDescription, privacy: .public)")
         }
     }
 

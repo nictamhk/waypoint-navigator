@@ -257,7 +257,7 @@ struct RoutePersistenceTests {
             try database.deleteRoadTripRefinement(id: job.id)
             try database.saveRoadTripRefinement(job)
             #expect(try database.loadRoadTripRefinement() == nil)
-            #expect(try connection.query("PRAGMA user_version").first?.first?.int == 10)
+            #expect(try connection.query("PRAGMA user_version").first?.first?.int == 12)
         }
     }
 
@@ -341,10 +341,10 @@ struct RoutePersistenceTests {
             #expect(routes.map(\.name) == [current.name, "Updated", new.name])
             #expect(routes[0].drivingLegs == current.drivingLegs)
             #expect(try SQLiteSnapshotStore(database: db).load() == snapshot)
-            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 10)
+            #expect(try sql.query("PRAGMA user_version").first?.first?.int == 12)
             let migratedSelections = routes[0].waypoints.map(\.isSelected)
             #expect(migratedSelections == [true, true])
-            #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 10)
+            #expect(try sql.query("SELECT COUNT(*) FROM leg_points").first?.first?.int == 12)
             #expect(try sql.query("PRAGMA foreign_key_check").isEmpty)
         }
     }
@@ -365,7 +365,7 @@ struct RoutePersistenceTests {
             let migrated = try #require(database.loadAll().first { $0.id == branch.id })
             #expect(migrated.displayName(reversed: false) == "Gimli Link via PTH 9")
             #expect(migrated.displayName(reversed: true) == "Gimli Link to Winnipeg")
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 10)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 12)
 
             var names = try #require(migrated.branchNames)
             names.setName("Lakeshore Express", reversed: false)

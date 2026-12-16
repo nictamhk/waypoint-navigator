@@ -10,6 +10,7 @@ import NavigationCore
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var navigation = AppNavigation()
     @State private var locationManager = LocationManager()
 
@@ -48,7 +49,21 @@ struct ContentView: View {
         .task {
             locationManager.start()
             navigation.reloadRoutes()
+            navigation.reloadInterruptedDrive()
             navigation.resumeRoadTripRefinement()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { navigation.reloadInterruptedDrive() }
+            if phase == .background { navigation.activeDrive?.session.saveResumeCheckpoint() }
+        }
+        .task(id: navigation.interruptedDrive?.expiresAt) {
+            guard let expiry = navigation.interruptedDrive?.expiresAt else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                navigation.reloadInterruptedDrive()
+            } catch {
+                return
+            }
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
         .onChange(of: navigation.activeDrive?.session.state) { _, state in

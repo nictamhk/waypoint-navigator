@@ -13,6 +13,9 @@
     "· %@" : {
 
     },
+    "(#%@)" : {
+
+    },
     "[Branch]" : {
       "localizations" : {
         "zh-HK" : {
@@ -311,6 +314,9 @@
     "Automatic stop interval" : {
 
     },
+    "Average delay" : {
+
+    },
     "Backspace" : {
 
     },
@@ -600,9 +606,6 @@
     "Edit Route" : {
 
     },
-    "Edit stop names" : {
-
-    },
     "Edit stopover duration" : {
 
     },
@@ -746,6 +749,9 @@
     "Intermediate stops" : {
 
     },
+    "Interrupted drive" : {
+
+    },
     "Interval stops use estimated travel times from the initial route." : {
 
     },
@@ -771,6 +777,12 @@
 
     },
     "Last confirmed" : {
+
+    },
+    "Last route" : {
+
+    },
+    "Last served" : {
 
     },
     "Last stop delay" : {
@@ -884,6 +896,9 @@
     "No recent routes." : {
 
     },
+    "No recorded visits" : {
+
+    },
     "No routes pass within 1 km." : {
 
     },
@@ -933,6 +948,9 @@
 
     },
     "Open Settings" : {
+
+    },
+    "Open stop card" : {
 
     },
     "OpenPlanetData" : {
@@ -1170,9 +1188,6 @@
     "Routes" : {
 
     },
-    "Routes serving this stop" : {
-
-    },
     "Routes Starting Here" : {
 
     },
@@ -1244,6 +1259,12 @@
 
     },
     "Search stops by" : {
+
+    },
+    "Service history" : {
+
+    },
+    "Service history unavailable" : {
 
     },
     "Settings" : {
@@ -1324,6 +1345,9 @@
           }
         }
       }
+    },
+    "Stop Card" : {
+
     },
     "Stop Library" : {
 
@@ -1406,6 +1430,9 @@
     "Time Driven" : {
 
     },
+    "Times served" : {
+
+    },
     "to and from" : {
 
     },
@@ -1437,6 +1464,9 @@
 
     },
     "Undo" : {
+
+    },
+    "Unknown" : {
 
     },
     "Unmute announcements" : {

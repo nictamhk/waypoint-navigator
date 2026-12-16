@@ -243,6 +243,45 @@ final class RouteViewModel {
         return draft
     }
 
+    struct DriveSaveDraft: Codable {
+        let identity: DriveIdentity
+        let direction: SavedRouteDirection
+        let branchSource: SavedRoute?
+        let manualRoadSnapping: Bool
+        let avoidsHighways: Bool
+        let usesIntervalEstimates: Bool
+        let isReversed: Bool
+        let cityLinkName: String?
+    }
+
+    func encodeDriveSaveDraft(identity: DriveIdentity) throws -> DriveSaveDraft {
+        try DriveSaveDraft(identity: identity, direction: savedDirection(), branchSource: branchSource,
+                           manualRoadSnapping: manualRoadSnappingEnabled, avoidsHighways: avoidHighwaysForCurrentRoute,
+                           usesIntervalEstimates: usesIntervalEstimates, isReversed: isLoadedReverse,
+                           cityLinkName: cachedCityLinkName)
+    }
+
+    static func restoreDriveSaveDraft(_ draft: DriveSaveDraft, departure: Date) -> RouteViewModel {
+        let planner = RouteViewModel()
+        let direction = draft.direction
+        planner.loadSavedRoute(SavedRoute(routeNumber: draft.identity.number, name: draft.identity.name,
+            color: draft.identity.color, waypoints: direction.waypoints, polyline: direction.polyline,
+            manualRoadSnapping: draft.manualRoadSnapping, drivingLegs: direction.drivingLegs,
+            avoidHighways: draft.avoidsHighways, automaticOptions: direction.automaticOptions))
+        planner.loadedPreset = nil
+        planner.savedRoute = nil
+        planner.protectsRouteEndpoints = false
+        planner.saveMessage = nil
+        planner.isLoadedReverse = draft.isReversed
+        planner.branchSource = draft.branchSource
+        if draft.usesIntervalEstimates { planner.intervalRouteID = planner.routeTaskID }
+        planner.calculatedSchedule = (planner.routeTaskID, departure)
+        if let name = draft.cityLinkName, let endpoints = planner.cityLinkEndpoints {
+            planner.cityLinkName = (endpoints.origin, endpoints.destination, .init(name: name, rule: .cityLink, isExpress: false))
+        }
+        return planner
+    }
+
     /// Converts the current calculated planner route without requesting directions again.
     /// Throws when the route is incomplete or its calculated polylines cannot form one route.
     func navigationSnapshot(plannedDeparture requestedDeparture: Date? = nil) throws -> RouteSnapshot {

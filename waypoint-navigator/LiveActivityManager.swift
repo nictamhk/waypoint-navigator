@@ -21,7 +21,7 @@ final class LiveActivityManager {
     private var unreliableSince: Date?
 
     func reconcile(restoredSessionID: UUID? = nil) {
-        // The planner currently restores saved routes, but never an active drive.
+        // An interrupted drive starts its activity again when the driver resumes it.
         let obsolete = DriveActivity.activities.filter { $0.attributes.sessionID != restoredSessionID }
         let preceding = worker
         worker = Task {

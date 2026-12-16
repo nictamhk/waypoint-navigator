@@ -137,7 +137,11 @@ struct NetworkHomeView: View {
             if let mapHeight { networkCard(mapHeight: mapHeight) }
             homeActions
             if let drive = navigation.activeDrive, drive.session.isDriving {
-                activeDriveCard(drive, compact: compact)
+                activeDriveCard(number: drive.identity.number, name: drive.identity.name, color: drive.identity.color,
+                                nextStopLabel: drive.nextStopLabel, interrupted: false, compact: compact)
+            } else if let drive = navigation.interruptedDrive {
+                activeDriveCard(number: drive.number, name: drive.context.identity.name, color: drive.context.identity.color,
+                                nextStopLabel: interruptedDriveLabel(drive), interrupted: true, compact: compact)
             }
             libraryErrorMessage
             localRoutesCard(routes, limit: routesLimit, compact: compact)
@@ -212,17 +216,29 @@ struct NetworkHomeView: View {
         }
     }
 
-    private func activeDriveCard(_ drive: ActiveDrive, compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 3 : 7) {
-            Text("Drive in progress")
+    private func interruptedDriveLabel(_ drive: InterruptedDrive) -> String {
+        guard let progress = drive.progress else { return "Waiting for route position" }
+        let stops = drive.snapshot.stops
+        guard let stop = stops.first(where: { $0.id == drive.checkpoint?.activeStopoverID })
+            ?? stops.first(where: { $0.chainage > progress + 1 }) ?? stops.last,
+            drive.snapshot.waypoints.indices.contains(stop.index) else { return "Waiting for route position" }
+        let name = drive.snapshot.waypoints[stop.index].name.historyDisplayName ?? "Stop"
+        return "Last known next stop: \(name)"
+    }
+
+    private func activeDriveCard(number: String, name: String, color: SavedRouteColor, nextStopLabel: String,
+                                 interrupted: Bool, compact: Bool) -> some View {
+        let title: LocalizedStringKey = interrupted ? "Interrupted drive" : "Drive in progress"
+        return VStack(alignment: .leading, spacing: compact ? 3 : 7) {
+            Text(title)
                 .font(.caption.bold())
                 .foregroundStyle(Color.accentColor)
                 .textCase(.uppercase)
             HStack(spacing: 8) {
-                RouteNumberChip(number: drive.identity.number, color: drive.identity.color)
+                RouteNumberChip(number: number, color: color)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(drive.identity.name).font(.headline).lineLimit(compact ? 1 : 2)
-                    Text(drive.nextStopLabel).font(.caption).foregroundStyle(.secondary).lineLimit(compact ? 1 : 2)
+                    Text(name).font(.headline).lineLimit(compact ? 1 : 2)
+                    Text(nextStopLabel).font(.caption).foregroundStyle(.secondary).lineLimit(compact ? 1 : 2)
                 }
                 Spacer(minLength: 0)
                 Button("Resume", action: navigation.resumeDrive)
@@ -249,7 +265,8 @@ struct NetworkHomeView: View {
         let markers = visibleMapChips
         let visibleStops = stopsNotCoveredByRouteChips(markers)
         let routes = mapPreview.routeCount == 1 ? "1 route" : "\(mapPreview.routeCount) routes"
-        let stops = visibleStops.count == 1 ? "1 stop" : "\(visibleStops.count) stops"
+        let stopCount = Set(visibleStops.flatMap { mapPreview.stopIdentitiesByPosition[$0.id] ?? [] }).count
+        let stops = stopCount == 1 ? "1 stop" : "\(stopCount) stops"
         return VStack(spacing: 0) {
             if nearbyMapLocation == nil && network.neighborhoodOrigin == nil {
                 Button(action: navigation.openRouteLibrary) {
@@ -299,9 +316,9 @@ struct NetworkHomeView: View {
                             let number = entry.identity.number(stopCount: navigation.stopLibrary.entries.count)
                             let name = entry.displayName(language: locale.language.languageCode?.identifier ?? "en",
                                                          translates: translatesNames)
-                            HomeStopMarker(entry: entry, color: stop.color, number: number, name: name, navigation: navigation)
+                            HomeStopMarker(entry: entry, number: number, name: name, navigation: navigation)
                         } else {
-                            NetworkStopDot(color: stop.color)
+                            HomeStopDot(isTerminus: stop.isTerminus)
                         }
                     }
                 }
@@ -873,7 +890,7 @@ private struct HomeRouteChipGrid: View {
     }
 }
 
-private struct HomeRouteChip: View {
+struct HomeRouteChip: View {
     let route: SavedRoute
     let navigation: AppNavigation
     var compact = false
@@ -912,7 +929,6 @@ private struct HomeRouteChip: View {
 
 private struct HomeStopMarker: View {
     let entry: StopLibraryEntry
-    let color: SavedRouteColor
     let number: String
     let name: String
     let navigation: AppNavigation
@@ -923,7 +939,7 @@ private struct HomeStopMarker: View {
         Button {
             showsStop = true
         } label: {
-            NetworkStopDot(color: color)
+            HomeStopDot(isTerminus: entry.isTerminus, isInterchange: entry.numberedRoutes.count > 1)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
@@ -960,6 +976,20 @@ private struct HomeStopMarker: View {
                 }
             }
         }
+    }
+}
+
+private struct HomeStopDot: View {
+    let isTerminus: Bool
+    var isInterchange = false
+
+    var body: some View {
+        Capsule()
+            .fill(.white)
+            .strokeBorder(.black, lineWidth: 1.5)
+            .frame(width: isTerminus || isInterchange ? 11 : 6, height: isTerminus ? 11 : 6)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 
@@ -1072,6 +1102,7 @@ struct NetworkMapStop: Identifiable {
     let coordinate: CLLocationCoordinate2D
     let color: SavedRouteColor
     var stopIdentityID: Int64? = nil
+    var isTerminus = false
 
     /// Round to about one metre so shared stops get a single dot.
     var id: GeoCoordinate {
@@ -1172,6 +1203,7 @@ struct HomeNetwork {
     struct Preview {
         var routeCount = 0
         var stops: [NetworkMapStop] = []
+        var stopIdentitiesByPosition: [GeoCoordinate: Set<Int64>] = [:]
         var markers: [RouteMarker] = []
     }
 
@@ -1200,10 +1232,11 @@ struct HomeNetwork {
                 let coordinate = CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
                 return CLLocationCoordinate2DIsValid(coordinate) ? MKMapPoint(coordinate) : nil
             }
-            let stops = direction.waypoints.compactMap { stop -> NetworkMapStop? in
+            let stops = direction.waypoints.enumerated().compactMap { index, stop -> NetworkMapStop? in
                 let coordinate = CLLocationCoordinate2D(latitude: stop.latitude, longitude: stop.longitude)
                 guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
-                return NetworkMapStop(coordinate: coordinate, color: route.color, stopIdentityID: stop.stopIdentityID)
+                return NetworkMapStop(coordinate: coordinate, color: route.color, stopIdentityID: stop.stopIdentityID,
+                                      isTerminus: index == direction.waypoints.count - 1)
             }
             let legCount = direction.waypoints.count - 1
             let savedDistance = Self.completeTotal(direction.drivingLegs.map(\.distance), expected: legCount)
@@ -1235,9 +1268,14 @@ struct HomeNetwork {
                     spacing: rect.width * 0.23, phase: Double(index % 4) * 0.25)
                 candidates.append(contentsOf: points)
                 for stop in direction.stops where rect.contains(MKMapPoint(stop.coordinate)) {
+                    if let id = stop.stopIdentityID {
+                        result.stopIdentitiesByPosition[stop.id, default: []].insert(id)
+                    }
                     if let index = stopsByPosition[stop.id] {
                         if result.stops[index].stopIdentityID == nil, stop.stopIdentityID != nil {
                             result.stops[index] = stop
+                        } else if result.stops[index].stopIdentityID == nil, stop.isTerminus {
+                            result.stops[index].isTerminus = true
                         }
                     } else {
                         stopsByPosition[stop.id] = result.stops.count

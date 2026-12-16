@@ -45,10 +45,15 @@ public struct RouteMatchingService: Sendable {
     public init(geometry: RouteGeometry,
                 filter: LocationQualityFilter.Configuration = LocationQualityFilter.Configuration(),
                 matcher: RouteMatcher.Configuration = RouteMatcher.Configuration(),
-                signal: SignalMonitor.Configuration = SignalMonitor.Configuration()) {
+                signal: SignalMonitor.Configuration = SignalMonitor.Configuration(),
+                restoringProgress: Double? = nil) {
         self.filter = LocationQualityFilter(configuration: filter)
-        self.matcher = RouteMatcher(geometry: geometry, configuration: matcher)
+        self.matcher = RouteMatcher(geometry: geometry, configuration: matcher, restoringProgress: restoringProgress)
         self.monitor = SignalMonitor(configuration: signal)
+        if let restoringProgress, restoringProgress.isFinite,
+           restoringProgress >= 0, restoringProgress <= geometry.totalLength {
+            self.confirmedProgress = restoringProgress
+        }
     }
 
     public var geometry: RouteGeometry { matcher.geometry }

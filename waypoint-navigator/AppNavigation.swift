@@ -38,7 +38,7 @@ enum RouteGenerationStatus {
     case failed(String)
 }
 
-struct DriveIdentity {
+struct DriveIdentity: Codable {
     let routeID: UUID?
     let number: String
     let name: String
@@ -112,6 +112,7 @@ final class AppNavigation {
     @ObservationIgnored private var roadTripRefinement: RoadTripRefinement?
     private(set) var generatedRouteRequest: GeneratedRouteRequest?
     private(set) var activeDrive: ActiveDrive?
+    private(set) var interruptedDrive: InterruptedDrive?
     private(set) var isPreparingDrive = false
     private(set) var editRequest: RouteEditRequest?
     private(set) var plannerEntryRequest: PlannerEntryRequest?
@@ -129,7 +130,7 @@ final class AppNavigation {
     private(set) var libraryError: String?
     private(set) var recentRouteIDs: [UUID] = []
 
-    var activeHistoryTripID: UUID? { activeDrive?.session.activeHistoryTripID }
+    var activeHistoryTripID: UUID? { activeDrive?.session.activeHistoryTripID ?? interruptedDrive?.id }
     var isGeneratingRoute: Bool {
         if case .building = routeGenerationStatus { return true }
         return false
@@ -368,7 +369,8 @@ final class AppNavigation {
     private func beginDrive(_ requestedIdentity: DriveIdentity, patternKey: String,
                             prepare: @escaping () async throws -> (RouteSnapshot, SpecialRouteDraft?, [UUID: Int64])) {
         guard !isPreparingDrive else { return }
-        if activeDrive?.session.isDriving == true {
+        if let interruptedDrive, interruptedDrive.expiresAt <= .now { reloadInterruptedDrive() }
+        if activeDrive?.session.isDriving == true || interruptedDrive != nil {
             driveError = "A drive is already in progress. Resume it from Home to end it before starting another."
             return
         }
@@ -383,33 +385,53 @@ final class AppNavigation {
                     identity = DriveIdentity(routeID: nil, number: identity.number, name: cityLink.name,
                                              color: identity.color, names: identity.names, spokenNames: identity.spokenNames)
                 }
-                let session = DriveSessionModel(history: DriveHistoryStore(database: .local), historyPatternKey: patternKey)
                 let name = draft == nil ? identity.name : "[Special] \(identity.name)"
                 let names = draft == nil ? identity.names : LocalizedText(identity.names.values.mapValues { "[Special] \($0)" })
-                session.activityRouteID = identity.routeID
-                session.activityRouteColor = identity.color
-                DrivePreferences.apply(to: &session.announcementContent)
-                session.announcementContent.number = identity.number
-                session.announcementContent.routeName = name
-                session.announcementContent.routeNames = names
-                session.announcementContent.spokenRouteNames = identity.spokenNames
-                if draft == nil {
-                    session.setInterchange(stopLibrary.connections(for: stopIdentities, excluding: identity.number))
-                }
-                try session.startDrive(snapshot: snapshot, assignsSpecialNumber: draft != nil)
-                if draft != nil {
-                    session.setInterchange(stopLibrary.connections(for: stopIdentities, excluding: session.announcementContent.number))
-                }
-                let displayedIdentity = DriveIdentity(routeID: identity.routeID, number: session.announcementContent.number,
-                                                      name: name, color: identity.color, names: names, spokenNames: identity.spokenNames)
-                activeDrive = ActiveDrive(identity: displayedIdentity, snapshot: snapshot, session: session,
-                                          specialDraft: draft, stopIdentities: stopIdentities)
+                let displayedIdentity = DriveIdentity(routeID: identity.routeID, number: identity.number,
+                    name: name, color: identity.color, names: names, spokenNames: identity.spokenNames)
+                let savedDraft = try draft.map { try $0.planner.encodeDriveSaveDraft(identity: $0.suggestedIdentity) }
+                let context = DriveResumeContext(identity: displayedIdentity, stopIdentities: stopIdentities, specialDraft: savedDraft)
+                try activateDrive(snapshot, context: context, draft: draft, patternKey: patternKey)
                 if let id = identity.routeID { recordRouteActivity(id) }
-                isDriveCoverOpen = true
-                showsDrive = true
             } catch {
                 driveError = error.localizedDescription
             }
+        }
+    }
+
+    private func activateDrive(_ snapshot: RouteSnapshot, context: DriveResumeContext, draft: SpecialRouteDraft?,
+                               patternKey: String? = nil, resuming interrupted: InterruptedDrive? = nil) throws {
+        let identity = context.identity
+        let session = DriveSessionModel(history: DriveHistoryStore(database: .local), historyPatternKey: patternKey)
+        session.activityRouteID = identity.routeID
+        session.activityRouteColor = identity.color
+        DrivePreferences.apply(to: &session.announcementContent)
+        session.announcementContent.number = interrupted?.number ?? identity.number
+        session.announcementContent.routeName = identity.name
+        session.announcementContent.routeNames = identity.names
+        session.announcementContent.spokenRouteNames = identity.spokenNames
+        session.setInterchange(stopLibrary.connections(for: context.stopIdentities, excluding: session.announcementContent.number))
+        let assignsNumber = interrupted == nil && draft != nil
+        try session.startDrive(snapshot: snapshot, assignsSpecialNumber: assignsNumber, stopIdentities: context.stopIdentities,
+                               resumeContext: context, resuming: interrupted)
+        if assignsNumber {
+            session.setInterchange(stopLibrary.connections(for: context.stopIdentities, excluding: session.announcementContent.number))
+        }
+        let displayedIdentity = DriveIdentity(routeID: identity.routeID, number: session.announcementContent.number,
+            name: identity.name, color: identity.color, names: identity.names, spokenNames: identity.spokenNames)
+        activeDrive = ActiveDrive(identity: displayedIdentity, snapshot: snapshot, session: session,
+                                  specialDraft: draft, stopIdentities: context.stopIdentities)
+        interruptedDrive = nil
+        isDriveCoverOpen = true
+        showsDrive = true
+    }
+
+    func reloadInterruptedDrive() {
+        guard activeDrive?.session.isDriving != true, !isPreparingDrive else { return }
+        do {
+            interruptedDrive = try DriveHistoryStore(database: .local).interruptedDrive(at: .now)
+        } catch {
+            if let interruptedDrive, interruptedDrive.expiresAt <= .now { self.interruptedDrive = nil }
         }
     }
 
@@ -417,7 +439,23 @@ final class AppNavigation {
         if activeDrive?.session.isDriving == true {
             isDriveCoverOpen = true
             showsDrive = true
+            return
         }
+        guard let pendingID = interruptedDrive?.id else { return }
+        do {
+            interruptedDrive = try DriveHistoryStore(database: .local).interruptedDrive(at: .now)
+            guard let interruptedDrive, interruptedDrive.id == pendingID else { return }
+            try activateDrive(interruptedDrive.snapshot, context: interruptedDrive.context,
+                              draft: specialDraft(for: interruptedDrive), resuming: interruptedDrive)
+        } catch {
+            driveError = error.localizedDescription
+        }
+    }
+
+    private func specialDraft(for drive: InterruptedDrive) -> SpecialRouteDraft? {
+        guard let draft = drive.context.specialDraft else { return nil }
+        let planner = RouteViewModel.restoreDriveSaveDraft(draft, departure: drive.snapshot.plannedDeparture)
+        return SpecialRouteDraft(planner: planner, suggestedIdentity: draft.identity)
     }
 
     func showHomeDuringDrive() {
@@ -427,6 +465,19 @@ final class AppNavigation {
     }
 
     func endDrive() {
+        if let drive = interruptedDrive, activeDrive?.session.isDriving != true {
+            do {
+                try DriveHistoryStore(database: .local).finish(id: drive.id, reason: "manual_end", at: drive.lastSavedAt)
+                interruptedDrive = nil
+                if let draft = specialDraft(for: drive) {
+                    lastOfferedSpecialTripID = drive.id
+                    specialSaveOffer = SpecialRouteSaveRequest(id: drive.id, number: drive.number, draft: draft)
+                }
+            } catch {
+                driveError = error.localizedDescription
+            }
+            return
+        }
         activeDrive?.session.stopDrive()
         offerToSaveSpecialDrive()
         showHomeDuringDrive()

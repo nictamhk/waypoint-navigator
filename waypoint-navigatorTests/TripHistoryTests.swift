@@ -122,7 +122,7 @@ struct TripHistoryTests {
             #expect(metrics.plannedDistance == geometry.totalLength)
             #expect(metrics.elapsedDuration == 60)
             #expect(metrics.onTimePerformance == nil && metrics.accumulatedDelay == nil)
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 10)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 12)
             #expect(try db.query("PRAGMA foreign_key_check").isEmpty)
         }
     }
@@ -368,7 +368,7 @@ struct TripHistoryTests {
             try db.execute("UPDATE special_route_number_cycle SET last_number = 998 WHERE slot = 1")
             #expect(try start(at: renewal) == "S999")
             #expect(try start(at: renewal) == "S1")
-            #expect(try db.query("PRAGMA user_version").first?.first?.int == 10)
+            #expect(try db.query("PRAGMA user_version").first?.first?.int == 12)
         }
     }
 

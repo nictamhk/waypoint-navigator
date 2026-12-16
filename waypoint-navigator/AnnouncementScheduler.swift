@@ -38,6 +38,10 @@ import Foundation
         startedWelcomeSessionID != sessionID
     }
 
+    func restoreWelcome(for sessionID: UUID) {
+        startedWelcomeSessionID = sessionID
+    }
+
     func finishAtDestination(with terminus: Announcement?) {
         clearPending()
         if active?.kinds.contains(.terminus) == true { return }

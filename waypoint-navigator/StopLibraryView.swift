@@ -39,9 +39,9 @@ struct StopLibraryView: View {
     @ScaledMetric(relativeTo: .caption2) private var mapLabelPointSize: CGFloat = 11
     @State private var selectedID: Int64?
     @State private var editing: StopLibraryEntry?
+    @State private var stopCardRouteAction: (() -> Void)?
     @State private var camera: MapCameraPosition = .automatic
     @State private var viewport: MKMapRect?
-    @State private var mapWidth: CGFloat = 0
     @State private var lines: [LibraryMapLayout.Line] = []
     @State private var pendingScroll: Int64?
     @State private var centeredOnUser = false
@@ -112,10 +112,10 @@ struct StopLibraryView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color(uiColor: .systemGroupedBackground))
         .onChange(of: locationManager.hasFix && locationManager.isAuthorized, initial: true) { _, _ in centerInitially() }
-        .onChange(of: navigation.libraryRevision) { _, _ in
+        .onChange(of: navigation.libraryRevision, initial: true) { _, _ in
             if selected == nil { deselect() }
             centerInitially()
-            rebuildLines()
+            lines = LibraryMapLayout.networkLines(for: navigation.routes)
         }
         .onChange(of: searchText) { _, _ in clearHiddenSelection() }
         .onChange(of: field) { _, field in
@@ -123,12 +123,21 @@ struct StopLibraryView: View {
             showsRouteNumberPad = field == .routeNumber
             clearHiddenSelection()
         }
-        .sheet(item: $editing) { stop in
-            WaypointNameEditor(stop: stop) { title, names in
+        .sheet(item: $editing, onDismiss: completeStopCardRouteAction) { stop in
+            WaypointNameEditor(stop: stop, number: number(stop), navigation: navigation, onRouteAction: { action in
+                stopCardRouteAction = action
+                editing = nil
+            }) { title, names in
                 try navigation.renameStop(stop.id, title: title, translations: names)
             }
             .routeGenerationFooter(navigation)
         }
+    }
+
+    private func completeStopCardRouteAction() {
+        let action = stopCardRouteAction
+        stopCardRouteAction = nil
+        action?()
     }
 
     private var searchBar: some View {
@@ -253,7 +262,7 @@ struct StopLibraryView: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Edit stop names")
+            .accessibilityLabel("Open stop card")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -270,12 +279,15 @@ struct StopLibraryView: View {
     private func stopMap(stops: [StopLibraryEntry], onMapSettled: @escaping (Int64) -> Void) -> some View {
         GeometryReader { geometry in
             let visibleMarkers = markers(stops, size: geometry.size)
+            let highlightedRoutes = Set(selected?.routes.map(\.id) ?? [])
             Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 UserAnnotation()
                 ForEach(lines) { line in
                     ForEach(line.polylines.indices, id: \.self) { index in
-                        MapPolyline(line.polylines[index]).stroke(.white.opacity(0.9), lineWidth: 8)
-                        MapPolyline(line.polylines[index]).stroke(line.route.color.swiftUIColor, lineWidth: 5)
+                        let highlighted = highlightedRoutes.contains(line.id)
+                        MapPolyline(line.polylines[index])
+                            .stroke(line.route.color.swiftUIColor.opacity(highlighted ? 0.9 : 0.5),
+                                    lineWidth: highlighted ? 2.5 : 1.25)
                     }
                 }
                 ForEach(visibleMarkers) { marker in
@@ -297,16 +309,10 @@ struct StopLibraryView: View {
             .mapControls { MapUserLocationButton(); MapScaleView() }
             .onMapCameraChange(frequency: .onEnd) { context in
                 viewport = context.rect
-                mapWidth = geometry.size.width
-                rebuildLines()
                 if let pendingScroll {
                     self.pendingScroll = nil
                     onMapSettled(pendingScroll)
                 }
-            }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                mapWidth = width
-                rebuildLines()
             }
         }
     }
@@ -453,15 +459,23 @@ struct StopLibraryView: View {
     private func mapMarker(_ marker: Marker, onSelect: @escaping (Int64) -> Void) -> some View {
         let stop = marker.stop
         let selected = selectedID == stop.id
-        let diameter = min(14, 6 + 2 * sqrt(Double(stop.numberedRoutes.count)))
+        let multiRoute = stop.numberedRoutes.count > 1
+        let isTerminus = stop.isTerminus
+        let width: CGFloat = isTerminus ? 17 : (multiRoute ? 17 : 9)
+        let height: CGFloat = isTerminus ? 17 : 9
         return Button {
             select(stop)
             onSelect(stop.id)
         } label: {
-            Circle()
-                .fill(selected ? Color.accentColor : Color.primary)
-                .strokeBorder(.background, lineWidth: 1.5)
-                .frame(width: diameter, height: diameter)
+            Capsule()
+                .fill(.white)
+                .strokeBorder(.black, lineWidth: 1.5)
+                .frame(width: width, height: height)
+                .background {
+                    if selected {
+                        Capsule().strokeBorder(Color.accentColor, lineWidth: 2).padding(-2)
+                    }
+                }
                 .frame(width: 20, height: 20)
                 .contentShape(Rectangle())
                 .overlay {
@@ -509,7 +523,6 @@ struct StopLibraryView: View {
     private func select(_ stop: StopLibraryEntry) {
         selectedID = stop.id
         pendingScroll = stop.id
-        rebuildLines()
         withAnimation(.easeInOut(duration: 0.25)) {
             camera = .camera(MapCamera(centerCoordinate: stop.identity.coordinate.clCoordinate, distance: 1_700))
         }
@@ -524,15 +537,6 @@ struct StopLibraryView: View {
     private func deselect() {
         selectedID = nil
         pendingScroll = nil
-        lines = []
-    }
-
-    private func rebuildLines() {
-        guard let viewport, let selected else {
-            lines = []
-            return
-        }
-        lines = LibraryMapLayout.make(routes: selected.routes, visibleRect: viewport, width: mapWidth, selectedID: nil)
     }
 
     private func centerInitially() {

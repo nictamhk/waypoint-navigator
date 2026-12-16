@@ -1,6 +1,16 @@
 import NavigationCore
 
 extension RouteDatabase {
+    static let driveResumeSchema = """
+        CREATE TABLE IF NOT EXISTS drive_resume (
+            slot INTEGER PRIMARY KEY CHECK(slot = 1),
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            updated_at REAL NOT NULL,
+            context BLOB NOT NULL,
+            checkpoint BLOB
+        );
+        """
+
     static let roadTripRefinementSchema = """
         CREATE TABLE IF NOT EXISTS road_trip_refinement (
             slot INTEGER PRIMARY KEY CHECK(slot = 1),
@@ -9,6 +19,39 @@ extension RouteDatabase {
             payload BLOB NOT NULL
         );
         """
+    static let stopServiceIndex = """
+        CREATE INDEX IF NOT EXISTS recorded_stop_service ON run_visits(stop_identity_id, actual_at DESC)
+        WHERE status = 'passed' AND actual_at IS NOT NULL;
+        """
+
+    func upgradeStopServiceHistory(in db: SQLiteDatabase) throws {
+        if try !db.query("PRAGMA table_info(run_visits)").contains(where: { $0[1].string == "stop_identity_id" }) {
+            // Keep the recorded number even if the route or shared stop is later removed.
+            try db.execute("ALTER TABLE run_visits ADD COLUMN stop_identity_id INTEGER")
+        }
+        try db.script(Self.stopServiceIndex)
+        try db.execute("""
+            UPDATE run_visits AS visit SET stop_identity_id = (
+                SELECT COALESCE(s.stop_identity_id, (
+                    SELECT current_stop.stop_identity_id
+                    FROM pattern_versions current_version
+                    JOIN pattern_stops current_stop ON current_stop.version_id = current_version.id
+                    WHERE current_version.pattern_id = version.pattern_id AND current_version.is_current = 1
+                      AND current_stop.editor_waypoint_id = s.editor_waypoint_id
+                      AND current_stop.latitude = s.latitude AND current_stop.longitude = s.longitude
+                      AND current_stop.stop_identity_id IS NOT NULL
+                    ORDER BY current_stop.stop_sequence LIMIT 1
+                ))
+                FROM runs run JOIN navigation_plans plan ON plan.id = run.plan_id
+                JOIN pattern_versions version ON version.id = plan.version_id
+                JOIN pattern_stops s ON s.version_id = version.id AND s.stop_sequence = visit.sequence
+                WHERE run.id = visit.run_id AND s.visit_id = visit.visit_id
+                  AND COALESCE(version.automatic_stop_mode, '') <> 'Road Trip'
+            )
+            WHERE visit.stop_identity_id IS NULL
+            """)
+    }
+
     static let versionTwoTables = """
         CREATE TABLE leg_points (
             version_id TEXT NOT NULL, leg_sequence INTEGER NOT NULL, point_sequence INTEGER NOT NULL,
@@ -210,6 +253,7 @@ extension RouteDatabase {
             last_confirmed_at REAL, last_progress_m REAL
         );
         CREATE INDEX runs_route_start ON runs(route_id, started_at);
+        \(driveResumeSchema)
         \(tripHistorySchema)
         \(specialRouteNumberSchema)
         \(branchSchema)
@@ -219,9 +263,10 @@ extension RouteDatabase {
             run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL, visit_id TEXT NOT NULL,
             location_id TEXT REFERENCES waypoint_locations(id),
             planned_arrival REAL NOT NULL, planned_departure REAL NOT NULL,
-            actual_at REAL, delay_s REAL, status TEXT NOT NULL DEFAULT 'pending',
+            actual_at REAL, delay_s REAL, status TEXT NOT NULL DEFAULT 'pending', stop_identity_id INTEGER,
             PRIMARY KEY(run_id, sequence)
         );
+        \(stopServiceIndex)
         CREATE TABLE run_track_points (
             run_id TEXT NOT NULL REFERENCES runs(id), sequence INTEGER NOT NULL,
             observed_at REAL NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL,

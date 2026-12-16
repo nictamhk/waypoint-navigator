@@ -435,6 +435,14 @@ enum LibraryMapLayout {
         }
     }
 
+    static func networkLines(for routes: [SavedRoute]) -> [Line] {
+        routes.compactMap { route in
+            let paths = [route.polyline, route.reverseDirection?.polyline ?? []]
+                .map { validPoints($0) }.filter { $0.count >= 2 }
+            return paths.isEmpty ? nil : Line(route: route, segments: paths)
+        }
+    }
+
     static func stops(in rect: MKMapRect?, lines: [Line]) -> [NetworkMapStop] {
         guard let rect else { return [] }
         var seen = Set<NetworkMapStop.ID>()

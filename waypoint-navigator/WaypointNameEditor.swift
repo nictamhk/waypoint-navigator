@@ -16,22 +16,35 @@ struct WaypointNameEditor: View {
     private let waypoint: MapWaypoint
     private let languages: [String]
     @AppStorage(DrivePreferences.bilingualNamesKey) private var bilingualNames = true
-    private let previewRoutes: [SavedRoute]?
+    private struct StopPreview {
+        let id: Int64
+        let number: String
+        let routes: [SavedRoute]
+        let navigation: AppNavigation
+        let onRouteAction: (@escaping () -> Void) -> Void
+    }
+
+    private var stopPreview: StopPreview?
+    @State private var service: DriveHistoryStore.StopService?
+    @State private var serviceUnavailable = false
     private let canonicalImpact: ((String, [String: String]) -> Int)?
     private let onSave: (String, [String: String], Int?, UUID?) throws -> Void
     @State private var showingConfirmation = false
     @State private var saveError: String?
 
-    init(stop: StopLibraryEntry, onSave: @escaping (String, [String: String]) throws -> Void) {
+    init(stop: StopLibraryEntry, number: String, navigation: AppNavigation,
+         onRouteAction: @escaping (@escaping () -> Void) -> Void, onSave: @escaping (String, [String: String]) throws -> Void) {
         let names = stop.identity.names
         let waypoint = MapWaypoint(coordinate: stop.identity.coordinate.clCoordinate,
                                    title: names["default"], names: names)
-        self.init(waypoint: waypoint, allowsDwell: false, previewRoutes: stop.numberedRoutes, canonicalImpact: { title, translations in
+        self.init(waypoint: waypoint, allowsDwell: false, canonicalImpact: { title, translations in
             stop.affectedRoutes(by: stop.identity.renaming(title: title, translations: translations))
         }) { title, translations, _, _ in try onSave(title, translations) }
+        stopPreview = StopPreview(id: stop.id, number: number, routes: stop.numberedRoutes,
+                                  navigation: navigation, onRouteAction: onRouteAction)
     }
 
-    init(waypoint: MapWaypoint, allowsDwell: Bool, previewRoutes: [SavedRoute]? = nil,
+    init(waypoint: MapWaypoint, allowsDwell: Bool,
          canonicalImpact: ((String, [String: String]) -> Int)? = nil,
          onSave: @escaping (String, [String: String], Int?, UUID?) throws -> Void) {
         _title = State(initialValue: waypoint.title ?? waypoint.names["default"] ?? "")
@@ -45,7 +58,6 @@ struct WaypointNameEditor: View {
         self.allowsDwell = allowsDwell
         self.waypoint = waypoint
         _managedWaypointID = State(initialValue: waypoint.managedWaypointID)
-        self.previewRoutes = previewRoutes
         self.canonicalImpact = canonicalImpact
         self.onSave = onSave
     }
@@ -53,18 +65,23 @@ struct WaypointNameEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let previewRoutes {
+                if let stopPreview {
                     Section {
                         VStack(spacing: 8) {
                             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             Text("🚏 \(name.isEmpty ? String(localized: "Unnamed stop") : name)")
                                 .font(.title3.bold())
                                 .multilineTextAlignment(.center)
-                            if !previewRoutes.isEmpty {
-                                StopRouteChips(routes: previewRoutes, centered: true)
-                                    .accessibilityElement(children: .ignore)
-                                    .accessibilityLabel("Routes serving this stop")
-                                    .accessibilityValue(previewRoutes.map(\.routeNumber).joined(separator: ", "))
+                            Text("(#\(stopPreview.number))")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            if !stopPreview.routes.isEmpty {
+                                RouteChipRows(centered: true) {
+                                    ForEach(stopPreview.routes) { route in
+                                        HomeRouteChip(route: route, navigation: stopPreview.navigation, compact: true,
+                                                      minimumHeight: 36, onAction: stopPreview.onRouteAction)
+                                    }
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -144,12 +161,20 @@ struct WaypointNameEditor: View {
                         }
                     }
                 }
+                if stopPreview != nil { serviceSection }
             }
             .task {
-                guard canonicalImpact == nil else { return }
-                nearby = (try? RouteDatabase.local.nearbyWaypoints(at: waypoint.coordinate)) ?? []
+                if let stopPreview {
+                    do {
+                        service = try DriveHistoryStore(database: .local).service(at: stopPreview.id)
+                    } catch {
+                        serviceUnavailable = true
+                    }
+                } else {
+                    nearby = (try? RouteDatabase.local.nearbyWaypoints(at: waypoint.coordinate)) ?? []
+                }
             }
-            .navigationTitle(canonicalImpact == nil ? "Edit waypoint" : "Edit stop names")
+            .navigationTitle(canonicalImpact == nil ? "Edit waypoint" : "Stop Card")
             .confirmationDialog("Save shared stop names?", isPresented: $showingConfirmation, titleVisibility: .visible) {
                 Button("Save shared names", action: save)
                 Button("Cancel", role: .cancel) {}
@@ -184,6 +209,27 @@ struct WaypointNameEditor: View {
                         Button("Done") { isDwellFocused = false }
                     }
                 }
+            }
+        }
+    }
+
+    private var serviceSection: some View {
+        Section("Service history") {
+            if let service {
+                LabeledContent("Times served", value: service.visits.formatted())
+                LabeledContent("Average delay", value: ScheduleDeviationStyle(seconds: service.averageDelay).label)
+                if let date = service.lastServed {
+                    LabeledContent("Last served", value: date.formatted(date: .abbreviated, time: .shortened))
+                    let route = [service.routeNumber, service.routeName]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    LabeledContent("Last route", value: route.isEmpty ? String(localized: "Unknown") : route)
+                } else {
+                    LabeledContent("Last served", value: String(localized: "No recorded visits"))
+                }
+            } else if serviceUnavailable {
+                Text("Service history unavailable").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
             }
         }
     }
