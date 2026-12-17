@@ -83,6 +83,30 @@ nonisolated struct StopLibrary: Sendable {
         }.map(\.stop)
     }
 
+    func searchStops(_ query: String, near coordinate: GeoCoordinate?, language: String, translates: Bool,
+                     limit: Int = 5) -> [StopLibraryEntry] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty {
+            return coordinate.map { Array(nearbyStops(from: $0).prefix(limit)) } ?? []
+        }
+        let digits = query.hasPrefix("#") ? String(query.dropFirst()).trimmingCharacters(in: .whitespaces) : query
+        let number = Int64(digits)
+        let matches = entries.compactMap { entry -> (StopLibraryEntry, Int, Double)? in
+            if entry.id == number { return (entry, 0, 0) }
+            let names = entry.identity.names.filter { !StreetNameNormalizer.isMetadata($0.key) }.map(\.value)
+                + [entry.displayName(language: language, translates: translates)]
+            let numberPrefix = number != nil && (String(entry.id).hasPrefix(digits)
+                || entry.identity.number(stopCount: entries.count).hasPrefix(digits))
+            guard numberPrefix || (!query.hasPrefix("#") && names.contains(where: { $0.localizedStandardContains(query) }))
+            else { return nil }
+            let distance = coordinate.map { $0.distance(to: entry.identity.coordinate) } ?? 0
+            return (entry, 1, distance)
+        }
+        return matches.sorted {
+            ($0.1, $0.2, $0.0.id) < ($1.1, $1.2, $1.0.id)
+        }.prefix(limit).map { $0.0 }
+    }
+
     func connections(for stops: [UUID: Int64], excluding currentNumber: String) -> [UUID: [SavedRoute]] {
         var connections: [UUID: [SavedRoute]] = [:]
         for (waypoint, identity) in stops {

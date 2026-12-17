@@ -502,6 +502,7 @@ final class RouteViewModel {
 
     private func associated(_ point: MapWaypoint, mode: AutomaticStopMode, bearing: Double? = nil,
                             draft: [MapWaypoint]? = nil) -> MapWaypoint {
+        if point.isSelected, point.isCanonicalStop { return point }
         var result = point
         result.stopLink.identity = nil
         guard mode == .regular else { return result }
@@ -517,6 +518,10 @@ final class RouteViewModel {
 
     private func savedCandidates(for geometry: RouteGeometry) -> [SavedStopCandidate] {
         (try? sharedStops()?.candidates(along: geometry)) ?? []
+    }
+
+    func existingStop(at coordinate: CLLocationCoordinate2D) -> StopIdentity? {
+        try? sharedStops()?.match(GeoCoordinate(coordinate))
     }
 
     // MARK: - Editing waypoints
@@ -536,7 +541,8 @@ final class RouteViewModel {
     }
 
     /// Stops may already be queued when the first GPS fix is still pending.
-    func changeStart(to coordinate: CLLocationCoordinate2D, title: String?, currentLocation: Bool = false) {
+    func changeStart(to coordinate: CLLocationCoordinate2D, title: String?, currentLocation: Bool = false,
+                     stopIdentity: StopIdentity? = nil) {
         recordWaypointEdit()
         if hasSetDefaultStart, let previous = waypoints.first {
             waypoints.removeFirst()
@@ -548,7 +554,8 @@ final class RouteViewModel {
             setDefaultStart(at: coordinate)
             return
         }
-        let start = MapWaypoint(coordinate: coordinate, title: title ?? "Selected start")
+        let start = MapWaypoint(coordinate: coordinate, title: title ?? "Selected start",
+                                stopLink: StopLink(identity: stopIdentity))
         hasSetDefaultStart = true
         waypoints.insert(start, at: 0)
         Task { await resolveWaypointName(id: start.id, fallback: title ?? "Selected start",
@@ -559,10 +566,11 @@ final class RouteViewModel {
 
     @discardableResult
     func addWaypoint(at coordinate: CLLocationCoordinate2D, title: String? = nil,
-                     snapToRoad: Bool = false) -> UUID {
+                     snapToRoad: Bool = false, stopIdentity: StopIdentity? = nil) -> UUID {
         let id = UUID()
         let initialTitle = title ?? "Stop \(waypoints.count)"
-        let point = MapWaypoint(id: id, coordinate: coordinate, title: initialTitle)
+        let point = MapWaypoint(id: id, coordinate: coordinate, title: initialTitle,
+                                stopLink: StopLink(identity: stopIdentity))
         waypoints.append(associated(point, mode: automaticOptions?.mode ?? .regular))
         if snapToRoad {
             manualRoadSnappingEnabled = true
@@ -580,14 +588,15 @@ final class RouteViewModel {
     @discardableResult
     func selectManualWaypoint(at coordinate: CLLocationCoordinate2D, title: String?,
                               insertBeforeDestination: Bool = false,
-                              replaceDestination: Bool = false, snapToRoad: Bool = true) -> UUID {
+                              replaceDestination: Bool = false, snapToRoad: Bool = true,
+                              stopIdentity: StopIdentity? = nil) -> UUID {
         recordWaypointEdit()
         let previousEnd = waypoints.last.flatMap { $0.id == draftStart?.id ? nil : $0 }
         if replaceDestination, let previousEnd {
             waypoints.removeLast()
             manualPins.removeValue(forKey: previousEnd.id)
         }
-        let id = addWaypoint(at: coordinate, title: title, snapToRoad: snapToRoad)
+        let id = addWaypoint(at: coordinate, title: title, snapToRoad: snapToRoad, stopIdentity: stopIdentity)
         if insertBeforeDestination, !replaceDestination, previousEnd != nil {
             let point = waypoints.removeLast()
             waypoints.insert(point, at: waypoints.count - 1)
@@ -638,7 +647,7 @@ final class RouteViewModel {
     func resolveWaypointName(id: UUID, fallback: String, preservingTitle: Bool = false) async {
         guard let initial = waypoints.first(where: { $0.id == id }) else { return }
         let matched = associated(initial, mode: automaticOptions?.mode ?? .regular)
-        if matched.stopLink.identity?.names.isEmpty == false {
+        if matched.isCanonicalStop || matched.stopLink.identity?.names.isEmpty == false {
             if let index = waypoints.firstIndex(where: { $0.id == id }) { waypoints[index] = matched }
             return
         }
@@ -878,13 +887,14 @@ final class RouteViewModel {
     /// The original preset is not written until an explicit save.
     @discardableResult
     func editLoadedPreset(at coordinate: CLLocationCoordinate2D, title: String?,
-                          replacingDestination: Bool) -> UUID? {
+                          replacingDestination: Bool, stopIdentity: StopIdentity? = nil) -> UUID? {
         guard loadedPreset != nil || branchSource != nil, waypoints.count >= 2 else { return nil }
         recordWaypointEdit()
         let id = UUID()
         let index = waypoints.count - 1
         let pin = MapWaypoint(id: id, coordinate: coordinate,
-                              title: title ?? (replacingDestination ? "Destination" : "Stop \(index)"))
+                              title: title ?? (replacingDestination ? "Destination" : "Stop \(index)"),
+                              stopLink: StopLink(identity: stopIdentity))
         let point = associated(pin, mode: automaticOptions?.mode ?? .regular)
         if replacingDestination {
             manualPins.removeValue(forKey: waypoints[index].id)
@@ -1070,7 +1080,8 @@ final class RouteViewModel {
     /// Only the split leg is invalidated; the two replacement legs use the
     /// current routing preferences without enabling whole-route manual snapping.
     @discardableResult
-    func insertGeneratedRouteStop(at coordinate: CLLocationCoordinate2D, title: String?) -> UUID? {
+    func insertGeneratedRouteStop(at coordinate: CLLocationCoordinate2D, title: String?,
+                                  stopIdentity: StopIdentity? = nil) -> UUID? {
         guard hasCompleteRoute, !manualRoadSnappingEnabled, !isSavingRoute else { return nil }
         let tap = GeoCoordinate(coordinate)
         guard tap.isValidForNavigation else { return nil }
@@ -1106,7 +1117,8 @@ final class RouteViewModel {
         guard let nearest else { return nil }
         recordWaypointEdit()
         let index = nearest.index + 1
-        let point = MapWaypoint(coordinate: coordinate, title: title ?? "Stop \(index)")
+        let point = MapWaypoint(coordinate: coordinate, title: title ?? "Stop \(index)",
+                                stopLink: StopLink(identity: stopIdentity))
         waypoints.insert(associated(point, mode: automaticOptions?.mode ?? .regular), at: index)
         invalidateEditedRoute()
         return point.id
@@ -1604,7 +1616,7 @@ final class RouteViewModel {
         let origin = first.start
         let originTitle = origin.title == "Current Location" ? nil : StopNaming.withoutTravelDirection(origin.title)
         var originLabel = StopNaming.label(names: origin.names, defaultTitle: originTitle)
-        let hasOriginName = origin.stopLink.identity?.names.isEmpty == false
+        let hasOriginName = origin.isCanonicalStop || origin.stopLink.identity?.names.isEmpty == false
         if !keepsSelectedNames, !hasOriginName, originLabel == nil || origin.names.isEmpty {
             originLabel = await suggestedStopNames(at: origin.coordinate, reverseGeocodingOrder: order,
                                                    preservingTitle: originTitle, usesRegularOSMFeatures: usesOSMEndpoints)
@@ -1645,7 +1657,7 @@ final class RouteViewModel {
             }
             offset += section.geometry.totalLength
             let anchor = section.end
-            if keepsSelectedNames || anchor.stopLink.identity?.names.isEmpty == false {
+            if keepsSelectedNames || anchor.isCanonicalStop || anchor.stopLink.identity?.names.isEmpty == false {
                 drafts.append((anchor, offset))
                 continue
             }
@@ -2209,7 +2221,7 @@ final class RouteViewModel {
             // Try A → C once, then split it at B if the tap lies near the through route.
             let a = effective[effective.count - 2]
             let b = effective[effective.count - 1]
-            if let corrected = try await correctedManualPair(from: a, via: b, to: next,
+            if !b.isCanonicalStop, let corrected = try await correctedManualPair(from: a, via: b, to: next,
                                                              incoming: built.last!) {
                 built.removeLast()
                 built.append(contentsOf: corrected.legs)

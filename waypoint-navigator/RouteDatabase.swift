@@ -461,9 +461,19 @@ nonisolated struct RouteDatabase: Sendable {
             // still uses those IDs per route while the network uses the separate location.
             links[waypoint.id] = location.waypoint
             let sequence = Value.integer(Int64(index))
-            let link = direction.automaticOptions?.mode == .roadTrip ? StopLink() : waypoint.stopLink
-            let prior = direction.automaticOptions?.mode == .roadTrip ? nil : priorStops[waypoint.id.uuidString]?.first {
+            let isRoadTrip = direction.automaticOptions?.mode == .roadTrip
+            let link = isRoadTrip ? StopLink() : waypoint.stopLink
+            let prior = isRoadTrip ? nil : priorStops[waypoint.id.uuidString]?.first {
                 $0[1].double == waypoint.latitude && $0[2].double == waypoint.longitude && $0[5].string == link.kind?.rawValue
+            }
+            // An explicitly selected canonical pin can disambiguate colocated stop identities.
+            let selectedIdentity: Value?
+            if waypoint.isSelected, let id = waypoint.stopIdentityID, prior?[3].int != id {
+                selectedIdentity = try db.query("""
+                    SELECT id FROM stop_identities WHERE id = ? AND latitude = ? AND longitude = ?
+                    """, [.integer(id), .real(waypoint.latitude), .real(waypoint.longitude)]).first?.first
+            } else {
+                selectedIdentity = nil
             }
             try db.execute("""
                 INSERT INTO pattern_stops (version_id, stop_sequence, visit_id, editor_waypoint_id, location_id,
@@ -478,7 +488,7 @@ nonisolated struct RouteDatabase: Sendable {
                       .integer(Int64(waypoint.plannedDwellSeconds)), Self.real(waypoint.requestedCoordinate?.latitude),
                       Self.real(waypoint.requestedCoordinate?.longitude), .integer(waypoint.isSelected ? 1 : 0),
                       .blob(try JSONEncoder().encode(link.overrides.sorted())), Self.text(link.kind?.rawValue),
-                      prior?[3] ?? .null, prior?[4] ?? .null])
+                      selectedIdentity ?? prior?[3] ?? .null, prior?[4] ?? .null])
             try db.executeMany("INSERT OR REPLACE INTO pattern_stop_names VALUES (?, ?, ?, ?, NULL)",
                                waypoint.originalNames.sorted(by: { $0.key < $1.key }).map {
                                    [version, sequence, .text($0.key), .text($0.value)]

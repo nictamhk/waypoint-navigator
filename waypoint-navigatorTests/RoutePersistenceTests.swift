@@ -89,6 +89,28 @@ struct RoutePersistenceTests {
         }
     }
 
+    @Test func builderSearchFindsCanonicalStopsAndKeepsExplicitSelections() throws {
+        try withLibrary { database in
+            let saved = try database.save(line("1", [stop(0, "Gare"), stop(500, "Market")]))
+            let library = StopLibrary(routes: [saved])
+            let identity = try #require(saved.waypoints[0].stopLink.identity)
+            let search = { (query: String) in
+                library.searchStops(query, near: identity.coordinate, language: "en", translates: true).map(\.id)
+            }
+            #expect(search("").first == identity.id)
+            #expect(search("Gare") == [identity.id])
+            #expect(search("FR Gare") == [identity.id])
+            #expect(search("#" + identity.number(stopCount: library.entries.count)) == [identity.id])
+
+            let chosen = SavedWaypoint(id: UUID(), coordinate: identity.coordinate.clCoordinate, title: "Gare",
+                                       travelTimeFromPrevious: nil, estimatedArrival: nil,
+                                       stopLink: StopLink(identity: identity))
+            let trip = try database.save(line("2", [chosen, stop(700, "Road Trip End")], roadTrip: true))
+            #expect(trip.waypoints.first?.stopIdentityID == identity.id)
+            #expect(trip.waypoints.last?.stopIdentityID == nil)
+        }
+    }
+
     @Test func identityChangesFollowPhysicalEditsAndArchiveWithoutNumberReuse() throws {
         try withLibrary { database in
             let saved = try database.save(line("1", [stop(0, "Auto"), stop(10, "Custom", edited: true), stop(500, "End")]))

@@ -317,6 +317,7 @@ struct MapWaypoint: Identifiable {
     let originalTitle: String?
     var stopLink: StopLink
     var stopIdentityID: Int64? { stopLink.identity?.id }
+    var isCanonicalStop: Bool { stopLink.identity?.coordinate == GeoCoordinate(coordinate) }
     var title: String? {
         if stopLink.overrides.contains("default") { return originalTitle }
         return stopLink.identity?.names["default"] ?? originalTitle

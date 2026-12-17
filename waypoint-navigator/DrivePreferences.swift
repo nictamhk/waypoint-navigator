@@ -144,9 +144,9 @@ enum AnnouncementMessage: String, CaseIterable, Identifiable {
 
 enum DrivePreferences {
     static let driverKey = "driverName"
-    static let defaultDriver = "Roadgaau"
+    static let defaultDriver = "Driver"
     static let companyKey = "transportCompany"
-    static let defaultCompany = "NicTrans"
+    static let defaultCompany = "Stops Along"
     static let orderKey = "announcementOrder"
     static let customLanguagesKey = "announcementLanguages"
     static let bilingualNamesKey = "canadianBilingualNames"

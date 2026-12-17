@@ -95,6 +95,12 @@
             "state" : "new",
             "value" : "%1$@ | %2$@ in view"
           }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地圖上有 %1$@、%2$@"
+          }
         }
       }
     },
@@ -125,7 +131,14 @@
 
     },
     "%@ planned stopover" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 預計停留時間"
+          }
+        }
+      }
     },
     "%lld" : {
 
@@ -168,6 +181,59 @@
     },
     "%lld km/h" : {
 
+    },
+    "%lld lines" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld line"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld lines"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ligne"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld lignes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 條路線"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 條路線"
+          }
+        }
+      }
     },
     "%lld min" : {
 
@@ -213,13 +279,13 @@
             }
           }
         },
-        "zh-HK" : {
+        "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 個站"
           }
         },
-        "zh-Hant" : {
+        "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 個站"
@@ -278,6 +344,29 @@
         }
       }
     },
+    "🚏 #%@ · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "🚏 nº %1$@ · %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "🚏 #%1$@ · %2$@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "🚏 #%1$@ · %2$@"
+          }
+        }
+      }
+    },
     "🚏 %@" : {
 
     },
@@ -327,25 +416,122 @@
 
     },
     "Add a waypoint by searching for an address or tapping the map." : {
-
-    },
-    "Add next stop" : {
-
-    },
-    "Add stop · Tap the map or search for an address" : {
-
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherchez une adresse ou touchez la carte pour ajouter un point de passage."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋地址或點按地圖以新增途經點。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋地址或點按地圖以新增途經點。"
+          }
+        }
+      }
     },
     "Add the next stop to complete the route." : {
 
     },
     "Add Waypoint" : {
-
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter un point de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增途經點"
+          }
+        }
+      }
     },
     "Add Waypoint · %@" : {
-
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter un point de passage · %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增途經點 · %@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增途經點 · %@"
+          }
+        }
+      }
     },
-    "Add waypoint · Tap the map or search for an address" : {
-
+    "Address result" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résultat de recherche"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址搜尋結果"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址搜尋結果"
+          }
+        }
+      }
+    },
+    "Address search failed: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La recherche d’adresse a échoué : %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址搜尋失敗：%@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址搜尋失敗：%@"
+          }
+        }
+      }
     },
     "Adjust stopover duration" : {
 
@@ -779,6 +965,29 @@
     "Check flagged reverse stop positions." : {
 
     },
+    "Checking for an interrupted drive…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérification des trajets interrompus…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在檢查有沒有中斷的行程…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在檢查有沒有中斷的行程…"
+          }
+        }
+      }
+    },
     "Choose a City" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -912,8 +1121,28 @@
         }
       }
     },
-    "Clear destination" : {
-
+    "Clear field" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer le champ"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除欄位"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除欄位"
+          }
+        }
+      }
     },
     "Clear filters" : {
 
@@ -926,6 +1155,29 @@
     },
     "Clear search" : {
 
+    },
+    "Clear Waypoints" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer les points de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除途經點"
+          }
+        }
+      }
     },
     "Close" : {
 
@@ -1019,6 +1271,52 @@
         }
       }
     },
+    "Could not read saved routes: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire les itinéraires enregistrés : %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取已儲存的路線：%@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取已儲存的路線：%@"
+          }
+        }
+      }
+    },
+    "Could not recover the last drive: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de récupérer le dernier trajet : %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法恢復上一段行程：%@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法恢復上一段行程：%@"
+          }
+        }
+      }
+    },
     "Could not refresh route: %@" : {
 
     },
@@ -1029,6 +1327,9 @@
 
     },
     "Current location" : {
+
+    },
+    "Current Location" : {
 
     },
     "Current location unavailable." : {
@@ -1181,6 +1482,29 @@
     "Dismiss route update" : {
 
     },
+    "Dismiss search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer la recherche"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉搜尋"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉搜尋"
+          }
+        }
+      }
+    },
     "Distance" : {
 
     },
@@ -1251,6 +1575,29 @@
     },
     "Drive unavailable: %@" : {
 
+    },
+    "Driven %@ | Served %@, %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ de conduite | %2$@ et %3$@ desservis"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已駕駛%1$@｜服務%2$@，停靠%3$@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已駕駛%1$@｜服務%2$@，停靠%3$@"
+          }
+        }
+      }
     },
     "Driver" : {
       "extractionState" : "manual",
@@ -1661,6 +2008,29 @@
         }
       }
     },
+    "Hear the next stop announced automatically as you drive." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écoutez l’annonce automatique du prochain arrêt en cours de route."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行車時，系統會自動播報下一站。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行車時，系統會自動播報下一站。"
+          }
+        }
+      }
+    },
     "Hello" : {
 
     },
@@ -1831,6 +2201,29 @@
     "Load more trips" : {
 
     },
+    "Loading saved routes…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargement des itinéraires enregistrés…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在載入已儲存的路線…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在載入已儲存的路線…"
+          }
+        }
+      }
+    },
     "Localized names" : {
 
     },
@@ -1887,6 +2280,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手動"
+          }
+        }
+      }
+    },
+    "Map downloads continue in the background." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le téléchargement des cartes se poursuit en arrière-plan."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地圖會繼續在背景下載。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地圖會繼續在背景下載。"
           }
         }
       }
@@ -2005,6 +2421,52 @@
     "Move stops" : {
 
     },
+    "Move waypoint down" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descendre le point de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下移途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下移途經點"
+          }
+        }
+      }
+    },
+    "Move waypoint up" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Monter le point de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上移途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上移途經點"
+          }
+        }
+      }
+    },
     "Multi-hour intercity trips" : {
 
     },
@@ -2110,6 +2572,29 @@
         }
       }
     },
+    "Next stop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prochain arrêt"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一站"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一站"
+          }
+        }
+      }
+    },
     "NEXT STOP" : {
 
     },
@@ -2205,6 +2690,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "沒有 GPS 訊號"
+          }
+        }
+      }
+    },
+    "No matching addresses found." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune adresse correspondante."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到相符的地址。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到相符的地址。"
           }
         }
       }
@@ -2402,6 +2910,29 @@
     "Open stop card" : {
 
     },
+    "Opening the route database…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouverture de la base de données des itinéraires…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在開啟路線資料庫…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在開啟路線資料庫…"
+          }
+        }
+      }
+    },
     "OpenPlanetData" : {
 
     },
@@ -2409,9 +2940,6 @@
 
     },
     "Opens the route with stops at the selected interval." : {
-
-    },
-    "Opens the waypoint card" : {
 
     },
     "Opens this drive in the Trip Journal" : {
@@ -2524,6 +3052,29 @@
     "Past 30 days" : {
 
     },
+    "Pick on Map" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir sur la carte"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地圖上選擇"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地圖上選擇"
+          }
+        }
+      }
+    },
     "Place and arrange each stop yourself." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2623,6 +3174,29 @@
     "Preparing drive…" : {
 
     },
+    "Preparing Home…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation de l’accueil…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備主頁…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備主頁…"
+          }
+        }
+      }
+    },
     "Preparing maps up to 20 km from your location" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2646,8 +3220,77 @@
         }
       }
     },
+    "Preparing the Stop Library…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation du répertoire des arrêts…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備車站庫…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備車站庫…"
+          }
+        }
+      }
+    },
+    "Preparing your interrupted drive…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation de votre trajet interrompu…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備你中斷的行程…"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在準備你中斷的行程…"
+          }
+        }
+      }
+    },
     "Preview" : {
 
+    },
+    "Preview %@ on map" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher %@ sur la carte"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地圖上預覽%@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地圖上預覽%@"
+          }
+        }
+      }
     },
     "Preview unavailable" : {
 
@@ -2675,6 +3318,29 @@
     },
     "Refreshing travel times and ETAs…" : {
 
+    },
+    "Remove waypoint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer le point de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除途經點"
+          }
+        }
+      }
     },
     "Repeat next stop" : {
 
@@ -2892,12 +3558,6 @@
     "Scheduled times reflect where this drive joined the route." : {
 
     },
-    "Search" : {
-
-    },
-    "Search %@ or tap map" : {
-
-    },
     "Search cities" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2921,8 +3581,28 @@
         }
       }
     },
-    "Search for the next stop" : {
-
+    "Search or tap the map" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherchez ou touchez la carte"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋或點按地圖"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋或點按地圖"
+          }
+        }
+      }
     },
     "Search route names" : {
 
@@ -2938,29 +3618,6 @@
     },
     "Search stops by" : {
 
-    },
-    "Hear the next stop announced automatically as you drive." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Écoutez l’annonce automatique du prochain arrêt en cours de route."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "行車時，系統會自動播報下一站。"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "行車時，系統會自動播報下一站。"
-          }
-        }
-      }
     },
     "Selected City" : {
       "extractionState" : "manual",
@@ -3268,6 +3925,29 @@
     "Switch to Road Trip" : {
 
     },
+    "Tap the map to place the pin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez la carte pour placer le repère"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點按地圖放置標記"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點按地圖放置標記"
+          }
+        }
+      }
+    },
     "Terminus" : {
 
     },
@@ -3449,6 +4129,29 @@
     "Warning: %lld leg(s) where MapKit distance and polyline length disagree" : {
 
     },
+    "Waypoint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Point de passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "途經點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "途經點"
+          }
+        }
+      }
+    },
     "Waypoint List" : {
 
     },
@@ -3502,29 +4205,6 @@
     "x30" : {
 
     },
-    "Map downloads continue in the background." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le téléchargement des cartes se poursuit en arrière-plan."
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "地圖會繼續在背景下載。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "地圖會繼續在背景下載。"
-          }
-        }
-      }
-    },
     "You can continue. Map downloads run in the background." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3534,276 +4214,16 @@
             "value" : "Vous pouvez continuer. Le téléchargement des cartes se poursuit en arrière-plan."
           }
         },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你可以繼續，地圖會在背景下載。"
-          }
-        },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "你可以繼續，地圖會在背景下載。"
           }
-        }
-      }
-    },
-    "Driven %@ | Served %@, %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ de conduite | %2$@ et %3$@ desservis"
-          }
         },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已駕駛%1$@｜服務%2$@，停靠%3$@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已駕駛%1$@｜服務%2$@，停靠%3$@"
-          }
-        }
-      }
-    },
-    "%lld lines" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld line"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld lines"
-                }
-              }
-            }
-          }
-        },
-        "fr" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld ligne"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld lignes"
-                }
-              }
-            }
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 條路線"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 條路線"
-          }
-        }
-      }
-    },
-    "Opening the route database…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouverture de la base de données des itinéraires…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在開啟路線資料庫…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在開啟路線資料庫…"
-          }
-        }
-      }
-    },
-    "Checking for an interrupted drive…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérification des trajets interrompus…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在檢查有沒有中斷的行程…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在檢查有沒有中斷的行程…"
-          }
-        }
-      }
-    },
-    "Loading saved routes…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chargement des itinéraires enregistrés…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在載入已儲存的路線…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在載入已儲存的路線…"
-          }
-        }
-      }
-    },
-    "Preparing the Stop Library…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Préparation du répertoire des arrêts…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備車站庫…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備車站庫…"
-          }
-        }
-      }
-    },
-    "Preparing Home…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Préparation de l’accueil…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備主頁…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備主頁…"
-          }
-        }
-      }
-    },
-    "Preparing your interrupted drive…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Préparation de votre trajet interrompu…"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備你中斷的行程…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在準備你中斷的行程…"
-          }
-        }
-      }
-    },
-    "Could not read saved routes: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de lire les itinéraires enregistrés : %@"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取已儲存的路線：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取已儲存的路線：%@"
-          }
-        }
-      }
-    },
-    "Could not recover the last drive: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de récupérer le dernier trajet : %@"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法恢復上一段行程：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法恢復上一段行程：%@"
+            "value" : "你可以繼續，地圖會在背景下載。"
           }
         }
       }
