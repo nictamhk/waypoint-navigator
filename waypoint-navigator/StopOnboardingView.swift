@@ -19,6 +19,9 @@ struct StopOnboardingView: View {
     @State private var showsWelcome = false
     @State private var demoSoundEnabled = true
     @State private var profile = Profile()
+    @FocusState private var focusedProfileField: ProfileField?
+
+    private enum ProfileField: Hashable { case driver, company }
 
     private var requestsLocation: Bool {
         step == .location && locationManager.authorizationStatus == .notDetermined && !usesCity
@@ -84,10 +87,17 @@ struct StopOnboardingView: View {
         .foregroundStyle(.white)
         .tint(.white)
         .background { LaunchLandscape() }
-        .sheet(isPresented: $showsCities) { OnboardingCityPicker(selection: $cityID) }
-        .alert("Welcome to the team, \(profile.driverName)!", isPresented: $showsWelcome) {
-            Button("Done", action: advance)
+        .allowsHitTesting(!showsWelcome)
+        .accessibilityHidden(showsWelcome)
+        .overlay {
+            if showsWelcome {
+                OnboardingDriverWelcome(driverName: profile.driverName) {
+                    showsWelcome = false
+                    advance()
+                }
+            }
         }
+        .sheet(isPresented: $showsCities) { OnboardingCityPicker(selection: $cityID) }
         .interactiveDismissDisabled()
     }
 
@@ -99,6 +109,7 @@ struct StopOnboardingView: View {
                 .accessibilityHint("Map downloads continue in the background.")
         } else if step == .profile {
             Button("Finish Setup", systemImage: "checkmark") {
+                focusedProfileField = nil
                 if profile.hasBadge { showsWelcome = true } else { advance() }
             }
         } else {
@@ -178,8 +189,8 @@ struct StopOnboardingView: View {
                               description: "Set up your driver profile and announcement languages.")
             Text("Drive Profile").font(.headline)
             VStack(alignment: .leading, spacing: 10) {
-                OnboardingProfileField("Driver Name", text: $profile.driver, contentType: .name)
-                OnboardingProfileField("Company Name", text: $profile.company, contentType: .organizationName)
+                profileField("Driver Name", text: $profile.driver, contentType: .name, field: .driver)
+                profileField("Company Name", text: $profile.company, contentType: .organizationName, field: .company)
             }
             .padding(14)
             .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 17))
@@ -187,6 +198,20 @@ struct StopOnboardingView: View {
                 TransitEmployeeBadge(driver: profile.driverName, company: profile.companyName)
             }
             AnnouncementLanguageOptions(order: $profile.order, customLanguages: $profile.languages, compact: true)
+        }
+    }
+
+    private func profileField(_ title: LocalizedStringKey, text: Binding<String>,
+                              contentType: UITextContentType, field: ProfileField) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.subheadline.weight(.semibold))
+            TextField(title, text: text)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.words)
+                .textContentType(contentType)
+                .foregroundStyle(Color.primary)
+                .tint(.accentColor)
+                .focused($focusedProfileField, equals: field)
         }
     }
 
@@ -223,6 +248,64 @@ struct StopOnboardingView: View {
             if order != originalOrder { defaults.set(order.rawValue, forKey: DrivePreferences.orderKey) }
             if languages != originalLanguages { defaults.set(languages, forKey: DrivePreferences.customLanguagesKey) }
         }
+    }
+}
+
+private struct OnboardingDriverWelcome: View {
+    let driverName: String
+    let onContinue: () -> Void
+
+    @Environment(\.locale) private var locale
+    @State private var playback = AudioPlaybackController()
+
+    private var greeting: String {
+        String(localized: LocalizedStringResource("Welcome aboard, \(driverName)!", locale: locale))
+    }
+
+    private var sendOff: String {
+        String(localized: LocalizedStringResource("We wish you a pleasant journey.", locale: locale))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                LaunchBrandIcon(size: 64)
+                Text(greeting)
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text(sendOff)
+                    .font(.body)
+                Button("Let's Go", systemImage: "arrow.right", action: onContinue)
+                    .buttonStyle(OnboardingContinueStyle(highlighted: false))
+                    .padding(.top, 4)
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.white)
+            .padding(24)
+            .frame(maxWidth: 360)
+            .background {
+                RoundedRectangle(cornerRadius: 26)
+                    .fill(LinearGradient(colors: [Color(red: 0.03, green: 0.29, blue: 0.56),
+                                                  Color(red: 0.02, green: 0.32, blue: 0.27)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .strokeBorder(.white.opacity(0.45), lineWidth: 1)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
+        .background { Color.black.opacity(0.48).ignoresSafeArea() }
+        .task {
+            let language = AnnouncementLanguage(interfaceLocale: locale)
+            let message = [greeting, sendOff].joined(separator: language == .yue ? "" : " ")
+            try? playback.play([SpeechPart(text: message, voice: language.voice)]) { _ in
+                playback.releaseAudio()
+            }
+        }
+        .onDisappear { playback.stop() }
     }
 }
 
@@ -477,30 +560,6 @@ private struct OnboardingRouteModes: View {
         .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 16))
         .opacity(showsModes || reduceMotion ? 1 : 0)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.336).delay(Double(index) * 0.156), value: showsModes)
-    }
-}
-
-private struct OnboardingProfileField: View {
-    let title: LocalizedStringKey
-    @Binding var text: String
-    let contentType: UITextContentType
-
-    init(_ title: LocalizedStringKey, text: Binding<String>, contentType: UITextContentType) {
-        self.title = title
-        _text = text
-        self.contentType = contentType
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.subheadline.weight(.semibold))
-            TextField(title, text: $text)
-                .textFieldStyle(.roundedBorder)
-                .textInputAutocapitalization(.words)
-                .textContentType(contentType)
-                .foregroundStyle(Color.primary)
-                .tint(.accentColor)
-        }
     }
 }
 

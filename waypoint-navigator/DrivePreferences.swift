@@ -4,6 +4,15 @@ import NavigationCore
 enum AnnouncementLanguage: String, CaseIterable, Identifiable {
     case en, fr, yue
     var id: Self { self }
+
+    init(interfaceLocale: Locale) {
+        switch interfaceLocale.language.languageCode?.identifier {
+        case "fr": self = .fr
+        case "zh", "yue": self = .yue
+        default: self = .en
+        }
+    }
+
     var title: String {
         switch self {
         case .en: "English"

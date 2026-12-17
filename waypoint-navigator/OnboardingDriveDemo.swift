@@ -18,13 +18,7 @@ struct OnboardingDriveDemo: View {
     private static let segmentDuration = 8.0 / 1.2
     private var animatesDrive: Bool { scenePhase == .active && !reduceMotion && !usesVoiceOver }
 
-    private var language: AnnouncementLanguage {
-        switch locale.language.languageCode?.identifier {
-        case "fr": .fr
-        case "zh", "yue": .yue
-        default: .en
-        }
-    }
+    private var language: AnnouncementLanguage { AnnouncementLanguage(interfaceLocale: locale) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -186,12 +180,11 @@ struct OnboardingDriveDemo: View {
     }
 
     private func playAnnouncement() {
-        let sampleStop = trip.snapshot.waypoints[stop].name.values["default"] ?? ""
-        let next = AnnouncementMessage.next
-        let speech = next.render(next.defaultTemplate(language: language.rawValue), values: ["stop": sampleStop])
+        let content = AnnouncementContent(voices: [language.voice])
+        let parts = content.parts(for: [.nextStop], snapshot: trip.snapshot, stop: trip.snapshot.stops[stop])
         playback.stop()
         do {
-            try playback.play([SpeechPart(text: speech, voice: language.voice)]) { _ in playback.releaseAudio() }
+            try playback.play(parts) { _ in playback.releaseAudio() }
         } catch {
             soundEnabled = false
             playbackFailed = true
@@ -205,7 +198,7 @@ struct OnboardingDriveDemo: View {
         private static let minutesBetweenStops = 3.0
 
         init() {
-            let names = [String(localized: "Harbourfront"), String(localized: "Market Square"), String(localized: "Central Station")]
+            let names = [String(localized: "Yonge / Queen"), String(localized: "Hockey Hall of Fame"), String(localized: "Toronto Union Station")]
             let origin = GeoCoordinate(latitude: 45, longitude: -75)
             let departure = Date.now
             let waypoints = (0...names.count).map { index in
@@ -222,7 +215,7 @@ struct OnboardingDriveDemo: View {
             snapshot = RouteSnapshot(plannedDeparture: departure, waypoints: waypoints, legs: [], geometry: geometry,
                                      stops: stops, warnings: [])
             attributes = DriveActivityAttributes(sessionID: UUID(), routeID: nil, routeNumber: "12",
-                                                 routeName: String(localized: "Harbourfront"), destination: names[2],
+                                                 routeName: String(localized: "Yonge"), destination: names[2],
                                                  red: 0.04, green: 0.42, blue: 0.77)
             let green = SavedRouteColor(red: 0.08, green: 0.52, blue: 0.31, alpha: 1)
             let orange = SavedRouteColor(red: 0.92, green: 0.55, blue: 0.10, alpha: 1)

@@ -2049,6 +2049,28 @@
     "Highlights this waypoint on the map" : {
 
     },
+    "Hockey Hall of Fame" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réné-Lévesque / St-Laurent"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "彌敦道"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "彌敦道"
+          }
+        }
+      }
+    },
     "Home" : {
 
     },
@@ -2188,6 +2210,28 @@
     },
     "LAYOVER" : {
 
+    },
+    "Let's Go" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allons-y"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即出發"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即出發"
+          }
+        }
+      }
     },
     "Library" : {
 
@@ -4001,6 +4045,28 @@
         }
       }
     },
+    "Toronto Union Station" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Place-des-Arts"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紅磡海底隧道轉車站"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紅磡海底隧道轉車站"
+          }
+        }
+      }
+    },
     "toward" : {
 
     },
@@ -4161,28 +4227,49 @@
     "Waypoints" : {
 
     },
-    "Welcome aboard" : {
-
-    },
-    "Welcome to the team, %@!" : {
-      "extractionState" : "manual",
+    "We wish you a pleasant journey." : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bienvenue dans l’équipe, %@!"
+            "value" : "Nous vous souhaitons une bonne route."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，歡迎加入車隊！"
+            "value" : "祝您旅途愉快。"
           }
         },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，歡迎加入車隊！"
+            "value" : "祝您旅途愉快。"
+          }
+        }
+      }
+    },
+    "Welcome aboard" : {
+
+    },
+    "Welcome aboard, %@!" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bienvenue à bord, %@!"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@，歡迎乘搭！"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@，歡迎乘搭！"
           }
         }
       }
@@ -4204,6 +4291,50 @@
     },
     "x30" : {
 
+    },
+    "Yonge" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "St-Laurent"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尖沙咀循環綫"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尖沙咀循環綫"
+          }
+        }
+      }
+    },
+    "Yonge / Queen" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basilique Notre-Dame de Montréal"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尖沙咀碼頭"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尖沙咀碼頭"
+          }
+        }
+      }
     },
     "You can continue. Map downloads run in the background." : {
       "extractionState" : "manual",
