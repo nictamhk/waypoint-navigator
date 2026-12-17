@@ -13,6 +13,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     /// Current permission state.
     private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
+    private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
 
     var hasFix: Bool { userCoordinate != nil }
 
@@ -35,14 +36,25 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     /// Call once when the screen appears.
     func start() {
-        handleAuthorizationChange(manager.authorizationStatus)
+        handleAuthorizationChange(manager.authorizationStatus, accuracy: manager.accuracyAuthorization)
     }
 
-    private func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
+    func requestWhenInUseAuthorization() {
+        guard manager.authorizationStatus == .notDetermined else {
+            start()
+            return
+        }
+        manager.requestWhenInUseAuthorization()
+    }
+
+    private func handleAuthorizationChange(_ status: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization) {
+        if accuracyAuthorization != accuracy || (status != .authorizedWhenInUse && status != .authorizedAlways) {
+            latestFix = nil
+            userCoordinate = nil
+        }
         authorizationStatus = status
+        accuracyAuthorization = accuracy
         switch status {
-        case .notDetermined:
-            manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
             manager.startUpdatingLocation()
         default:
@@ -55,15 +67,18 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
+        let accuracy = manager.accuracyAuthorization
         Task { @MainActor in
-            self.handleAuthorizationChange(status)
+            self.handleAuthorizationChange(status, accuracy: accuracy)
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager,
                                      didUpdateLocations locations: [CLLocation]) {
         guard let fix = locations.last else { return }
+        let accuracy = manager.accuracyAuthorization
         Task { @MainActor in
+            guard self.isAuthorized, self.accuracyAuthorization == accuracy else { return }
             self.latestFix = fix
             self.userCoordinate = fix.coordinate
         }

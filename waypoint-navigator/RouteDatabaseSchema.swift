@@ -1,6 +1,6 @@
 import NavigationCore
 
-extension RouteDatabase {
+nonisolated extension RouteDatabase {
     static let driveResumeSchema = """
         CREATE TABLE IF NOT EXISTS drive_resume (
             slot INTEGER PRIMARY KEY CHECK(slot = 1),

@@ -157,7 +157,7 @@ struct JournalMetrics {
 }
 
 extension LocalizedText {
-    var historyDisplayName: String? {
+    nonisolated var historyDisplayName: String? {
         resolved(preferring: Locale.preferredLanguages + ["default", "en", "fr"])
             ?? values.sorted(by: { $0.key < $1.key }).first?.value
     }
@@ -168,6 +168,60 @@ struct TripHistoryStore {
     static let pageSize = 40
 
     let database: RouteDatabase
+
+    struct DriverBadgeMetrics {
+        struct Line: Identifiable {
+            let number: String
+            let color: SavedRouteColor
+            var id: String { number.lowercased() }
+        }
+
+        let duration: TimeInterval
+        let lines: Int64
+        let stops: Int64
+        let frequentLines: [Line]
+    }
+
+    func driverBadgeMetrics() throws -> DriverBadgeMetrics {
+        let rows = try database.connection().query("""
+            WITH drives AS (
+                SELECT d.id, d.started_at, COALESCE(d.ended_at, d.last_confirmed_at) AS recorded_until,
+                       COALESCE(NULLIF(TRIM(i.number), ''), NULLIF(TRIM(r.number), '')) AS line,
+                       COALESCE(i.red, r.legacy_red, f.red) AS red,
+                       COALESCE(i.green, r.legacy_green, f.green) AS green,
+                       COALESCE(i.blue, r.legacy_blue, f.blue) AS blue,
+                       COALESCE(i.alpha, r.legacy_alpha, f.alpha) AS alpha
+                FROM runs d
+                LEFT JOIN run_route_identity i ON i.run_id = d.id
+                LEFT JOIN routes r ON r.id = d.route_id
+                LEFT JOIN route_families f ON f.id = r.family_id
+                WHERE d.mode = 'live'
+                  AND (d.last_confirmed_at IS NOT NULL OR d.end_reason = 'destination_reached')
+            ), totals AS (
+                SELECT TOTAL(CASE WHEN recorded_until >= started_at THEN recorded_until - started_at END) AS duration,
+                       COUNT(DISTINCT line COLLATE NOCASE) AS lines,
+                       (SELECT COUNT(*) FROM run_visits v JOIN drives d ON d.id = v.run_id WHERE v.status = 'passed') AS stops
+                FROM drives
+            ), ranked AS (
+                SELECT line, red, green, blue, alpha,
+                       COUNT(*) OVER (PARTITION BY line COLLATE NOCASE) AS trips,
+                       ROW_NUMBER() OVER (PARTITION BY line COLLATE NOCASE ORDER BY started_at DESC, id) AS recency
+                FROM drives WHERE line IS NOT NULL
+            ), sample AS (
+                SELECT line, red, green, blue, alpha, trips FROM ranked WHERE recency = 1
+                ORDER BY trips DESC, line COLLATE NOCASE LIMIT 5
+            )
+            SELECT t.duration, t.lines, t.stops, s.line, s.red, s.green, s.blue, s.alpha
+            FROM totals t LEFT JOIN sample s ON 1
+            ORDER BY s.trips DESC, s.line COLLATE NOCASE
+            """)
+        guard let row = rows.first, let duration = row[0].double, let lines = row[1].int, let stops = row[2].int
+        else { throw Self.invalidRecord }
+        let frequentLines = rows.compactMap { row in
+            row[3].string.map { DriverBadgeMetrics.Line(number: $0, color: RouteDatabase.color(row, at: 4) ?? .blue) }
+        }
+        return DriverBadgeMetrics(duration: duration, lines: lines, stops: stops, frequentLines: frequentLines)
+    }
 
     func delete(id: UUID, activeTripID: UUID?) throws {
         guard id != activeTripID else {

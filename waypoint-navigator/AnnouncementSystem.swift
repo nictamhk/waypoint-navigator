@@ -47,7 +47,7 @@ struct DepartureEvidence {
 struct AnnouncementEngine {
     static let terminusLeadTime: TimeInterval = 30
 
-    struct ResumeState: Codable, Equatable {
+    nonisolated struct ResumeState: Codable, Equatable, Sendable {
         let welcomed: Bool
         let observedOrigin: Bool
         let calledStop: Int?

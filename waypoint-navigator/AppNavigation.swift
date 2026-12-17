@@ -38,7 +38,7 @@ enum RouteGenerationStatus {
     case failed(String)
 }
 
-struct DriveIdentity: Codable {
+nonisolated struct DriveIdentity: Codable, Sendable {
     let routeID: UUID?
     let number: String
     let name: String
@@ -117,18 +117,24 @@ final class AppNavigation {
     private(set) var editRequest: RouteEditRequest?
     private(set) var plannerEntryRequest: PlannerEntryRequest?
     private(set) var routeSearchRequestID: UUID?
-    private(set) var routes: [SavedRoute] = [] {
-        didSet {
-            stopLibrary = StopLibrary(routes: routes)
-            if let drive = activeDrive, drive.session.isDriving {
-                drive.session.setInterchange(stopLibrary.connections(for: drive.stopIdentities, excluding: drive.identity.number))
-            }
-        }
-    }
+    private(set) var routes: [SavedRoute] = []
     private(set) var stopLibrary = StopLibrary()
     private(set) var libraryRevision = 0
     private(set) var libraryError: String?
     private(set) var recentRouteIDs: [UUID] = []
+
+    init(startup: StartupResult? = nil) {
+        guard let startup else { return }
+        routes = startup.routes
+        stopLibrary = startup.stopLibrary
+        recentRouteIDs = startup.recentRouteIDs
+        interruptedDrive = startup.interruptedDrive
+        if let error = startup.libraryError {
+            libraryError = String(localized: "Could not read saved routes: \(error)")
+        } else if let error = startup.recoveryError {
+            libraryError = String(localized: "Could not recover the last drive: \(error)")
+        }
+    }
 
     var activeHistoryTripID: UUID? { activeDrive?.session.activeHistoryTripID ?? interruptedDrive?.id }
     var isGeneratingRoute: Bool {
@@ -153,7 +159,7 @@ final class AppNavigation {
 
     func reloadRoutes(recordingActivityFor routeID: UUID? = nil) {
         do {
-            routes = SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll())
+            updateLibrary(SavedRouteStore.sortedByRouteNumber(try SavedRouteStore.loadAll()))
             if let routeID {
                 recentRouteIDs = try RouteDatabase.local.recordActivity(routeID)
             } else {
@@ -163,6 +169,14 @@ final class AppNavigation {
             libraryRevision += 1
         } catch {
             libraryError = "Could not read saved routes: \(error.localizedDescription)"
+        }
+    }
+
+    private func updateLibrary(_ routes: [SavedRoute]) {
+        self.routes = routes
+        stopLibrary = StopLibrary(routes: routes)
+        if let drive = activeDrive, drive.session.isDriving {
+            drive.session.setInterchange(stopLibrary.connections(for: drive.stopIdentities, excluding: drive.identity.number))
         }
     }
 
@@ -220,11 +234,19 @@ final class AppNavigation {
     }
 
     func resumeRoadTripRefinement() {
-        guard roadTripRefinement == nil, roadTripRefinementStatus == nil else { return }
-        do {
-            if let job = try RouteDatabase.local.loadRoadTripRefinement() { runRoadTripRefinement(job) }
-        } catch {
-            roadTripRefinementStatus = .failed(error.localizedDescription)
+        guard roadTripRefinement == nil, roadTripRefinementStatus == nil, roadTripRefinementTask == nil else { return }
+        roadTripRefinementTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                try RouteDatabase.local.loadRoadTripRefinement()
+            }.result
+            guard let self, !Task.isCancelled else { return }
+            self.roadTripRefinementTask = nil
+            switch result {
+            case .success(let job):
+                if let job { self.runRoadTripRefinement(job) }
+            case .failure(let error):
+                self.roadTripRefinementStatus = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -331,7 +353,7 @@ final class AppNavigation {
 
     func delete(_ route: SavedRoute) throws {
         try SavedRouteStore.delete(id: route.id)
-        routes.removeAll { $0.id == route.id }
+        updateLibrary(routes.filter { $0.id != route.id })
         libraryRevision += 1
         recentRouteIDs.removeAll { $0 == route.id }
     }

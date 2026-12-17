@@ -3,8 +3,12 @@ import NavigationCore
 import SwiftUI
 
 struct SettingsView: View {
+    let isSelected: Bool
+    let canRevisitOnboarding: Bool
+    let revisitOnboarding: () -> Void
     @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
+    @State private var badgeMetrics: TripHistoryStore.DriverBadgeMetrics?
 
     private var versionLabel: Text {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
@@ -16,33 +20,48 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Drive Profile") {
-                    LabeledContent("Driver Name") {
-                        TextField("Driver Name", text: $driver, prompt: Text(DrivePreferences.defaultDriver))
-                            .textInputAutocapitalization(.words)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Company Name") {
-                        TextField("Company Name", text: $company, prompt: Text(DrivePreferences.defaultCompany))
-                            .textInputAutocapitalization(.words)
-                            .multilineTextAlignment(.trailing)
-                    }
+                Section {
+                    TransitEmployeeBadge(driver: $driver, company: $company, statistics: badgeMetrics)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                 }
                 Section {
                     NavigationLink {
                         OSMCacheSettingsView()
+                            .toolbar(.visible, for: .navigationBar)
                     } label: {
                         Label("OpenStreetMap Cache", systemImage: "externaldrive")
                     }
                 }
                 Section("Audio") {
-                    NavigationLink("Announcements") { AnnouncementSettingsView() }
+                    NavigationLink("Announcements") {
+                        AnnouncementSettingsView()
+                            .toolbar(.visible, for: .navigationBar)
+                    }
+                }
+                Section {
+                    Button("Revisit Onboarding", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                           action: revisitOnboarding)
+                        .disabled(!canRevisitOnboarding)
+                } footer: {
+                    if !canRevisitOnboarding { Text("Finish your current drive to revisit onboarding.") }
                 }
                 Section {
                     versionLabel.foregroundStyle(.secondary)
                 }
             }
+            .contentMargins(.top, 0, for: .scrollContent)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                AppPageTitle("Settings")
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            }
             .navigationTitle("Settings")
+            .toolbar(.hidden, for: .navigationBar)
+            .task(id: isSelected) {
+                if isSelected { badgeMetrics = try? TripHistoryStore.local.driverBadgeMetrics() }
+            }
         }
     }
 }
@@ -148,7 +167,7 @@ private struct OSMCacheCoverageView: View {
                     Map(position: $camera, interactionModes: [.pan, .zoom]) {
                         ForEach(coverage) { area in
                             let color = area.id == selection ? Color.accentColor : .teal
-                            MapPolygon(coordinates: corners(of: area.cell))
+                            MapPolygon(coordinates: area.cell.coverageMapCorners)
                                 .foregroundStyle(color.opacity(area.id == selection ? 0.35 : 0.16))
                                 .stroke(color, lineWidth: area.id == selection ? 2.5 : 1)
                         }
@@ -195,15 +214,6 @@ private struct OSMCacheCoverageView: View {
         .onReceive(NotificationCenter.default.publisher(for: OSMCachePrefetcher.cacheChanged)) { _ in
             revision += 1
         }
-    }
-
-    private func corners(of cell: OSMAreaCell) -> [CLLocationCoordinate2D] {
-        let sw = cell.southwest
-        let ne = cell.northeast
-        return [CLLocationCoordinate2D(latitude: sw.latitude, longitude: sw.longitude),
-                CLLocationCoordinate2D(latitude: sw.latitude, longitude: ne.longitude),
-                CLLocationCoordinate2D(latitude: ne.latitude, longitude: ne.longitude),
-                CLLocationCoordinate2D(latitude: ne.latitude, longitude: sw.longitude)]
     }
 
     private func region(for cell: OSMAreaCell) -> MKCoordinateRegion {
@@ -273,6 +283,19 @@ private struct AnnouncementLanguageSettingsView: View {
     @AppStorage(DrivePreferences.orderKey) private var order: AnnouncementOrder = .automatic
     @AppStorage(DrivePreferences.customLanguagesKey) private var customLanguages: String?
 
+    var body: some View {
+        Form {
+            AnnouncementLanguageOptions(order: $order, customLanguages: $customLanguages)
+        }
+        .navigationTitle("Language Order")
+    }
+}
+
+struct AnnouncementLanguageOptions: View {
+    @Binding var order: AnnouncementOrder
+    @Binding var customLanguages: String?
+    var compact = false
+
     private var selected: [AnnouncementLanguage] { DrivePreferences.selectedLanguages(customLanguages, order: order) }
     private var effectiveOrder: AnnouncementOrder { DrivePreferences.effectiveOrder(order, languages: selected) }
 
@@ -282,59 +305,83 @@ private struct AnnouncementLanguageSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Picker("Order", selection: Binding(
-                    get: { effectiveOrder },
-                    set: { newOrder in
-                        setLanguages(selected)
-                        order = newOrder
-                    }
-                )) {
-                    ForEach(AnnouncementOrder.allCases.filter { $0 != .cantoneseOnly || selected.contains(.yue) }) { option in
-                        Text(option.title).tag(option)
-                    }
+        if compact {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Announcement Language").font(.headline)
+                orderPicker.pickerStyle(.menu).labelsHidden()
+                    .padding(.horizontal, 9)
+                    .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))
+                Text("Automatic plays French first when your device is in Québec and English first elsewhere.")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.9))
+                if effectiveOrder == .custom {
+                    Text("Languages").font(.subheadline.bold()).padding(.top, 5)
+                    languageToggles
+                    Text("Custom Order").font(.subheadline.bold()).padding(.top, 5)
+                    customOrderRows
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 17))
+        } else {
+            Section {
+                orderPicker.pickerStyle(.inline).labelsHidden()
             } header: {
                 Text("Order")
             } footer: {
                 Text("Automatic plays French first when your device is in Québec and English first elsewhere.")
             }
-
             if effectiveOrder == .custom {
-                Section("Languages") {
-                    ForEach(AnnouncementLanguage.allCases) { language in
-                        Toggle(language.title, isOn: Binding(
-                            get: { selected.contains(language) },
-                            set: { enabled in
-                                setLanguages(enabled ? selected + [language] : selected.filter { $0 != language })
-                            }
-                        ))
-                        .disabled(selected == [language])
-                    }
-                }
-
-                Section("Custom Order") {
-                    ForEach(Array(selected.enumerated()), id: \.element) { index, language in
-                        HStack {
-                            Text("\(index + 1). \(language.title)")
-                            Spacer()
-                            Button("Move \(language.title) up", systemImage: "arrow.up") {
-                                var languages = selected
-                                languages.swapAt(index - 1, index)
-                                setLanguages(languages)
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .disabled(index == 0)
-                        }
-                    }
-                }
+                Section("Languages") { languageToggles }
+                Section("Custom Order") { customOrderRows }
             }
         }
-        .navigationTitle("Language Order")
+    }
+
+    private var languageToggles: some View {
+        ForEach(AnnouncementLanguage.allCases) { language in
+            Toggle(language.title, isOn: Binding(
+                get: { selected.contains(language) },
+                set: { enabled in
+                    setLanguages(enabled ? selected + [language] : selected.filter { $0 != language })
+                }
+            ))
+            .disabled(selected == [language])
+        }
+    }
+
+    private var customOrderRows: some View {
+        ForEach(Array(selected.enumerated()), id: \.element) { index, language in
+            HStack {
+                Text("\(index + 1). \(language.title)")
+                Spacer()
+                Button("Move \(language.title) up", systemImage: "arrow.up") {
+                    var languages = selected
+                    languages.swapAt(index - 1, index)
+                    setLanguages(languages)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+            }
+        }
+    }
+
+    private var orderPicker: some View {
+        let title: LocalizedStringKey = compact ? "Announcement Language" : "Order"
+        return Picker(title, selection: Binding(
+            get: { effectiveOrder },
+            set: { newOrder in
+                let languages = newOrder == .cantoneseOnly && !selected.contains(.yue) ? selected + [.yue] : selected
+                setLanguages(languages)
+                order = newOrder
+            }
+        )) {
+            ForEach(AnnouncementOrder.allCases.filter { compact || $0 != .cantoneseOnly || selected.contains(.yue) }) { option in
+                Text(LocalizedStringKey(option.title)).tag(option)
+            }
+        }
     }
 }
 

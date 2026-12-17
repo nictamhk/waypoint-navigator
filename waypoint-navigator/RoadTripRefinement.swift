@@ -2,7 +2,7 @@ import Foundation
 import NavigationCore
 
 /// Temporary working data for the active refinement. Saved routes use the regular route store.
-struct RoadTripRefinement: Codable, Identifiable {
+nonisolated struct RoadTripRefinement: Codable, Identifiable, Sendable {
     let id: UUID
     let expiresAt: Date
     let baseline: SavedRouteDirection
@@ -21,7 +21,7 @@ struct RoadTripRefinement: Codable, Identifiable {
     }
 }
 
-extension RouteDatabase {
+nonisolated extension RouteDatabase {
     func loadRoadTripRefinement() throws -> RoadTripRefinement? {
         let db = try connection()
         try db.execute("DELETE FROM road_trip_refinement WHERE expires_at <= ?", [.real(Date.now.timeIntervalSince1970)])

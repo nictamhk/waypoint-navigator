@@ -11,8 +11,22 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var navigation = AppNavigation()
+    @State private var navigation: AppNavigation
     @State private var locationManager = LocationManager()
+    @State private var showsOnboarding = false
+    @State private var readyForOnboarding = false
+    private var onboarding = OnboardingProgress()
+    private let existingUse: Bool?
+
+    init(navigation: AppNavigation, existingUse: Bool?) {
+        _navigation = State(initialValue: navigation)
+        self.existingUse = existingUse
+    }
+
+    private var drivePreventsOnboarding: Bool {
+        navigation.isPreparingDrive || navigation.isDriveCoverOpen
+            || navigation.activeDrive?.session.isDriving == true || navigation.interruptedDrive != nil
+    }
 
     var body: some View {
         TabView(selection: $navigation.tab) {
@@ -41,21 +55,27 @@ struct ContentView: View {
                     .routeGenerationFooter(navigation)
             }
             Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
-                SettingsView()
+                SettingsView(isSelected: navigation.tab == .settings, canRevisitOnboarding: !drivePreventsOnboarding) {
+                    showsOnboarding = true
+                }
                     .routeGenerationFooter(navigation)
             }
         }
         .tabBarMinimizeBehavior(.never)
         .task {
             locationManager.start()
-            navigation.reloadRoutes()
-            navigation.reloadInterruptedDrive()
+            readyForOnboarding = true
+            presentOnboardingIfNeeded()
             navigation.resumeRoadTripRefinement()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { navigation.reloadInterruptedDrive() }
+            if phase == .active {
+                locationManager.start()
+                navigation.reloadInterruptedDrive()
+            }
             if phase == .background { navigation.activeDrive?.session.saveResumeCheckpoint() }
         }
+        .onChange(of: drivePreventsOnboarding) { _, _ in presentOnboardingIfNeeded() }
         .task(id: navigation.interruptedDrive?.expiresAt) {
             guard let expiry = navigation.interruptedDrive?.expiresAt else { return }
             do {
@@ -66,6 +86,11 @@ struct ContentView: View {
             }
         }
         .modifier(OSMCacheOnOpen(locationManager: locationManager))
+        .fullScreenCover(isPresented: $showsOnboarding) {
+            StopOnboardingView(locationManager: locationManager, onboarding: onboarding) {
+                showsOnboarding = false
+            }
+        }
         .onChange(of: navigation.activeDrive?.session.state) { _, state in
             if state == .arrived || state == .finished { navigation.offerToSaveSpecialDrive() }
         }
@@ -98,6 +123,19 @@ struct ContentView: View {
             Text(navigation.driveError ?? "")
         }
     }
+
+    private func presentOnboardingIfNeeded() {
+        guard readyForOnboarding, !showsOnboarding, !onboarding.hasCompleted, !drivePreventsOnboarding else { return }
+        guard let existingUse else { return }
+        let existingUser = !onboarding.hasStarted && existingUse
+        if onboarding.shouldPresent(existingUser: existingUser, driveInProgress: drivePreventsOnboarding) {
+            onboarding.begin()
+            showsOnboarding = true
+        } else if existingUser {
+            onboarding.finish()
+        }
+    }
+
 }
 
 private struct SpecialRouteSavePrompt: ViewModifier {
@@ -341,5 +379,5 @@ struct AppPageTitle: View {
 }
 
 #Preview {
-    ContentView()
+    ContentView(navigation: AppNavigation(), existingUse: true)
 }

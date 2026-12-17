@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct DriveRecoveryTests {
+    @Test func startupChecksForRecoveryBeforeShowingRouteProgress() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        try fixture.start(using: DriveHistoryStore(database: fixture.database), at: .now)
+
+        let stages = StartupStageRecorder()
+        let result = await StartupLoader.load(database: fixture.database, hasProfile: false) { stage in
+            await stages.append(stage)
+        }
+        let reported = await stages.values
+        #expect(reported == [.checkingForDrive, .restoringDrive])
+        #expect(reported.allSatisfy { $0.routeProgress == 0 })
+        #expect(result.interruptedDrive?.id == fixture.id)
+        #expect(result.existingUse == true)
+        #expect(result.recoveryError == nil)
+    }
+
     @Test func resumesOriginalRunAndKeepsUnobservedStopsUntimed() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
@@ -108,10 +125,10 @@ struct DriveRecoveryTests {
                                      geometry: geometry, stops: stops, warnings: [])
         }
 
-        func start(using history: DriveHistoryStore) throws {
+        func start(using history: DriveHistoryStore, at date: Date? = nil) throws {
             let identity = DriveIdentity(routeID: nil, number: "", name: "Uptown", color: .blue)
             try history.start(id: id, snapshot: snapshot, routeID: nil, patternKey: nil, number: identity.number,
-                              name: identity.name, color: identity.color, at: start, assignsSpecialNumber: true,
+                              name: identity.name, color: identity.color, at: date ?? start, assignsSpecialNumber: true,
                               resumeContext: DriveResumeContext(identity: identity, stopIdentities: [:], specialDraft: nil))
         }
 

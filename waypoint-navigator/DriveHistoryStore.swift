@@ -1,13 +1,13 @@
 import Foundation
 import NavigationCore
 
-struct DriveResumeContext: Codable {
+nonisolated struct DriveResumeContext: Codable, Sendable {
     let identity: DriveIdentity
     let stopIdentities: [UUID: Int64]
     let specialDraft: RouteViewModel.DriveSaveDraft?
 }
 
-struct DriveResumeCheckpoint: Codable, Equatable {
+nonisolated struct DriveResumeCheckpoint: Codable, Equatable, Sendable {
     let activeStopoverID: UUID?
     let lastStopoverSequence: Int
     let departureWarningRequested: Bool
@@ -18,7 +18,7 @@ struct DriveResumeCheckpoint: Codable, Equatable {
     let unobservedThrough: Double?
 }
 
-struct InterruptedDrive {
+nonisolated struct InterruptedDrive: Sendable {
     static let lifetime: TimeInterval = 24 * 60 * 60
     let id: UUID
     let context: DriveResumeContext
@@ -32,7 +32,7 @@ struct InterruptedDrive {
     var lastSavedAt: Date { expiresAt.addingTimeInterval(-Self.lifetime) }
 }
 
-struct DriveHistoryStore {
+nonisolated struct DriveHistoryStore: Sendable {
     enum Outcome: String { case passed, skipped, unknown }
 
     struct Visit {
@@ -177,7 +177,10 @@ struct DriveHistoryStore {
     }
 
     func interruptedDrive(at date: Date) throws -> InterruptedDrive? {
-        let db = try database.connection()
+        try interruptedDrive(at: date, in: database.connection())
+    }
+
+    func interruptedDrive(at date: Date, in db: SQLiteDatabase) throws -> InterruptedDrive? {
         return try db.transaction {
             guard let row = try db.query("""
                 SELECT r.id, d.updated_at, p.snapshot, d.context, d.checkpoint, i.number,

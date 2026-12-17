@@ -1,14 +1,14 @@
 import MapKit
 import NavigationCore
 
-func intermediateDwellDuration<Waypoint>(in waypoints: [Waypoint], seconds: KeyPath<Waypoint, Int>) -> TimeInterval {
+nonisolated func intermediateDwellDuration<Waypoint>(in waypoints: [Waypoint], seconds: KeyPath<Waypoint, Int>) -> TimeInterval {
     waypoints.dropFirst().dropLast().reduce(0) { total, waypoint in
         total + TimeInterval(max(0, waypoint[keyPath: seconds]))
     }
 }
 
 /// The locally saved form of a route being assembled in the map editor.
-struct SavedWaypoint: Codable {
+nonisolated struct SavedWaypoint: Codable, Sendable {
     let id: UUID
     let latitude: Double
     let longitude: Double
@@ -73,14 +73,14 @@ struct SavedWaypoint: Codable {
         isSelected = try values.decodeIfPresent(Bool.self, forKey: .isSelected) ?? true
     }
 
-    var mapWaypoint: MapWaypoint {
+    @MainActor var mapWaypoint: MapWaypoint {
         MapWaypoint(id: id, coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
                     title: originalTitle, names: originalNames, plannedDwellSeconds: plannedDwellSeconds,
                     managedWaypointID: managedWaypointID, isSelected: isSelected, stopLink: stopLink)
     }
 }
 
-struct SavedCoordinate: Codable {
+nonisolated struct SavedCoordinate: Codable, Sendable {
     let latitude: Double
     let longitude: Double
 
@@ -91,7 +91,7 @@ struct SavedCoordinate: Codable {
 }
 
 /// Preserve MapKit's original projected vertices without coordinate conversion or simplification.
-struct SavedMapPoint: Codable, Equatable {
+nonisolated struct SavedMapPoint: Codable, Equatable, Sendable {
     let x: Double
     let y: Double
 
@@ -103,7 +103,7 @@ struct SavedMapPoint: Codable, Equatable {
     var mapPoint: MKMapPoint { MKMapPoint(x: x, y: y) }
 }
 
-struct SavedDrivingLeg: Codable, Equatable {
+nonisolated struct SavedDrivingLeg: Codable, Equatable, Sendable {
     let fromWaypointID: UUID
     let toWaypointID: UUID
     let points: [SavedMapPoint]
@@ -119,7 +119,7 @@ struct SavedDrivingLeg: Codable, Equatable {
         self.travelTime = travelTime
     }
 
-    init(_ leg: DrivingLeg) {
+    @MainActor init(_ leg: DrivingLeg) {
         fromWaypointID = leg.key.from
         toWaypointID = leg.key.to
         points = (0..<leg.polyline.pointCount).map { SavedMapPoint(leg.polyline.points()[$0]) }
@@ -127,7 +127,7 @@ struct SavedDrivingLeg: Codable, Equatable {
         travelTime = leg.travelTime
     }
 
-    func restore() -> DrivingLeg? {
+    @MainActor func restore() -> DrivingLeg? {
         guard points.count >= 2, distance.isFinite, distance >= 0,
               travelTime.isFinite, travelTime >= 0,
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite &&
@@ -139,7 +139,7 @@ struct SavedDrivingLeg: Codable, Equatable {
     }
 }
 
-struct SavedRouteColor: Codable, Equatable {
+nonisolated struct SavedRouteColor: Codable, Equatable, Sendable {
     let red: Double
     let green: Double
     let blue: Double
@@ -149,20 +149,20 @@ struct SavedRouteColor: Codable, Equatable {
 }
 
 /// How automatic stops are placed.
-enum AutomaticStopMode: String, CaseIterable, Identifiable, Codable {
+nonisolated enum AutomaticStopMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case regular = "Regular"
     case roadTrip = "Road Trip"
     var id: String { rawValue }
 }
 
-struct AutomaticRouteOptions: Codable, Equatable {
+nonisolated struct AutomaticRouteOptions: Codable, Equatable, Sendable {
     let mode: AutomaticStopMode
     let stopInterval: CLLocationDistance
     let tripHours: Double
 }
 
 /// An independently routed direction. Only explicitly selected waypoints share IDs between directions.
-struct SavedRouteDirection: Codable {
+nonisolated struct SavedRouteDirection: Codable, Sendable {
     let waypoints: [SavedWaypoint]
     let polyline: [SavedCoordinate]
     let drivingLegs: [SavedDrivingLeg]
@@ -191,7 +191,7 @@ struct SavedRouteDirection: Codable {
     }
 }
 
-struct SavedRoute: Codable, Identifiable {
+nonisolated struct SavedRoute: Codable, Identifiable, Sendable {
     var id: UUID
     var routeNumber: String
     var name: String
@@ -297,7 +297,7 @@ enum SavedRouteStore {
 
     static func delete(id: UUID) throws { try RouteDatabase.local.archive(id) }
 
-    static func sortedByRouteNumber(_ routes: [SavedRoute]) -> [SavedRoute] {
+    nonisolated static func sortedByRouteNumber(_ routes: [SavedRoute]) -> [SavedRoute] {
         routes.sorted { lhs, rhs in
             let lhsNumber = Int(String(lhs.routeNumber.filter(\.isNumber))) ?? Int.max
             let rhsNumber = Int(String(rhs.routeNumber.filter(\.isNumber))) ?? Int.max

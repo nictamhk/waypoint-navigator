@@ -60,6 +60,7 @@ final class OSMCachePrefetcher {
     }
 
     func checkNearby(_ coordinate: GeoCoordinate) {
+        if let target, target != coordinate { check?.cancel() }
         target = coordinate
         schedule()
     }
@@ -133,13 +134,16 @@ final class OSMCachePrefetcher {
 struct OSMCacheOnOpen: ViewModifier {
     let locationManager: LocationManager
     @Environment(\.scenePhase) private var scenePhase
-    @State private var checked = false
+    @AppStorage(OnboardingCity.preferenceKey) private var cityID = ""
+    @State private var checked: Source?
+
+    private enum Source: Equatable { case device(CLAccuracyAuthorization), city(String) }
 
     func body(content: Content) -> some View {
         content
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .background {
-                    checked = false
+                    checked = nil
                     OSMCachePrefetcher.shared.setActive(false)
                 } else if phase == .active {
                     OSMCachePrefetcher.shared.setActive(true)
@@ -147,21 +151,29 @@ struct OSMCacheOnOpen: ViewModifier {
                 }
             }
             .onChange(of: locationManager.latestFix) { _, _ in check() }
-            .onChange(of: locationManager.isAuthorized) { _, authorized in
-                if authorized {
-                    check()
-                } else {
-                    checked = false
-                    OSMCachePrefetcher.shared.locationUnavailable()
-                }
-            }
+            .onChange(of: locationManager.isAuthorized) { _, _ in check() }
+            .onChange(of: locationManager.accuracyAuthorization) { _, _ in check() }
+            .onChange(of: cityID) { _, _ in check() }
     }
 
     private func check() {
-        guard !checked, scenePhase == .active, locationManager.isAuthorized,
-              let fix = locationManager.latestFix, (0...2_000).contains(fix.horizontalAccuracy),
-              (-5...60).contains(Date.now.timeIntervalSince(fix.timestamp)) else { return }
-        checked = true
-        OSMCachePrefetcher.shared.checkNearby(GeoCoordinate(fix.coordinate))
+        guard scenePhase == .active else { return }
+        if locationManager.isAuthorized {
+            let accuracy = locationManager.accuracyAuthorization
+            let source = Source.device(accuracy)
+            guard checked != source, let fix = locationManager.latestFix,
+                  fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0,
+                  (accuracy == .reducedAccuracy || fix.horizontalAccuracy <= 2_000),
+                  (-5...60).contains(Date.now.timeIntervalSince(fix.timestamp)) else { return }
+            checked = source
+            OSMCachePrefetcher.shared.checkNearby(GeoCoordinate(fix.coordinate))
+        } else if let city = OnboardingCity.selected(cityID) {
+            guard checked != .city(city.id) else { return }
+            checked = .city(city.id)
+            OSMCachePrefetcher.shared.checkNearby(city.coordinate)
+        } else if checked != nil {
+            checked = nil
+            OSMCachePrefetcher.shared.locationUnavailable()
+        }
     }
 }

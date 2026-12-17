@@ -1,6 +1,6 @@
 import Foundation
 
-struct BranchNames: Codable {
+nonisolated struct BranchNames: Codable, Sendable {
     var base: String
     var forward: String
     var reverse: String
@@ -38,7 +38,7 @@ extension SavedRoute {
         return parts.digits.isEmpty ? (routeNumber.isEmpty ? id.uuidString : routeNumber.uppercased()) : parts.prefix + parts.digits
     }
     var branchSuffix: String { RouteNumberParts(routeNumber).suffix }
-    func displayName(reversed: Bool) -> String { branchNames?.name(reversed: reversed) ?? name }
+    nonisolated func displayName(reversed: Bool) -> String { branchNames?.name(reversed: reversed) ?? name }
 
     func nextBranchNumber(in routes: [SavedRoute]) -> String? {
         let used = Set(routes.map { $0.routeNumber.uppercased() })

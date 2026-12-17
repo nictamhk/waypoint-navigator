@@ -2,7 +2,7 @@ import Foundation
 import MapKit
 import NavigationCore
 
-struct RouteDatabase: Sendable {
+nonisolated struct RouteDatabase: Sendable {
     static let local = RouteDatabase(
         databaseURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("waypoint-network.sqlite3"),
@@ -151,6 +151,10 @@ struct RouteDatabase: Sendable {
         // An old debug snapshot is independent of the route library. Keep the source
         // file and allow the library to load even when that snapshot cannot decode.
         try? SQLiteSnapshotStore(database: self).importLegacy(in: db)
+        return try loadAll(in: db)
+    }
+
+    func loadAll(in db: SQLiteDatabase) throws -> [SavedRoute] {
         return try db.transaction(writing: false) { try readRoutes(from: db) }
     }
 
@@ -276,7 +280,10 @@ struct RouteDatabase: Sendable {
     }
 
     func recentRouteIDs(defaults: UserDefaults = .standard) throws -> [UUID] {
-        let db = try connection()
+        try recentRouteIDs(in: connection(), defaults: defaults)
+    }
+
+    func recentRouteIDs(in db: SQLiteDatabase, defaults: UserDefaults = .standard) throws -> [UUID] {
         try importRecentRoutes(defaults: defaults, in: db)
         return try recentIDs(in: db)
     }
@@ -619,7 +626,7 @@ struct NearbyWaypoint: Identifiable {
     let distance: Double
 }
 
-extension RouteDatabase {
+nonisolated extension RouteDatabase {
     func nearbyWaypoints(at coordinate: CLLocationCoordinate2D) throws -> [NearbyWaypoint] {
         var seen = Set<UUID>()
         return try nearbyLocations(latitude: coordinate.latitude, longitude: coordinate.longitude,

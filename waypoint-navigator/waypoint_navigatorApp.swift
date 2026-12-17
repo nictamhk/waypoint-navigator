@@ -12,8 +12,25 @@ struct waypoint_navigatorApp: App {
     init() { LiveActivityManager.shared.reconcile() }
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        WindowGroup { StartupWindow() }
+    }
+}
+
+private struct StartupWindow: View {
+    @State private var startup = AppStartup()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if let presentation = startup.presentation {
+                ContentView(navigation: presentation.navigation, existingUse: presentation.existingUse)
+            } else if startup.showsSplash {
+                StartupSplash(stage: startup.stage, isReady: startup.isReady)
+                    .onAppear { startup.splashDidAppear(reduceMotion: reduceMotion) }
+            } else {
+                Color(uiColor: .systemBackground).ignoresSafeArea()
+            }
         }
+        .task { startup.start() }
     }
 }

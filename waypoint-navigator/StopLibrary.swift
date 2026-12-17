@@ -2,7 +2,7 @@ import CoreLocation
 import Foundation
 import NavigationCore
 
-struct StopLibraryEntry: Identifiable {
+nonisolated struct StopLibraryEntry: Identifiable, Sendable {
     let identity: StopIdentity
     let routes: [SavedRoute]
     let numberedRoutes: [SavedRoute]
@@ -29,7 +29,7 @@ struct StopLibraryEntry: Identifiable {
     }
 }
 
-struct StopLibrary {
+nonisolated struct StopLibrary: Sendable {
     let entries: [StopLibraryEntry]
     let byID: [Int64: StopLibraryEntry]
     private let byLatitude: [StopLibraryEntry]
@@ -96,5 +96,5 @@ struct StopLibrary {
 }
 
 private extension SavedRoute {
-    var stopOccurrences: [SavedWaypoint] { waypoints + (reverseDirection?.waypoints ?? []) }
+    nonisolated var stopOccurrences: [SavedWaypoint] { waypoints + (reverseDirection?.waypoints ?? []) }
 }

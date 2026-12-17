@@ -243,7 +243,7 @@ final class RouteViewModel {
         return draft
     }
 
-    struct DriveSaveDraft: Codable {
+    nonisolated struct DriveSaveDraft: Codable, Sendable {
         let identity: DriveIdentity
         let direction: SavedRouteDirection
         let branchSource: SavedRoute?

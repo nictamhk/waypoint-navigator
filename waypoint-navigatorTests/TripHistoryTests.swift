@@ -195,6 +195,17 @@ struct TripHistoryTests {
             let secondTrip = try #require(trips.first { $0.id == second })
             #expect(firstTrip.lastStopDelay == -90 && firstTrip.onTimePerformance == 5.0 / 7.0)
             #expect(secondTrip.lastStopDelay == -120 && secondTrip.onTimePerformance == 0)
+            let badge = try reader.driverBadgeMetrics()
+            #expect(badge.duration == 2_050)
+            #expect(badge.lines == 1)
+            #expect(badge.stops == 9)
+            #expect(badge.frequentLines.map(\.number) == ["19"])
+
+            let otherLine = UUID()
+            try writer.start(id: otherLine, snapshot: plan, routeID: nil, patternKey: nil,
+                             number: "4", name: "Crosstown", color: nil, at: start)
+            try writer.finish(id: otherLine, reason: "destination_reached", at: start.addingTimeInterval(300))
+            #expect(try reader.driverBadgeMetrics().frequentLines.map(\.number) == ["19", "4"])
         }
     }
 

@@ -19,8 +19,11 @@ struct NetworkHomeView: View {
     @State private var mapPreview = HomeNetwork.Preview()
     @State private var lastDrive: TripHistorySummary?
     @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .caption2) private var mapChipPointSize: CGFloat = 11
     @AppStorage(DrivePreferences.bilingualNamesKey) private var translatesNames = true
+    @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
+    @AppStorage(OnboardingCity.preferenceKey) private var cityID = ""
     @State private var nearbyStops: [StopLibraryEntry] = []
     @State private var showsAllNearbyStops = false
     @State private var showsAllStarts = false
@@ -37,6 +40,7 @@ struct NetworkHomeView: View {
     }
 
     private var nearbyMapLocation: GeoCoordinate? { userLocation ?? blueDotLocation }
+    private var mapCity: OnboardingCity? { locationManager.isAuthorized ? nil : OnboardingCity.selected(cityID) }
 
     private var nearbyMapBounds: MapCameraBounds {
         if let location = nearbyMapLocation {
@@ -90,6 +94,7 @@ struct NetworkHomeView: View {
         }
         .onChange(of: userLocation) { _, _ in updateLocation() }
         .onChange(of: blueDotLocation) { _, _ in refreshMapPreview() }
+        .onChange(of: mapCity?.id) { _, _ in centreNearbyMap() }
         .onChange(of: nearbyMapLocation, initial: true) { _, location in
             if location == nil { mapUserLocation = nil }
             centreNearbyMap()
@@ -136,6 +141,7 @@ struct NetworkHomeView: View {
             }
             if let mapHeight { networkCard(mapHeight: mapHeight) }
             homeActions
+            locationBanner(compact: compact)
             if let drive = navigation.activeDrive, drive.session.isDriving {
                 activeDriveCard(number: drive.identity.number, name: drive.identity.name, color: drive.identity.color,
                                 nextStopLabel: drive.nextStopLabel, interrupted: false, compact: compact)
@@ -268,7 +274,7 @@ struct NetworkHomeView: View {
         let stopCount = Set(visibleStops.flatMap { mapPreview.stopIdentitiesByPosition[$0.id] ?? [] }).count
         let stops = stopCount == 1 ? "1 stop" : "\(stopCount) stops"
         return VStack(spacing: 0) {
-            if nearbyMapLocation == nil && network.neighborhoodOrigin == nil {
+            if nearbyMapLocation == nil && mapCity == nil && network.neighborhoodOrigin == nil {
                 Button(action: navigation.openRouteLibrary) {
                     Label("Location unavailable", systemImage: "location.slash")
                         .font(.subheadline)
@@ -367,9 +373,39 @@ struct NetworkHomeView: View {
     }
 
     private var greeting: LocalizedStringKey {
-        let name = DrivePreferences.defaultDriver
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = driver.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "Hello" : "Hello, \(name)"
+    }
+
+    @ViewBuilder private func locationBanner(compact: Bool) -> some View {
+        let approximate = locationManager.isAuthorized && locationManager.accuracyAuthorization == .reducedAccuracy
+        if !locationManager.isAuthorized || approximate {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: approximate ? "location.circle" : "location.slash")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    if approximate {
+                        Text("Approximate location is enough for maps. Drives need Precise Location for reliable announcements and route matching.")
+                    } else {
+                        Text("Nearby routes and automatic stop announcements need location access.")
+                    }
+                    if locationManager.authorizationStatus == .notDetermined {
+                        Button("Allow Location", action: locationManager.requestWhenInUseAuthorization)
+                            .fontWeight(.semibold)
+                    } else {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+                .font(.caption)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compact ? 6 : 10)
+            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        }
     }
     
     private var homeActions: some View {
@@ -577,7 +613,7 @@ struct NetworkHomeView: View {
     }
 
     private func centreNearbyMap() {
-        guard let coordinate = nearbyMapLocation?.clCoordinate ?? network.neighborhoodOrigin else { return }
+        guard let coordinate = nearbyMapLocation?.clCoordinate ?? mapCity?.coordinate.clCoordinate ?? network.neighborhoodOrigin else { return }
         camera = .camera(MapCamera(centerCoordinate: coordinate, distance: mapDistance ?? 2_200))
     }
 }

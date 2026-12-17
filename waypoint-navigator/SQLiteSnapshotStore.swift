@@ -1,7 +1,7 @@
 import Foundation
 import NavigationCore
 
-struct SQLiteSnapshotStore: SnapshotStore {
+nonisolated struct SQLiteSnapshotStore: SnapshotStore {
     let database: RouteDatabase
 
     func save(_ snapshot: RouteSnapshot) throws {
@@ -47,7 +47,7 @@ struct SQLiteSnapshotStore: SnapshotStore {
     }
 }
 
-extension RouteDatabase {
+nonisolated extension RouteDatabase {
     static func encodePlan(_ snapshot: RouteSnapshot) throws -> Data {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

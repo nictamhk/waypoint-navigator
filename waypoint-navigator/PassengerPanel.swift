@@ -14,6 +14,8 @@ struct PassengerPanel: View {
     let isOffRoute: Bool
     let hasProvisionalNextStop: Bool
     let interchange: [UUID: [SavedRoute]]
+    var isPreview = false
+    var previewStopLimit = 2
 
     @State private var weather: PassengerWeather?
 
@@ -39,7 +41,22 @@ struct PassengerPanel: View {
         }
     }
 
-    private var tripTimeline: some View {
+    @ViewBuilder private var tripTimeline: some View {
+        if isPreview {
+            timelineContent
+        } else {
+            GeometryReader { viewport in
+                ScrollView {
+                    timelineContent
+                        .frame(minHeight: viewport.size.height, alignment: .top)
+                        .padding(.horizontal)
+                }
+            }
+            .task { await refreshWeather() }
+        }
+    }
+
+    private var timelineContent: some View {
         let stopover = session.stopoverDeparture == nil ? nil : session.activeStopover
         let upcoming = snapshot.stops.filter {
             let ahead = $0.chainage > (progress ?? 0) + 1
@@ -48,58 +65,52 @@ struct PassengerPanel: View {
                 && (ahead || awaitingArrival) && !session.skippedStopIDs.contains($0.id)
         }
         let firstThree = Array(upcoming.prefix(3))
-        let visible = upcoming.count > 3 ? firstThree + upcoming.suffix(1) : firstThree
-        return GeometryReader { viewport in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    TimelineView(.periodic(from: .now, by: 1)) { clock in
-                        HStack(alignment: .firstTextBaseline) {
-                            dateLabel(clock.date)
-                            Spacer(minLength: 8)
-                            if let speed = vehicleSpeed {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "speedometer")
-                                    Text(speed)
-                                }
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .lineLimit(1)
-                                .accessibilityElement(children: .combine)
-                            }
-                            if let weather {
-                                HStack(spacing: 4) {
-                                    Image(systemName: weather.symbol)
-                                    Text(weather.temperature)
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .accessibilityElement(children: .combine)
-                            }
+        let visible = isPreview ? Array(upcoming.prefix(previewStopLimit))
+            : (upcoming.count > 3 ? firstThree + upcoming.suffix(1) : firstThree)
+        return VStack(alignment: .leading, spacing: isPreview ? 5 : 12) {
+            TimelineView(.periodic(from: .now, by: 1)) { clock in
+                HStack(alignment: .firstTextBaseline) {
+                    dateLabel(clock.date)
+                    Spacer(minLength: 8)
+                    if let speed = vehicleSpeed {
+                        HStack(spacing: 4) {
+                            Image(systemName: "speedometer")
+                            Text(speed)
                         }
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .accessibilityElement(children: .combine)
                     }
-                    if let stopover, let departure = session.stopoverDeparture {
-                        stopoverCard(stopover, departure: departure)
-                    }
-                    if visible.isEmpty && stopover == nil {
-                        Text("Terminus reached").font(.title.bold())
-                    } else if !visible.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(visible) { stop in
-                                if stop.id != visible.first?.id {
-                                    connector(omittedStops: stop.id == visible.last?.id ? upcoming.count - visible.count : 0)
-                                }
-                                stopRow(stop, next: stop.id == visible.first?.id)
-                            }
+                    if let weather = isPreview ? PassengerWeather(temperature: "18°C", symbol: "cloud.sun.fill") : weather {
+                        HStack(spacing: 4) {
+                            Image(systemName: weather.symbol)
+                            Text(weather.temperature)
                         }
-                        .padding()
-                        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                        .font((isPreview ? Font.caption : .subheadline).weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityElement(children: .combine)
                     }
                 }
-                .frame(minHeight: viewport.size.height, alignment: .top)
-                .padding(.horizontal)
+            }
+            if let stopover, let departure = session.stopoverDeparture {
+                stopoverCard(stopover, departure: departure)
+            }
+            if visible.isEmpty && stopover == nil {
+                Text("Terminus reached").font(.title.bold())
+            } else if !visible.isEmpty {
+                VStack(alignment: .leading, spacing: isPreview ? 4 : 8) {
+                    ForEach(visible) { stop in
+                        if stop.id != visible.first?.id {
+                            connector(omittedStops: !isPreview && stop.id == visible.last?.id ? upcoming.count - visible.count : 0)
+                        }
+                        stopRow(stop, next: stop.id == visible.first?.id)
+                    }
+                }
+                .padding(.all, isPreview ? 8 : nil)
+                .background(.background, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .task { await refreshWeather() }
     }
 
     private func stopoverCard(_ stop: StopPlan, departure: Date) -> some View {
@@ -138,7 +149,8 @@ struct PassengerPanel: View {
             context.stroke(path, with: .color(.accentColor), lineWidth: 2)
         }
         .frame(width: 20)
-        .frame(minHeight: omittedStops > 0 ? 64 : 24, maxHeight: omittedStops > 0 ? .infinity : 24)
+        .frame(minHeight: omittedStops > 0 ? 64 : (isPreview ? 13 : 24),
+               maxHeight: omittedStops > 0 ? .infinity : (isPreview ? 13 : 24))
         .accessibilityHidden(true)
     }
 
@@ -146,7 +158,7 @@ struct PassengerPanel: View {
         HStack(spacing: 5) {
             Image(systemName: "clock")
             Text(date.formatted(date: .omitted, time: .shortened))
-                .font(.headline.weight(.bold))
+                .font((isPreview ? Font.caption : .headline).weight(.bold))
                 .monospacedDigit()
         }
     }
@@ -195,16 +207,17 @@ struct PassengerPanel: View {
 
     private func stopRow(_ stop: StopPlan, next: Bool) -> some View {
         let terminus = stop.index == snapshot.waypoints.count - 1
-        let font: Font = next ? .largeTitle.bold() : (terminus ? .title2.bold() : .body)
+        let font: Font = next ? (isPreview ? .title3.bold() : .largeTitle.bold())
+            : (terminus ? (isPreview ? .headline : .title2.bold()) : .body)
         let adjustment = deviation ?? 0
         let baseline = session.calibratedArrival(stop.baselineArrival)
         let adjusted = baseline.addingTimeInterval(adjustment)
         let changed = abs(adjustment) >= 30
         let tint: Color = changed ? (adjustment > 0 ? .red : .blue) : .primary
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: isPreview ? 2 : 4) {
             if next {
                 Text(nextStopLabel)
-                    .font(.subheadline.bold()).foregroundStyle(.tint)
+                    .font((isPreview ? Font.caption2 : .subheadline).bold()).foregroundStyle(.tint)
                     .padding(.leading, 28)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -221,7 +234,7 @@ struct PassengerPanel: View {
                 } else if let referenceTime, deviation != nil {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(minutes(adjusted, from: referenceTime))
-                            .font(next ? .title.bold() : .headline.bold()).foregroundStyle(tint)
+                            .font(isPreview ? .subheadline.bold() : (next ? .title.bold() : .headline.bold())).foregroundStyle(tint)
                         if changed {
                             Text(minutes(baseline, from: referenceTime))
                                 .strikethrough().foregroundStyle(.secondary).font(.caption)
@@ -248,7 +261,7 @@ struct PassengerPanel: View {
                     Text(deviation == nil
                          ? "Scheduled \(scheduledTime)"
                          : "ETA \(arrivalTime(adjusted, atDestination: terminus))")
-                        .font(next ? .title2.bold() : .headline).foregroundStyle(tint)
+                        .font(isPreview ? .caption.weight(.semibold) : (next ? .title2.bold() : .headline)).foregroundStyle(tint)
                 }
             }
             .padding(.leading, 28)
@@ -283,10 +296,12 @@ struct PassengerPanel: View {
             }
             return isFrench ? "DERNIER PROCHAIN ARRÊT CONFIRMÉ" : "LAST CONFIRMED NEXT STOP"
         }
+        if isPreview { return String(localized: "NEXT STOP") }
         return isFrench ? "PROCHAIN ARRÊT" : "NEXT STOP"
     }
 
     private var vehicleSpeed: String? {
+        if isPreview { return "32 km/h" }
         guard session.signal == .good,
               let observation = session.latest,
               observation.signal == .good,

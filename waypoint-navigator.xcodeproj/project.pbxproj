@@ -77,6 +77,7 @@
 		9504DF3930B92E0500E18C1C /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		950C8B2330C7CD1100A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		950C8DA130D0EFAC00A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
+		950C8E4730D365F800A8ED13 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D1530BE7FAF0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
 		95427DFD30C123CD0064D169 /* waypoint-navigator.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "waypoint-navigator.xcodeproj"; sourceTree = "<group>"; };
@@ -173,6 +174,11 @@
 			sourceTree = "<group>";
 		};
 		950C8DA430D0EFAC00A8ED13 /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
+		950C8E4A30D365F800A8ED13 /* Products */ = {
 			isa = PBXGroup;
 			name = Products;
 			sourceTree = "<group>";
@@ -346,10 +352,6 @@
 					ProjectRef = 95427DFD30C123CD0064D169 /* waypoint-navigator.xcodeproj */;
 				},
 				{
-					ProductGroup = 9504DF3B30B92E0500E18C1C /* Products */;
-					ProjectRef = 9504DF3930B92E0500E18C1C /* waypoint-navigator.xcodeproj */;
-				},
-				{
 					ProductGroup = 95427D1730BE7FAF0064D169 /* Products */;
 					ProjectRef = 95427D1530BE7FAF0064D169 /* waypoint-navigator.xcodeproj */;
 				},
@@ -358,16 +360,24 @@
 					ProjectRef = 950C8B2330C7CD1100A8ED13 /* waypoint-navigator.xcodeproj */;
 				},
 				{
+					ProductGroup = 950C8E4A30D365F800A8ED13 /* Products */;
+					ProjectRef = 950C8E4730D365F800A8ED13 /* waypoint-navigator.xcodeproj */;
+				},
+				{
+					ProductGroup = 95427D8F30C0B3760064D169 /* Products */;
+					ProjectRef = 95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */;
+				},
+				{
+					ProductGroup = 9504DF3B30B92E0500E18C1C /* Products */;
+					ProjectRef = 9504DF3930B92E0500E18C1C /* waypoint-navigator.xcodeproj */;
+				},
+				{
 					ProductGroup = 95427F3630C278B20064D169 /* Products */;
 					ProjectRef = 95427F3330C278B20064D169 /* waypoint-navigator.xcodeproj */;
 				},
 				{
 					ProductGroup = 95427FE630C73F920064D169 /* Products */;
 					ProjectRef = 95427FE330C73F920064D169 /* waypoint-navigator.xcodeproj */;
-				},
-				{
-					ProductGroup = 95427D8F30C0B3760064D169 /* Products */;
-					ProjectRef = 95427D8C30C0B3760064D169 /* waypoint-navigator.xcodeproj */;
 				},
 				{
 					ProductGroup = 950C8DA430D0EFAC00A8ED13 /* Products */;
@@ -657,9 +667,9 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -695,9 +705,9 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
