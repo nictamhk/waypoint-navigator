@@ -58,6 +58,38 @@
         }
       }
     },
+    "%@ · %@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@ %3$@"
+          }
+        }
+      }
+    },
+    "%@ · %@ m" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@ m"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@ 米"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@ 米"
+          }
+        }
+      }
+    },
     "%@ · %lld m" : {
       "localizations" : {
         "en" : {
@@ -104,6 +136,28 @@
         }
       }
     },
+    "%@ h" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ h"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 小時"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 小時"
+          }
+        }
+      }
+    },
     "%@ h · Lines: %lld · Stops: %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -130,8 +184,36 @@
     "%@ km" : {
 
     },
+    "%@ m" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ m"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 米"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 米"
+          }
+        }
+      }
+    },
     "%@ planned stopover" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ d’escale planifiée"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -170,14 +252,30 @@
             "state" : "new",
             "value" : "%1$lld / %2$lld stops selected"
           }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld arrêts sélectionnés, sur un maximum de %2$lld"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已選取 %1$lld 個站（最多可選取 %2$lld 個）"
+          }
         }
       }
     },
     "%lld branches" : {
-
-    },
-    "%lld h" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 條支線"
+          }
+        }
+      }
     },
     "%lld km/h" : {
 
@@ -374,16 +472,43 @@
 
     },
     "0 trips · Never travelled" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0 trajets | Jamais voyagé"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出車 0 次（從未行過呢條綫）"
+          }
+        }
+      }
     },
     "1 branch" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 條支線"
+          }
+        }
+      }
     },
     "1 km" : {
 
     },
     "1 trip · %@" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出車 1 次｜%@"
+          }
+        }
+      }
     },
     "200 m" : {
 
@@ -395,16 +520,37 @@
 
     },
     "A return route will be calculated and saved." : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "會自動計算及儲存回程行車路線。"
+          }
+        }
+      }
     },
     "About OpenStreetMap refinement" : {
 
     },
     "Accumulated Delay" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "累積延遲"
+          }
+        }
+      }
     },
     "ACCUMULATED DELAY" : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "累積延遲"
+          }
+        }
+      }
     },
     "Add 5 m GPS jitter" : {
 
@@ -413,7 +559,14 @@
 
     },
     "Add a destination to complete the route." : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "創建呢條綫需要您提供目的地。"
+          }
+        }
+      }
     },
     "Add a waypoint by searching for an address or tapping the map." : {
       "extractionState" : "manual",
@@ -439,7 +592,14 @@
       }
     },
     "Add the next stop to complete the route." : {
-
+      "localizations" : {
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繼續新增停車點以創建路線"
+          }
+        }
+      }
     },
     "Add Waypoint" : {
       "extractionState" : "manual",
@@ -529,6 +689,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "地址搜尋失敗：%@"
+          }
+        }
+      }
+    },
+    "Address search unavailable" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La recherche d’adresses est indisponible"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫時無法搜尋地址"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫時無法搜尋地址"
+          }
+        }
+      }
+    },
+    "Addresses" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adresses"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址"
           }
         }
       }
@@ -652,6 +856,28 @@
         }
       }
     },
+    "Area" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Secteur"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "區域"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "區域"
+          }
+        }
+      }
+    },
     "Audio" : {
 
     },
@@ -759,9 +985,6 @@
 
     },
     "Build" : {
-
-    },
-    "Build a Route" : {
 
     },
     "Build routes, follow your stops, and hear automatic announcements as you drive." : {
@@ -1080,13 +1303,54 @@
         }
       }
     },
+    "Choose a Start Point" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir un point de départ"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇起點"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇起點"
+          }
+        }
+      }
+    },
+    "Choose a start point to build this route." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez un point de départ pour créer cet itinéraire."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇起點以建立這條路線。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇起點以建立這條路線。"
+          }
+        }
+      }
+    },
     "Choose Base Route" : {
 
     },
     "Choose destination" : {
-
-    },
-    "Choose Manual or Automatic route building" : {
 
     },
     "Choose route colour" : {
@@ -1329,9 +1593,6 @@
     "Current location" : {
 
     },
-    "Current Location" : {
-
-    },
     "Current location unavailable." : {
 
     },
@@ -1391,6 +1652,50 @@
     },
     "Default name" : {
 
+    },
+    "Default Preset" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préréglage par défaut"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設選項"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設選項"
+          }
+        }
+      }
+    },
+    "Default Route Options" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Options d’itinéraire par défaut"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設路線選項"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設路線選項"
+          }
+        }
+      }
     },
     "Default stop name" : {
 
@@ -1472,6 +1777,28 @@
     },
     "Discard" : {
 
+    },
+    "Discard Changes" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ignorer les modifications"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "捨棄變更"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "捨棄變更"
+          }
+        }
+      }
     },
     "Discard Route" : {
 
@@ -1767,6 +2094,50 @@
         }
       }
     },
+    "Enter a time from 0.5 to 8 hours for each preset." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour chaque préréglage, saisissez une durée de 0,5 à 8 h."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請為每個預設選項輸入 0.5 至 8 小時。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請為每個預設選項輸入 0.5 至 8 小時。"
+          }
+        }
+      }
+    },
+    "Enter distances from 100 to 5,000 m, with each preset longer than the previous one." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez des distances de 100 à 5 000 m, chaque préréglage devant être plus long que le précédent."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入 100 至 5,000 米的距離，每個預設選項須比上一個長。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入 100 至 5,000 米的距離，每個預設選項須比上一個長。"
+          }
+        }
+      }
+    },
     "Escale" : {
 
     },
@@ -1827,6 +2198,28 @@
         }
       }
     },
+    "Express" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Express"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "特快"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "特快"
+          }
+        }
+      }
+    },
     "Express Mode" : {
 
     },
@@ -1834,9 +2227,6 @@
 
     },
     "Expressway Usage" : {
-
-    },
-    "Find a Route" : {
 
     },
     "Finding a suggested name…" : {
@@ -2264,6 +2654,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在載入已儲存的路線…"
+          }
+        }
+      }
+    },
+    "Local" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地"
           }
         }
       }
@@ -2787,6 +3199,28 @@
     "No matching trips" : {
 
     },
+    "No other nearby stops." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun autre arrêt à proximité."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附近沒有其他車站。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附近沒有其他車站。"
+          }
+        }
+      }
+    },
     "No recent routes." : {
 
     },
@@ -2794,9 +3228,6 @@
 
     },
     "No routes pass within 1 km." : {
-
-    },
-    "No routes start near your location. Create one now!" : {
 
     },
     "No saved routes" : {
@@ -3310,6 +3741,28 @@
         }
       }
     },
+    "Preset %lld" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préréglage %lld"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設 %lld"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設 %lld"
+          }
+        }
+      }
+    },
     "Preview" : {
 
     },
@@ -3362,6 +3815,28 @@
     },
     "Refreshing travel times and ETAs…" : {
 
+    },
+    "Regional" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Régional"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地區"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地區"
+          }
+        }
+      }
     },
     "Remove waypoint" : {
       "extractionState" : "manual",
@@ -3492,6 +3967,28 @@
         }
       }
     },
+    "Road Trip Time Between Stops" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Temps entre les arrêts en voyage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "長途行程站距時間"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "長途行程站距時間"
+          }
+        }
+      }
+    },
     "Route %@" : {
 
     },
@@ -3532,6 +4029,28 @@
     "Route Name" : {
 
     },
+    "Route Names" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noms d’itinéraire"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線名稱"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線名稱"
+          }
+        }
+      }
+    },
     "Route number" : {
 
     },
@@ -3543,6 +4062,28 @@
     },
     "Route number or name" : {
 
+    },
+    "Route Numbers" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numéros d’itinéraire"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線編號"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線編號"
+          }
+        }
+      }
     },
     "Route Options" : {
 
@@ -3585,6 +4126,50 @@
     },
     "Save the current direction only." : {
 
+    },
+    "Save your waypoint changes before leaving the Route Editor?" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer les modifications des arrêts avant de quitter l’éditeur d’itinéraire ?"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開路線編輯器前，要儲存途經點的變更嗎？"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開路線編輯器前，要儲存途經點的變更嗎？"
+          }
+        }
+      }
+    },
+    "Saved Stops" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêts enregistrés"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存的車站"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存的車站"
+          }
+        }
+      }
     },
     "Scheduled %@" : {
 
@@ -3653,6 +4238,28 @@
     },
     "Search routes by" : {
 
+    },
+    "Search routes, stops, or addresses" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisir une ligne, un arrêt ou une adresse"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋路線、車站或地址"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋路線、車站或地址"
+          }
+        }
+      }
     },
     "Search stop names" : {
 
@@ -3848,7 +4455,14 @@
 
     },
     "Statistics unavailable" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statistiques non disponibles"
+          }
+        }
+      }
     },
     "Step %lld of %lld" : {
       "extractionState" : "manual",
@@ -3874,7 +4488,14 @@
       }
     },
     "Stop" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêt"
+          }
+        }
+      }
     },
     "Stop %@, %@" : {
       "localizations" : {
@@ -3888,6 +4509,28 @@
     },
     "Stop Card" : {
 
+    },
+    "Stop Interval" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distance entre les arrêts"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "站距"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "站距"
+          }
+        }
+      }
     },
     "Stop Library" : {
 
@@ -4106,6 +4749,28 @@
     "Unnamed stop" : {
 
     },
+    "Unsaved Route Changes" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifications non enregistrées"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線變更尚未儲存"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路線變更尚未儲存"
+          }
+        }
+      }
+    },
     "Use a City Instead" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4250,7 +4915,14 @@
       }
     },
     "Welcome aboard" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bienvenue à bord"
+          }
+        }
+      }
     },
     "Welcome aboard, %@!" : {
       "localizations" : {
@@ -4275,7 +4947,26 @@
       }
     },
     "Where are we going today?" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Où allons-nous ?"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今天要去哪裏？"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我哋今日去邊？"
+          }
+        }
+      }
     },
     "Within ±%lld min" : {
 

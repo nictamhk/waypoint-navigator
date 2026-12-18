@@ -29,13 +29,15 @@ struct ContentView: View {
     }
 
     var body: some View {
-        TabView(selection: $navigation.tab) {
+        TabView(selection: Binding(get: { navigation.tab }, set: { tab in
+            if tab == .library {
+                navigation.openRouteLibrary()
+            } else {
+                navigation.selectTab(tab)
+            }
+        })) {
             Tab("Home", systemImage: "house", value: MainTab.home) {
                 NetworkHomeView(navigation: navigation, locationManager: locationManager)
-                    .routeGenerationFooter(navigation)
-            }
-            Tab("Planner", systemImage: "point.topleft.down.to.point.bottomright.curvepath", value: MainTab.planner) {
-                WaypointMapView(navigation: navigation, locationManager: locationManager)
                     .routeGenerationFooter(navigation)
             }
             Tab("Library", systemImage: "books.vertical", value: MainTab.library) {
@@ -49,6 +51,18 @@ struct ContentView: View {
                 }
                 .routeGenerationFooter(navigation)
             }
+            .contextMenu {
+                Button("Route Library", systemImage: "books.vertical", action: navigation.openRouteSearch)
+                Button("Stop Library", systemImage: "bus", action: navigation.openStopLibrary)
+            }
+            Tab("Planner", systemImage: "point.topleft.down.to.point.bottomright.curvepath", value: MainTab.planner) {
+                WaypointMapView(navigation: navigation, locationManager: locationManager)
+                    .routeGenerationFooter(navigation)
+            }
+            .contextMenu {
+                Button("Manual", systemImage: "hand.draw") { navigation.openPlanner(mode: .manual) }
+                Button("Automatic", systemImage: "wand.and.rays") { navigation.openPlanner(mode: .automatic) }
+            }
             Tab("Journal", systemImage: "book.closed", value: MainTab.journal) {
                 TripHistoryView(navigation: navigation, request: navigation.tripHistoryRequest)
                     .id(navigation.tripHistoryRequest?.id)
@@ -58,7 +72,7 @@ struct ContentView: View {
                 SettingsView(isSelected: navigation.tab == .settings, canRevisitOnboarding: !drivePreventsOnboarding) {
                     showsOnboarding = true
                 }
-                    .routeGenerationFooter(navigation)
+                .routeGenerationFooter(navigation)
             }
         }
         .tabBarMinimizeBehavior(.never)
@@ -163,6 +177,7 @@ struct RouteGenerationBanner: View {
     var canOpenRoute = true
     var beforeOpeningRoute: () -> Void = {}
     @State private var refinementReview: GeneratedRouteRequest?
+    @State private var refinementToAdopt: RouteViewModel?
 
     var body: some View {
         if navigation.routeGenerationStatus != nil || navigation.roadTripRefinementStatus != nil {
@@ -200,15 +215,21 @@ struct RouteGenerationBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.regularMaterial, ignoresSafeAreaEdges: [])
             .overlay(alignment: .top) { Divider() }
-            .sheet(item: $refinementReview) { request in
+            .sheet(item: $refinementReview, onDismiss: adoptReviewedRefinement) { request in
                 RoadTripRefinementReview(route: request.route,
                                          canAdopt: canOpenRoute && !navigation.isPreparingDrive && !navigation.isGeneratingRoute) {
+                    refinementToAdopt = request.route
                     refinementReview = nil
-                    beforeOpeningRoute()
-                    navigation.adoptRoadTripRefinement(request.route)
                 }
             }
         }
+    }
+
+    private func adoptReviewedRefinement() {
+        guard let route = refinementToAdopt else { return }
+        refinementToAdopt = nil
+        beforeOpeningRoute()
+        navigation.adoptRoadTripRefinement(route)
     }
 
     @ViewBuilder private func refinementStatus(_ status: RouteGenerationStatus) -> some View {
@@ -365,13 +386,17 @@ extension View {
 
 struct AppPageTitle: View {
     let title: LocalizedStringKey
+    let minimumScaleFactor: CGFloat
 
-    init(_ title: LocalizedStringKey) { self.title = title }
+    init(_ title: LocalizedStringKey, minimumScaleFactor: CGFloat = 0.75) {
+        self.title = title
+        self.minimumScaleFactor = minimumScaleFactor
+    }
 
     var body: some View {
         Text(title)
             .font(.largeTitle.bold())
-            .minimumScaleFactor(0.75)
+            .minimumScaleFactor(minimumScaleFactor)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)

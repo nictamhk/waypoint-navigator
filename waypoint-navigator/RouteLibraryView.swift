@@ -494,6 +494,20 @@ enum LibraryMapLayout {
 
     /// Shortest point-to-segment distance in projected map units, shared by map taps and Home proximity.
     static func distanceSquared(from point: MKMapPoint, to points: [MKMapPoint], within radius: Double) -> Double? {
+        nearestSegment(to: point, in: points, within: radius)?.distanceSquared
+    }
+
+    static func stopPillRotation(at coordinate: CLLocationCoordinate2D, paths: [[MKMapPoint]]) -> Angle? {
+        let point = MKMapPoint(coordinate)
+        // A canonical stop can be offset from the physical stop on the route.
+        let radius = 100 * MKMapPointsPerMeterAtLatitude(coordinate.latitude)
+        guard let segment = paths.compactMap({ nearestSegment(to: point, in: $0, within: radius) })
+            .min(by: { $0.distanceSquared < $1.distanceSquared }) else { return nil }
+        return .radians(atan2(segment.dy, segment.dx) + .pi / 2)
+    }
+
+    private static func nearestSegment(to point: MKMapPoint, in points: [MKMapPoint], within radius: Double)
+        -> (distanceSquared: Double, dx: Double, dy: Double)? {
         guard radius.isFinite, radius > 0 else { return nil }
         let world = MKMapSize.world.width
         let halfWorld = world / 2
@@ -502,7 +516,7 @@ enum LibraryMapLayout {
             if x < -halfWorld { return x + world }
             return x
         }
-        var best = Double.infinity
+        var best = (distanceSquared: Double.infinity, dx: 0.0, dy: 0.0)
         for (a, b) in zip(points, points.dropFirst()) {
             let y = a.y - point.y
             let endY = b.y - point.y
@@ -517,9 +531,10 @@ enum LibraryMapLayout {
             let t = min(1, max(0, -(x * dx + y * dy) / lengthSquared))
             let nearestX = x + t * dx
             let nearestY = y + t * dy
-            best = min(best, nearestX * nearestX + nearestY * nearestY)
+            let distanceSquared = nearestX * nearestX + nearestY * nearestY
+            if distanceSquared < best.distanceSquared { best = (distanceSquared, dx, dy) }
         }
-        return best <= radius * radius ? best : nil
+        return best.distanceSquared <= radius * radius ? best : nil
     }
 
     static func bounds(of routes: [SavedRoute]) -> MKMapRect? {

@@ -21,6 +21,9 @@ struct WaypointMapView: View {
     @GestureState private var waypointDrag: WaypointDrag?
     private let waypointMapCoordinateSpace = "waypointEditorMap"
     @State private var isShowingSaveForm = false
+    @State private var confirmsPlannerDeparture = false
+    @State private var savesBeforeLeaving = false
+    @State private var editorModalIsOpen = false
     @State private var savesReverseDirection = true
     @State private var nameSuggestionRequest: UUID?
     @State private var saveFailure: String?
@@ -36,18 +39,22 @@ struct WaypointMapView: View {
     @State private var showsLocalizedNames = false
     @State private var showsReturnRouteName = false
     @State private var localizedRouteNames: [String: String] = [:]
-    @State private var selectedRouteColor: Color = .blue
-    @State private var routeSummaryColor = Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
+    @State private var selectedRouteColor = SavedRouteColor.blue
+    @State private var routeSummaryColor: SavedRouteColor?
     @State private var routeCreationMode: RouteCreationMode = .manual
     private enum PlaceField: String, Hashable { case start = "Start", end = "End", stop = "Stop", waypoint = "Waypoint" }
     @State private var placeField: PlaceField?
+    @State private var clearedStart = false
     @State private var automaticDestination: MapWaypoint?
+    @State private var buildsHomeDestination = false
     @State private var automaticWaypoints: [MapWaypoint] = []
     @State private var showsAutomaticWaypoints = false
+    @State private var waypointCardCamera: MapCameraPosition = .automatic
     @State private var tentativeNameTasks: [UUID: Task<Void, Never>] = [:]
-    @State private var stopIntervalMeters = 1_000.0
-    @State private var stopIntervalInput = "1000"
-    @State private var isExpressModeEnabled = false
+    @AppStorage(RouteBuilderDefaults.storageKey) private var storedRouteDefaults = Data()
+    @State private var stopIntervalOverride: String?
+    @State private var lastValidStopInterval: Double?
+    @State private var expresswayOverride: Bool?
     @State private var isShowingExpressHelp = false
     @AppStorage("roadTripUsesOpenStreetMap") private var roadTripUsesOpenStreetMap = true
     @State private var isShowingRoadTripOSMHelp = false
@@ -55,7 +62,7 @@ struct WaypointMapView: View {
     @State private var detailedRoute: RouteViewModel?
     @State private var isUsingIntervalRoute = false
     @State private var automaticStopMode: AutomaticStopMode = .regular
-    @State private var tripHours = 2.0
+    @State private var roadTripIndexOverride: Int?
     @State private var modeSuggestion: ModeSuggestion?
     /// True once the user has answered the "switch mode?" prompt for this route, so retries do not ask again.
     @State private var hasAnsweredModePrompt = false
@@ -74,6 +81,8 @@ struct WaypointMapView: View {
     @State private var isWaypointCardExpanded = false
     @State private var isWaypointListExpanded = false
     @FocusState private var focusedPlaceField: PlaceField?
+    @FocusState private var isEditingStopInterval: Bool
+    private enum PlannerScrollTarget: Hashable { case stopInterval }
     @State private var isPickingPlaceOnMap = false
     private enum SaveField: Hashable { case number, prefix, suffix, name, returnName, englishName, frenchName }
     @FocusState private var focusedSaveField: SaveField?
@@ -109,6 +118,9 @@ struct WaypointMapView: View {
     private var isNewRoute: Bool { routeViewModel.loadedPreset == nil && routeViewModel.savedRoute == nil }
 
     private var isRouteEditor: Bool { hasFinishedBuilding }
+    private var hasUnsavedWaypoints: Bool {
+        isRouteEditor && routeViewModel.canUndoWaypointEdit
+    }
     private var editorIsBusy: Bool {
         isPreparingDrive || routeViewModel.isSavingRoute || routeViewModel.isRefreshingRoute
     }
@@ -152,7 +164,7 @@ struct WaypointMapView: View {
                         }
                     }
                 if showsAutomaticWaypoints, builderMode == .automatic, !isRouteEditor {
-                    automaticWaypointsCard(waypoints: waypoints, legs: legs, availableHeight: geometry.size.height)
+                    automaticWaypointsCard(availableHeight: geometry.size.height)
                 } else if isRouteEditor, placeField != nil {
                     placeSelection(waypoints: waypoints, legs: legs, availableHeight: geometry.size.height)
                 } else if isRouteEditor {
@@ -172,7 +184,7 @@ struct WaypointMapView: View {
                         .font(.subheadline)
                     }
                     if routeCreationMode == .automatic {
-                        automaticBuilder(waypoints: waypoints, legs: legs, availableHeight: geometry.size.height)
+                        automaticBuilder(availableHeight: geometry.size.height)
                     } else {
                         manualBuilder(waypoints: waypoints, legs: legs, availableHeight: geometry.size.height)
                     }
@@ -205,6 +217,9 @@ struct WaypointMapView: View {
             guard !Task.isCancelled, namingTaskID == taskID else { return }
             assignProvisionalIdentity(name: suggestion?.name.uppercased() ?? suggestedRouteName())
         }
+        .task(id: isRouteEditor ? nil : automaticDestination?.id) {
+            await resolveAutomaticDestinationName()
+        }
         .onChange(of: locationManager.hasFix, initial: true) { _, hasFix in centreOnUserOnce(hasFix: hasFix) }
         .onChange(of: placeField) { _, field in
             if field != nil { isMovingStops = false }
@@ -212,6 +227,7 @@ struct WaypointMapView: View {
         .onChange(of: focusedPlaceField) { previous, field in
             if let previous, previous != field { addressQueries[previous] = nil }
             if let field {
+                guard (field == .waypoint) == showsAutomaticWaypoints else { return }
                 if placeField != field { beginPlaceSearch(field) }
                 isPickingPlaceOnMap = false
             } else if !isPickingPlaceOnMap {
@@ -234,22 +250,33 @@ struct WaypointMapView: View {
         .onChange(of: isWaypointListExpanded) { _, expanded in
             if expanded { isMovingStops = false }
         }
-        .fullScreenCover(isPresented: $isShowingSaveForm) {
-            saveRouteForm.routeGenerationFooter(navigation, canOpenRoute: !routeViewModel.isSavingRoute)
+        .onChange(of: hasUnsavedWaypoints, initial: true) { _, dirty in
+            navigation.plannerHasUnsavedWaypoints = dirty
         }
-        .sheet(item: $branchPicker) { scope in
+        .onChange(of: navigation.plannerDeparture?.id) { _, id in
+            if id != nil { presentPlannerDepartureIfReady() }
+        }
+        .fullScreenCover(isPresented: $isShowingSaveForm, onDismiss: finishPlannerDepartureAfterSaveForm) {
+            saveRouteForm
+                .routeGenerationFooter(navigation, canOpenRoute: !routeViewModel.isSavingRoute && !savesBeforeLeaving,
+                                       beforeOpeningRoute: closeSaveForm)
+                .onAppear { editorModalIsOpen = true }
+        }
+        .sheet(item: $branchPicker, onDismiss: editorModalDidDismiss) { scope in
             branchRoutePicker(for: scope)
                 .presentationDetents([.medium, .large])
                 .routeGenerationFooter(navigation, beforeOpeningRoute: { branchPicker = nil })
+                .onAppear { editorModalIsOpen = true }
         }
-        .sheet(item: $editingWaypoint) { waypoint in
+        .sheet(item: $editingWaypoint, onDismiss: editorModalDidDismiss) { waypoint in
             WaypointNameEditor(waypoint: waypoint, allowsDwell: routeViewModel.markerKind(for: waypoint).isIntermediate) {
                 title, overrides, dwell, sharedID in
                 routeViewModel.updateWaypointNames(id: waypoint.id, title: title, overrides: overrides,
                                                    plannedDwellSeconds: dwell, managedWaypointID: sharedID)
                 editingWaypoint = nil
             }
-            .routeGenerationFooter(navigation)
+            .routeGenerationFooter(navigation, beforeOpeningRoute: { editingWaypoint = nil })
+            .onAppear { editorModalIsOpen = true }
         }
         .onChange(of: navigation.generatedRouteRequest?.id, initial: true) { _, id in
             guard let request = navigation.generatedRouteRequest, request.id == id else { return }
@@ -289,11 +316,41 @@ struct WaypointMapView: View {
             guard let request = navigation.plannerEntryRequest, request.id == id else { return }
             switch request.mode {
             case .manual: resetPlanner(to: .manual)
-            case .automatic: resetPlanner(to: .automatic)
+            case .automatic:
+                resetPlanner(to: .automatic)
+                if let destination = request.destination {
+                    automaticStopMode = .regular
+                    automaticDestination = MapWaypoint(coordinate: destination.coordinate.clCoordinate,
+                                                        title: destination.title,
+                                                        stopLink: StopLink(identity: destination.stopIdentity))
+                    buildsHomeDestination = true
+                    hasCentredOnUser = true
+                    frameAutomaticDraft()
+                    generateHomeDestinationIfReady()
+                    if buildsHomeDestination, !locationManager.isAuthorized, !locationManager.isDenied {
+                        locationManager.requestWhenInUseAuthorization()
+                    }
+                }
             }
             navigation.consumePlannerEntryRequest(request)
         }
         .onDisappear { recalculationTask?.cancel() }
+        .alert("Unsaved Route Changes", isPresented: $confirmsPlannerDeparture) {
+            Button("Save") {
+                if isNewRoute {
+                    savesBeforeLeaving = true
+                    presentSaveForm()
+                } else {
+                    persistRouteChanges()
+                }
+            }
+            .disabled(!routeViewModel.hasCompleteRoute || editorIsBusy)
+            Button("Discard Changes", role: .destructive, action: discardChangesAndLeave)
+                .disabled(routeViewModel.isSavingRoute)
+            Button("Cancel", role: .cancel) { navigation.resolvePlannerDeparture(leave: false) }
+        } message: {
+            Text("Save your waypoint changes before leaving the Route Editor?")
+        }
         .alert("Switch Stop Mode?", isPresented: Binding(
             get: { modeSuggestion != nil },
             set: { isPresented in
@@ -328,18 +385,25 @@ struct WaypointMapView: View {
         isWaypointCardExpanded = false
         isWaypointListExpanded = false
         provisionalIdentity = nil
-        routeSummaryColor = randomRouteColor()
+        routeSummaryColor = nil
         placeField = nil
+        clearedStart = false
         navigation.clearRouteGeneration()
         intervalRoute = nil
         detailedRoute = nil
         isUsingIntervalRoute = false
         hasFinishedBuilding = false
         automaticDestination = nil
+        buildsHomeDestination = false
         showsAutomaticWaypoints = false
         if !keepsTentativeWaypoints { clearTentativeWaypoints() }
         modeSuggestion = nil
         hasAnsweredModePrompt = false
+        stopIntervalOverride = nil
+        lastValidStopInterval = nil
+        isEditingStopInterval = false
+        expresswayOverride = nil
+        roadTripIndexOverride = nil
         clearAddressSearch()
         isEditingWaypoints = false
         isMovingStops = false
@@ -355,34 +419,29 @@ struct WaypointMapView: View {
     }
 
     private func mapPreview(waypoints: [MapWaypoint], legs: [DrivingLeg], canResize: Bool = false) -> some View {
-        let showsRoute = isRouteEditor || builderMode != .automatic
-        let displayedWaypoints = showsRoute ? waypoints : Array(waypoints.prefix(1))
-        let displayedIDs = Set(displayedWaypoints.map(\.id))
         return MapReader { mapProxy in
-            let labeledWaypointIDs = nonOverlappingLabelIDs(for: displayedWaypoints, using: mapProxy)
+            let labeledWaypointIDs = nonOverlappingLabelIDs(for: waypoints, using: mapProxy)
             Map(position: $cameraPosition, interactionModes: canDragWaypoints ? [.zoom] : .all) {
                 UserAnnotation()
 
-                if showsRoute {
-                    if routeViewModel.hasCompleteRoute {
-                        ForEach(legs) { leg in
-                            MapPolyline(leg.polyline)
-                                .stroke(routeIdentity?.color.swiftUIColor ?? .red, lineWidth: 5)
-                        }
-                    } else if let route = routeViewModel.savedRoute, route.polyline.count >= 2 {
-                        MapPolyline(coordinates: route.polyline.map {
-                            CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
-                        })
-                        .stroke(route.color.swiftUIColor, lineWidth: 5)
-                    } else {
-                        ForEach(legs) { leg in
-                            MapPolyline(leg.polyline).stroke(.red, lineWidth: 5)
-                        }
+                if routeViewModel.hasCompleteRoute {
+                    ForEach(legs) { leg in
+                        MapPolyline(leg.polyline)
+                            .stroke(routeIdentity?.color.swiftUIColor ?? .red, lineWidth: 5)
+                    }
+                } else if let route = routeViewModel.savedRoute, route.polyline.count >= 2 {
+                    MapPolyline(coordinates: route.polyline.map {
+                        CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+                    })
+                    .stroke(route.color.swiftUIColor, lineWidth: 5)
+                } else {
+                    ForEach(legs) { leg in
+                        MapPolyline(leg.polyline).stroke(.red, lineWidth: 5)
                     }
                 }
 
-                ForEach(displayedWaypoints) { waypoint in
-                    let index = displayedWaypoints.firstIndex(where: { $0.id == waypoint.id }) ?? 0
+                ForEach(waypoints) { waypoint in
+                    let index = waypoints.firstIndex(where: { $0.id == waypoint.id }) ?? 0
                     Annotation("", coordinate: routeViewModel.displayedCoordinate(for: waypoint), anchor: .leading) {
                         HStack(spacing: 5) {
                             WaypointMarker(kind: routeViewModel.markerKind(for: waypoint))
@@ -395,7 +454,7 @@ struct WaypointMapView: View {
                                     }
                                 }
                             if labeledWaypointIDs.contains(waypoint.id) {
-                                Text(waypointMapName(waypoint, index: index, count: displayedWaypoints.count))
+                                Text(waypointMapName(waypoint, index: index, count: waypoints.count))
                                     .font(.caption2.weight(.medium))
                                     .lineLimit(1)
                                     .padding(.horizontal, 5)
@@ -414,8 +473,8 @@ struct WaypointMapView: View {
                                 guard !canDragWaypoints else { return }
                                 if focusedPlaceField != nil {
                                     clearAddressSearch()
-                                } else if placeField != nil {
-                                    selectPlace(at: waypoint.coordinate, title: waypoint.title)
+                                } else if let placeField {
+                                    selectPlace(at: waypoint.coordinate, title: waypoint.title, for: placeField)
                                 } else if isEditingWaypoints || (!isRouteEditor && builderMode == .manual) {
                                     routeViewModel.removeWaypoint(waypoint)
                                 } else {
@@ -426,26 +485,6 @@ struct WaypointMapView: View {
                 }
 
                 addressPreviewAnnotation
-
-                if routeCreationMode == .automatic, !isRouteEditor, let automaticDestination,
-                   !displayedIDs.contains(automaticDestination.id) {
-                    Annotation(automaticDestination.title ?? "Destination",
-                               coordinate: automaticDestination.coordinate, anchor: .bottom) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, .purple)
-                            .shadow(radius: 2)
-                    }
-                }
-                if builderMode == .automatic, !isRouteEditor {
-                    let draftPins = automaticWaypoints.enumerated().filter { !displayedIDs.contains($0.element.id) }
-                    ForEach(draftPins, id: \.element.id) { index, waypoint in
-                        Annotation(waypoint.title ?? "Waypoint \(index + 1)", coordinate: waypoint.coordinate) {
-                            WaypointMarker(kind: .stop(index + 1))
-                        }
-                    }
-                }
             }
             .coordinateSpace(name: waypointMapCoordinateSpace)
             .mapControls {
@@ -455,7 +494,8 @@ struct WaypointMapView: View {
             .onTapGesture { screenPoint in
                 guard (!isGeneratingRoute || isRouteEditor), !isPreparingDrive, !canDragWaypoints,
                       placeField != nil || !isRouteEditor else { return }
-                handleMapTap(at: screenPoint, using: mapProxy)
+                guard let coordinate = mapProxy.convert(screenPoint, from: .local) else { return }
+                handleMapSelection(at: coordinate, field: focusedPlaceField ?? placeField)
             }
             .onMapCameraChange(frequency: .onEnd) { context in
                 visibleRegion = context.region
@@ -551,18 +591,19 @@ struct WaypointMapView: View {
             }
     }
 
-    private func handleMapTap(at screenPoint: CGPoint, using mapProxy: MapProxy) {
-        if focusedPlaceField != nil {
+    private func handleMapSelection(at coordinate: CLLocationCoordinate2D, field: PlaceField?) {
+        if focusedPlaceField != nil && (routeCreationMode != .automatic || isRouteEditor || field != .end) {
             clearAddressSearch()
             return
         }
-        guard let coordinate = mapProxy.convert(screenPoint, from: .local) else { return }
-        selectPlace(at: coordinate, title: nil)
+        selectPlace(at: coordinate, title: nil, for: field)
     }
 
-    private func selectPlace(at coordinate: CLLocationCoordinate2D, title: String?, stopIdentity: StopIdentity? = nil) {
+    private func selectPlace(at coordinate: CLLocationCoordinate2D, title: String?, for field: PlaceField?,
+                             stopIdentity: StopIdentity? = nil) {
+        guard (field == .waypoint) == showsAutomaticWaypoints else { return }
         let title = stopIdentity == nil ? StopNaming.withoutTravelDirection(title) : title
-        if placeField == .waypoint || (showsAutomaticWaypoints && placeField == nil) {
+        if field == .waypoint {
             guard !isGeneratingRoute, !isRouteEditor, builderMode == .automatic,
                   automaticWaypoints.count < RouteViewModel.maximumAutomaticWaypoints else { return }
             addTentativeWaypoint(at: coordinate, title: title, stopIdentity: stopIdentity)
@@ -571,14 +612,14 @@ struct WaypointMapView: View {
             clearAddressSearch()
             return
         }
-        if placeField == .start {
+        if field == .start {
             chooseStart(at: coordinate, title: title, stopIdentity: stopIdentity)
             return
         }
 
         let waypointID: UUID?
         if isRouteEditor {
-            guard placeField == .stop || (placeField == .end && routeCreationMode == .savedRoute) else { return }
+            guard field == .stop || (field == .end && routeCreationMode == .savedRoute) else { return }
             switch routeCreationMode {
             case .manual:
                 guard canAddManualStop else { return }
@@ -588,14 +629,13 @@ struct WaypointMapView: View {
                 waypointID = routeViewModel.insertGeneratedRouteStop(at: coordinate, title: title, stopIdentity: stopIdentity)
             case .savedRoute:
                 waypointID = routeViewModel.editLoadedPreset(at: coordinate, title: title,
-                                                              replacingDestination: placeField == .end, stopIdentity: stopIdentity)
+                                                              replacingDestination: field == .end, stopIdentity: stopIdentity)
             }
         } else if routeCreationMode == .automatic {
-            // Keep an unnamed pin separate from the generator's eventual stop name.
             automaticDestination = MapWaypoint(coordinate: coordinate, title: title, stopLink: StopLink(identity: stopIdentity))
             automaticInputsChanged()
             hasCentredOnUser = true
-            cameraPosition = .region(neighborhoodRegion(center: coordinate))
+            frameAutomaticDraft()
             waypointID = nil
         } else {
             guard canAddManualStop else { return }
@@ -605,7 +645,7 @@ struct WaypointMapView: View {
         }
 
         if let waypointID, let waypoint = routeViewModel.waypoints.first(where: { $0.id == waypointID }) {
-            if isRouteEditor, placeField == .stop {
+            if isRouteEditor, field == .stop {
                 routeToFrameAfterAddingStop = routeViewModel.routeTaskID
                 fitMapToEditorRoute()
             }
@@ -732,11 +772,13 @@ struct WaypointMapView: View {
         }
     }
 
-    private func selectAddress(_ result: AddressSearchResult) {
-        selectPlace(at: result.coordinate, title: result.title, stopIdentity: result.stopIdentity)
+    private func selectAddress(_ result: AddressSearchResult, for field: PlaceField) {
+        let framesDraft = routeCreationMode == .automatic && !isRouteEditor &&
+            (field == .end || (field == .start && buildsHomeDestination))
+        selectPlace(at: result.coordinate, title: result.title, for: field, stopIdentity: result.stopIdentity)
         dismissAddressInput()
         hasCentredOnUser = true
-        if !showsAutomaticWaypoints {
+        if !showsAutomaticWaypoints && !framesDraft {
             cameraPosition = .region(neighborhoodRegion(center: result.coordinate))
         }
     }
@@ -749,6 +791,7 @@ struct WaypointMapView: View {
         hasCentredOnUser = true
         cameraPosition = .region(neighborhoodRegion(center: coordinate))
         clearAddressSearch()
+        generateHomeDestinationIfReady()
     }
 
     private func beginPlaceSearch(_ field: PlaceField) {
@@ -786,11 +829,15 @@ struct WaypointMapView: View {
 
     private func clearPlaceSelection(_ field: PlaceField) {
         if !isRouteEditor {
-            if field == .start, let start = routeViewModel.draftStart {
-                routeViewModel.removeWaypoint(start)
-                if builderMode == .automatic { automaticInputsChanged() }
+            if field == .start {
+                clearedStart = true
+                if let start = routeViewModel.draftStart {
+                    routeViewModel.removeWaypoint(start)
+                    if builderMode == .automatic { automaticInputsChanged() }
+                }
             } else if field == .end, automaticDestination != nil {
                 automaticDestination = nil
+                buildsHomeDestination = false
                 automaticInputsChanged()
             }
         }
@@ -929,12 +976,14 @@ struct WaypointMapView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func automaticBuilder(waypoints: [MapWaypoint], legs: [DrivingLeg], availableHeight: CGFloat) -> some View {
-        VStack(spacing: 6) {
-            mapPreview(waypoints: waypoints, legs: legs)
-                .frame(minHeight: automaticStopMode == .roadTrip ? 48 : 72, maxHeight: .infinity)
+    private func automaticBuilder(availableHeight: CGFloat) -> some View {
+        let mapMinimum: CGFloat = if isEditingStopInterval { availableHeight >= 320 ? 48 : 0 }
+        else { automaticStopMode == .roadTrip ? 48 : 72 }
+        return VStack(spacing: 6) {
+            automaticDraftMap(isWaypointCard: false)
+                .frame(minHeight: mapMinimum, maxHeight: .infinity)
                 .layoutPriority(-1)
-            scrollablePlacePanel(maxHeight: max(120, availableHeight * (placeField == nil ? 0.78 : 0.62))) {
+            scrollablePlacePanel(maxHeight: isEditingStopInterval ? nil : max(120, availableHeight * (placeField == nil ? 0.78 : 0.62))) {
                 VStack(spacing: 6) {
                     addressSearchPanel(isAutomatic: true)
                     if placeField == nil {
@@ -946,15 +995,22 @@ struct WaypointMapView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
-                generateRouteButton
-                if let intervalRoute {
-                    Button("Use Interval Stops Now", systemImage: "clock") {
-                        self.intervalRoute = nil
-                        isUsingIntervalRoute = true
-                        showAutomaticRoute(intervalRoute)
+                if isEditingStopInterval {
+                    Button("Done") { isEditingStopInterval = false }
+                        .font(.headline)
+                        .frame(minHeight: 36)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    generateRouteButton
+                    if let intervalRoute {
+                        Button("Use Interval Stops Now", systemImage: "clock") {
+                            self.intervalRoute = nil
+                            isUsingIntervalRoute = true
+                            showAutomaticRoute(intervalRoute)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Opens the route with stops at the selected interval.")
                     }
-                    .buttonStyle(.bordered)
-                    .accessibilityHint("Opens the route with stops at the selected interval.")
                 }
             }
             .padding(.horizontal, 10)
@@ -963,11 +1019,48 @@ struct WaypointMapView: View {
         }
     }
 
+    private func automaticDraftMap(isWaypointCard: Bool) -> some View {
+        var pins = automaticWaypoints.enumerated().map { index, waypoint in
+            AutomaticDraftMap.Pin(id: "\(waypoint.id)-\(index)", coordinate: waypoint.coordinate,
+                                  title: tentativeWaypointTitle(waypoint), kind: .stop(index + 1))
+        }
+        if !isWaypointCard, let start = routeViewModel.draftStart {
+            pins.append(.init(id: start.id.uuidString, coordinate: start.coordinate,
+                              title: tentativeWaypointTitle(start), kind: .start,
+                              mapLabel: endpointMapName(start)))
+        }
+        if let end = automaticDestination {
+            let name = endpointMapName(end)
+            pins.append(.init(id: end.id.uuidString, coordinate: end.coordinate,
+                              title: name ?? String(localized: "Destination"), kind: .end, mapLabel: name))
+        }
+        if let suggestion = addressMapPreview {
+            pins.append(.init(id: "preview-\(suggestion.id)", coordinate: suggestion.coordinate,
+                              title: suggestion.title, kind: nil))
+        }
+        return AutomaticDraftMap(pins: pins, position: isWaypointCard ? waypointCardCamera : cameraPosition) { coordinate in
+            guard !isGeneratingRoute, !isPreparingDrive else { return }
+            if isEditingStopInterval {
+                isEditingStopInterval = false
+                return
+            }
+            let activeField = focusedPlaceField ?? placeField
+            let field = isWaypointCard ? .waypoint : (activeField == .waypoint ? nil : activeField)
+            handleMapSelection(at: coordinate, field: field)
+        } onRegionChanged: { region in
+            guard showsAutomaticWaypoints == isWaypointCard else { return }
+            visibleRegion = region
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 1).allowsHitTesting(false) }
+    }
+
     private var automaticWaypointButton: some View {
         HStack(spacing: 6) {
             Rectangle().fill(.quaternary).frame(height: 1)
             Button {
                 dismissAddressInput()
+                frameAutomaticWaypointsCard()
                 showsAutomaticWaypoints = true
             } label: {
                 Label {
@@ -992,8 +1085,7 @@ struct WaypointMapView: View {
         }
     }
 
-    private func automaticWaypointsCard(waypoints: [MapWaypoint], legs: [DrivingLeg],
-                                        availableHeight: CGFloat) -> some View {
+    private func automaticWaypointsCard(availableHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Waypoints").font(.headline)
@@ -1004,16 +1096,16 @@ struct WaypointMapView: View {
                 Button("Done") {
                     dismissAddressInput()
                     showsAutomaticWaypoints = false
+                    frameAutomaticDraft()
                 }
                 .buttonStyle(.bordered)
             }
 
-            mapPreview(waypoints: waypoints, legs: legs)
+            automaticDraftMap(isWaypointCard: true)
                 .frame(height: min(235, max(64, availableHeight * (focusedPlaceField == nil ? 0.35 : 0.23))))
-                .onChange(of: automaticWaypoints.map(\.id), initial: true) {
-                    guard !automaticWaypoints.isEmpty else { return }
+                .onChange(of: automaticWaypoints.map(\.id)) {
                     hasCentredOnUser = true
-                    focusMap(onWaypoints: automaticWaypoints)
+                    frameAutomaticWaypointsCard()
                 }
 
             scrollablePlacePanel(maxHeight: max(90, availableHeight * 0.42)) {
@@ -1032,7 +1124,7 @@ struct WaypointMapView: View {
                         Button {
                             dismissAddressInput()
                             hasCentredOnUser = true
-                            cameraPosition = .region(neighborhoodRegion(center: waypoint.coordinate))
+                            waypointCardCamera = .region(neighborhoodRegion(center: waypoint.coordinate))
                         } label: {
                             HStack {
                                 Text((index + 1).formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -1073,6 +1165,36 @@ struct WaypointMapView: View {
         }
         let precision = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(5))
         return "\(point.coordinate.latitude.formatted(precision)), \(point.coordinate.longitude.formatted(precision))"
+    }
+
+    private func endpointMapName(_ point: MapWaypoint) -> String? {
+        let provisionalStartNames = ["Current Location", "Selected start"]
+        let original = point.title.flatMap { provisionalStartNames.contains($0) ? nil : $0 }
+        return StreetNameNormalizer.displayName(LocalizedText(point.names), original: original,
+                                                language: editorLanguage, translates: bilingualNames)
+    }
+
+    private func frameAutomaticDraft() {
+        let coordinates = [routeViewModel.draftStart?.coordinate, automaticDestination?.coordinate].compactMap { $0 }
+            + automaticWaypoints.map(\.coordinate)
+        if let position = mapPosition(fitting: coordinates) { cameraPosition = position }
+    }
+
+    private func frameAutomaticWaypointsCard() {
+        var coordinates = automaticWaypoints.map(\.coordinate)
+        if let destination = automaticDestination { coordinates.append(destination.coordinate) }
+        waypointCardCamera = mapPosition(fitting: coordinates) ?? cameraPosition
+    }
+
+    private func resolveAutomaticDestinationName() async {
+        guard !isRouteEditor, let destination = automaticDestination, destination.title == nil else { return }
+        let mode = automaticStopMode
+        let label = await routeViewModel.suggestedStopNames(at: destination.coordinate,
+            reverseGeocodingOrder: mode == .roadTrip ? .municipalityFirst : .streetFirst,
+            usesRegularOSMFeatures: mode == .regular)
+        guard !Task.isCancelled, !isRouteEditor, automaticDestination?.id == destination.id, let label else { return }
+        automaticDestination = MapWaypoint(id: destination.id, coordinate: destination.coordinate,
+                                           title: label.title, names: label.names, stopLink: destination.stopLink)
     }
 
     private func addTentativeWaypoint(at coordinate: CLLocationCoordinate2D, title: String?, stopIdentity: StopIdentity?) {
@@ -1134,6 +1256,12 @@ struct WaypointMapView: View {
                 .onChange(of: inlineAddressResults.count) {
                     if let field = focusedPlaceField { proxy.scrollTo(field, anchor: .top) }
                 }
+                .onChange(of: isEditingStopInterval) { _, editing in
+                    if editing { proxy.scrollTo(PlannerScrollTarget.stopInterval, anchor: .bottom) }
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _ in
+                    if isEditingStopInterval { proxy.scrollTo(PlannerScrollTarget.stopInterval, anchor: .bottom) }
+                }
         }
     }
 
@@ -1150,11 +1278,16 @@ struct WaypointMapView: View {
                 regularIntervalSection
             }
 
-            routeOptionToggle("Expressway Usage", isOn: $isExpressModeEnabled,
+            routeOptionToggle("Expressway Usage", isOn: Binding(
+                get: { expresswayOverride ?? routeDefaults.usesExpressways },
+                set: { expresswayOverride = $0 }
+            ),
                               help: "Express Mode help") { isShowingExpressHelp = true }
 
             if routeViewModel.draftStart == nil {
-                Text("Waiting for your current location to use as the start.")
+                Text(buildsHomeDestination && locationManager.isDenied
+                     ? "Choose a start point to build this route."
+                     : "Waiting for your current location to use as the start.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1225,24 +1358,28 @@ struct WaypointMapView: View {
     }
 
     private var isGenerateDisabled: Bool {
-        let intervalInvalid = automaticStopMode == .regular && (Double(stopIntervalInput) ?? 0) <= 0
+        let intervalInvalid = automaticStopMode == .regular && (parseStopInterval(stopIntervalInput) ?? 0) <= 0
         return placeField != nil || routeViewModel.draftStart == nil || automaticDestination == nil
             || isGeneratingRoute || intervalInvalid
     }
 
     private var roadTripPresetSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let defaults = routeDefaults
+        let selected = roadTripIndexOverride ?? defaults.defaultRoadTripIndex
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Time Between Stops")
                 .font(.headline)
             HStack(spacing: 8) {
-                ForEach([1.0, 2.0, 4.0], id: \.self) { hours in
-                    Button(action: { tripHours = hours }) {
-                        Text("\(Int(hours)) h")
+                ForEach(defaults.roadTripHours.indices, id: \.self) { index in
+                    let hours = defaults.roadTripHours[index].formatted(.number.locale(locale))
+                    Button(action: { roadTripIndexOverride = index }) {
+                        Text("\(hours) h")
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    .tint(tripHours == hours ? .accentColor : .secondary)
+                    .tint(selected == index ? .accentColor : .secondary)
+                    .accessibilityAddTraits(selected == index ? .isSelected : [])
                 }
             }
             Text("Stops favour roadside services, then attractions, then towns and cities.")
@@ -1252,65 +1389,59 @@ struct WaypointMapView: View {
     }
 
     private var regularIntervalSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let defaults = routeDefaults
+        let sliderRange = RouteBuilderDefaults.distanceRange.lowerBound...defaults.stopIntervals[RouteBuilderDefaults.StopPreset.express.rawValue]
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Minimum Stop Interval")
                 .font(.headline)
             HStack(spacing: 8) {
-                ForEach([200.0, 300.0, 500.0, 1_000.0], id: \.self) { interval in
-                    // Precompute values to simplify type-checking
-                    let isSelected = (Double(stopIntervalInput) == interval)
-                    let labelText: String = {
-                        if interval == 1_000.0 { return "1 000 m" }
-                        return "\(Int(interval)) m"
-                    }()
-                    let descriptor: String = {
-                        switch interval {
-                        case 200: return "LOCAL"
-                        case 300: return "AREA"
-                        case 500: return "REGIONAL"
-                        default: return "EXPRESS"
-                        }
-                    }()
+                ForEach(RouteBuilderDefaults.StopPreset.allCases, id: \.rawValue) { preset in
+                    let interval = defaults.stopIntervals[preset.rawValue]
+                    let isSelected = parseStopInterval(stopIntervalInput) == interval
+                    let distance = interval.formatted(.number.locale(locale))
 
                     Button(action: {
-                        stopIntervalMeters = interval
-                        stopIntervalInput = formattedStopInterval(interval)
+                        updateStopInterval(formattedStopInterval(interval))
                     }) {
                         VStack(spacing: 2) {
-                            Text(labelText)
+                            Text("\(distance) m")
                                 .font(.caption.weight(.semibold))
-                            Text(descriptor)
+                            Text(preset.title.uppercased(with: locale))
                                 .font(.system(size: 8, weight: .bold, design: .rounded))
                                 .tracking(0.3)
                         }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 2)
                     }
                     .buttonStyle(.bordered)
                     .tint(isSelected ? .accentColor : .secondary)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             HStack(spacing: 10) {
                 Slider(value: Binding(
-                    get: { min(max(stopIntervalMeters, 200), 1_000) },
+                    get: {
+                        let metres = lastValidStopInterval ?? defaults.defaultStopInterval
+                        return min(max(metres, sliderRange.lowerBound), sliderRange.upperBound)
+                    },
                     set: { value in
-                        stopIntervalMeters = value
-                        stopIntervalInput = formattedStopInterval(value)
+                        let metres = value == sliderRange.upperBound ? value : min(value.rounded(), sliderRange.upperBound)
+                        updateStopInterval(formattedStopInterval(metres))
                     }
-                ), in: 200...1_000, step: 10)
-                TextField("m", text: $stopIntervalInput)
+                ), in: sliderRange)
+                TextField("m", text: Binding(get: { stopIntervalInput }, set: updateStopInterval))
                     .keyboardType(.decimalPad)
+                    .focused($isEditingStopInterval)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 80)
                     .textFieldStyle(.roundedBorder)
-                    .onChange(of: stopIntervalInput) { _, value in
-                        if let interval = Double(value), interval > 0 {
-                            stopIntervalMeters = interval
-                        }
-                    }
+                    .accessibilityLabel("Minimum Stop Interval")
                 Text("m")
                     .foregroundStyle(.secondary)
             }
+            .id(PlannerScrollTarget.stopInterval)
         }
     }
 
@@ -1330,14 +1461,39 @@ struct WaypointMapView: View {
     }
 
     private func formattedStopInterval(_ value: Double) -> String {
-        value.rounded() == value ? String(Int(value)) : String(value)
+        value.formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(0...16)))
     }
 
-    private func generateAutomaticRoute() {
+    private var routeDefaults: RouteBuilderDefaults { RouteBuilderDefaults.load(storedRouteDefaults) }
+
+    private var stopIntervalInput: String {
+        stopIntervalOverride ?? formattedStopInterval(routeDefaults.defaultStopInterval)
+    }
+
+    private func parseStopInterval(_ input: String) -> Double? {
+        let normalized = input.replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        guard let interval = Double(normalized), interval.isFinite else { return nil }
+        return interval
+    }
+
+    private func updateStopInterval(_ value: String) {
+        stopIntervalOverride = value
+        if let interval = parseStopInterval(value), interval > 0 { lastValidStopInterval = interval }
+    }
+
+    private func generateHomeDestinationIfReady() {
+        guard buildsHomeDestination, routeViewModel.draftStart != nil else { return }
+        buildsHomeDestination = false
+        frameAutomaticDraft()
+        generateAutomaticRoute(automaticallyChoosesMode: true)
+    }
+
+    private func generateAutomaticRoute(automaticallyChoosesMode: Bool = false) {
         let stopMode = automaticStopMode
+        let defaults = routeDefaults
         // Road Trip spacing is a time, so the metre interval is only needed (and only updated) in regular mode.
-        let requestedInterval = stopMode == .roadTrip ? max(Double(stopIntervalInput) ?? 1_000, 1)
-                                                      : (Double(stopIntervalInput) ?? 0)
+        let requestedInterval = stopMode == .roadTrip ? max(parseStopInterval(stopIntervalInput) ?? defaults.defaultStopInterval, 1)
+                                                      : (parseStopInterval(stopIntervalInput) ?? 0)
         guard !isGeneratingRoute,
               let origin = routeViewModel.draftStart,
               let destination = automaticDestination,
@@ -1346,40 +1502,49 @@ struct WaypointMapView: View {
         detailedRoute = nil
         isUsingIntervalRoute = false
         let worker = RouteViewModel()
-        let expressMode = isExpressModeEnabled
-        let hours = tripHours
+        let expressMode = expresswayOverride ?? defaults.usesExpressways
+        let hours = defaults.roadTripHours[roadTripIndexOverride ?? defaults.defaultRoadTripIndex]
         let skipModePrompt = hasAnsweredModePrompt
         let via = automaticWaypoints
         clearAddressSearch()
-        let refine: ((RoadTripRefinement) -> Void)? = stopMode == .roadTrip && roadTripUsesOpenStreetMap
-            ? { navigation.startRoadTripRefinement($0) } : nil
+        let refinesRoadTrips = roadTripUsesOpenStreetMap
         navigation.startRouteGeneration(using: worker) {
-            let effectiveInterval = await worker.generateAutomaticRoute(
-                from: origin,
-                through: via,
-                to: destination,
-                stopInterval: requestedInterval,
-                expressMode: expressMode,
-                stopMode: stopMode,
-                tripHours: hours,
-                skipModePrompt: skipModePrompt,
-                onRoadTripBaseline: refine
-            ) { preview in
-                if !Task.isCancelled { intervalRoute = preview }
+            @MainActor func generate(_ mode: AutomaticStopMode, skipsModePrompt: Bool) async -> Double? {
+                let refine: ((RoadTripRefinement) -> Void)? = mode == .roadTrip && refinesRoadTrips
+                    ? { navigation.startRoadTripRefinement($0) } : nil
+                return await worker.generateAutomaticRoute(
+                    from: origin,
+                    through: via,
+                    to: destination,
+                    stopInterval: requestedInterval,
+                    expressMode: expressMode,
+                    stopMode: mode,
+                    tripHours: hours,
+                    skipModePrompt: skipsModePrompt,
+                    onRoadTripBaseline: refine
+                ) { preview in
+                    if !Task.isCancelled { intervalRoute = preview }
+                }
+            }
+            var mode = stopMode
+            var effectiveInterval = await generate(mode, skipsModePrompt: skipModePrompt)
+            if automaticallyChoosesMode, !Task.isCancelled, let suggestion = worker.modeSuggestion {
+                mode = suggestion.suggested
+                automaticStopMode = mode
+                effectiveInterval = await generate(mode, skipsModePrompt: true)
             }
             guard !Task.isCancelled else { return nil }
             if effectiveInterval != nil { await worker.updateRoute(estimatesGenerationTime: true) }
             guard !Task.isCancelled else { return nil }
             if let effectiveInterval, worker.hasCompleteRoute, worker.navigationSnapshotValidationError == nil {
                 intervalRoute = nil
-                if stopMode == .regular {
-                    stopIntervalMeters = effectiveInterval
-                    stopIntervalInput = formattedStopInterval(effectiveInterval)
+                if mode == .regular {
+                    updateStopInterval(formattedStopInterval(effectiveInterval))
                 }
                 if isUsingIntervalRoute { detailedRoute = worker }
                 else { showAutomaticRoute(worker) }
                 let message: String
-                if stopMode == .roadTrip {
+                if mode == .roadTrip {
                     message = "Apple Maps Road Trip route ready."
                 } else if worker.usesAddressFallback {
                     message = "Route ready with interval stops. OpenStreetMap was unavailable."
@@ -1418,9 +1583,11 @@ struct WaypointMapView: View {
     private var detailedRouteButton: some View {
         Button("Open Route Editor", systemImage: "map") {
             guard let detailedRoute else { return }
-            self.detailedRoute = nil
-            isUsingIntervalRoute = false
-            showAutomaticRoute(detailedRoute)
+            navigation.requestPlannerDeparture {
+                self.detailedRoute = nil
+                isUsingIntervalRoute = false
+                showAutomaticRoute(detailedRoute)
+            }
         }
         .buttonStyle(.bordered)
         .disabled(isPreparingDrive || routeViewModel.isSavingRoute || routeViewModel.isRefreshingRoute)
@@ -1429,11 +1596,12 @@ struct WaypointMapView: View {
     /// Moves the camera to the user the first time a location arrives.
     private func centreOnUserOnce(hasFix: Bool) {
         guard hasFix, let coordinate = locationManager.userCoordinate else { return }
-        routeViewModel.setDefaultStart(at: coordinate)
+        if !clearedStart { routeViewModel.setDefaultStart(at: coordinate) }
         if !hasCentredOnUser {
             hasCentredOnUser = true
             cameraPosition = .region(neighborhoodRegion(center: coordinate))
         }
+        generateHomeDestinationIfReady()
     }
 
     private var routeHeader: some View {
@@ -1441,12 +1609,14 @@ struct WaypointMapView: View {
             HStack {
                 AppPageTitle(isRouteEditor ? "Route Editor" : "Route Builder")
                 if isRouteEditor {
-                    Button("Builder", systemImage: "chevron.left") { resetPlanner(to: builderMode) }
+                    Button("Builder", systemImage: "chevron.left") {
+                        navigation.requestPlannerDeparture { resetPlanner(to: builderMode) }
+                    }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .accessibilityLabel("Start a new route in the Route Builder")
                         .disabled(editorIsBusy)
-                    Button("Library", systemImage: "books.vertical") { navigation.tab = .library }
+                    Button("Library", systemImage: "books.vertical") { navigation.selectTab(.library) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .accessibilityLabel("Return to Route Library")
@@ -1567,8 +1737,11 @@ struct WaypointMapView: View {
 
     private func assignProvisionalIdentity(name: String) {
         guard routeIdentity == nil else { return }
+        let color = routeSummaryColor ?? savedRouteColor(from: UIColor(hue: .random(in: 0...1),
+                                                                        saturation: 0.76, brightness: 0.72, alpha: 1))
+        routeSummaryColor = color
         provisionalIdentity = DriveIdentity(routeID: nil, number: suggestedRouteNumber(),
-                                             name: name, color: savedRouteColor(from: routeSummaryColor))
+                                             name: name, color: color)
     }
 
     private func placeRow(_ field: PlaceField, label: LocalizedStringKey? = nil,
@@ -1608,7 +1781,7 @@ struct WaypointMapView: View {
                     .autocorrectionDisabled()
                     .submitLabel(.search)
                     .onSubmit {
-                        if let result = addressMapPreview { selectAddress(result) }
+                        if let result = addressMapPreview { selectAddress(result, for: field) }
                     }
                 if placeField == field || selection != nil {
                     Button("Clear field", systemImage: "xmark.circle.fill") { clearPlaceSelection(field) }
@@ -1620,7 +1793,7 @@ struct WaypointMapView: View {
             .frame(minHeight: 34)
 
             if placeField == field {
-                if focusedPlaceField == field { addressSuggestions }
+                if focusedPlaceField == field { addressSuggestions(for: field) }
                 HStack {
                     if field == .start {
                         Button("Use Current Location") {
@@ -1647,7 +1820,7 @@ struct WaypointMapView: View {
         .id(field)
     }
 
-    private var addressSuggestions: some View {
+    private func addressSuggestions(for field: PlaceField) -> some View {
         let results = inlineAddressResults
         let highlightedID = (results.first(where: { $0.id == previewAddressID }) ?? results.first)?.id
         return VStack(alignment: .leading, spacing: 2) {
@@ -1656,7 +1829,7 @@ struct WaypointMapView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(results) { result in
                             HStack(spacing: 4) {
-                                Button { selectAddress(result) } label: {
+                                Button { selectAddress(result, for: field) } label: {
                                     VStack(alignment: .leading, spacing: 2) {
                                         if let number = result.number {
                                             Text("🚏 #\(number) · \(result.title)").fontWeight(.semibold)
@@ -1676,7 +1849,9 @@ struct WaypointMapView: View {
                                 Button("Preview \(result.title) on map", systemImage: "map") {
                                     previewAddressID = result.id
                                     hasCentredOnUser = true
-                                    cameraPosition = .region(neighborhoodRegion(center: result.coordinate))
+                                    let position = MapCameraPosition.region(neighborhoodRegion(center: result.coordinate))
+                                    if showsAutomaticWaypoints { waypointCardCamera = position }
+                                    else { cameraPosition = position }
                                 }
                                 .labelStyle(.iconOnly)
                                 .font(.subheadline)
@@ -1704,7 +1879,7 @@ struct WaypointMapView: View {
             if isPreset, let placeField {
                 placeRow(placeField, value: "Search or tap the map", icon: "mappin")
             } else {
-                placeRow(.start, value: String(localized: "Current Location"),
+                placeRow(.start, value: String(localized: "Choose a Start Point"),
                          selection: routeViewModel.draftStart.map(tentativeWaypointTitle), icon: "location.fill",
                          alignsManualLabels: !isAutomatic)
                 if isAutomatic {
@@ -2058,7 +2233,7 @@ struct WaypointMapView: View {
         routeNameEdited = !isNewRoute
         returnRouteNameEdited = branch != nil
         localizedRouteNames = routeIdentity.names.values
-        selectedRouteColor = routeIdentity.color.swiftUIColor
+        selectedRouteColor = routeIdentity.color
         nameSuggestionRequest = isNewRoute ? UUID() : nil
         if specialSaveRequest == nil { isShowingSaveForm = true }
     }
@@ -2068,6 +2243,36 @@ struct WaypointMapView: View {
         dismissSaveKeyboard()
         if let specialSaveRequest { navigation.consumeSpecialSaveRequest(specialSaveRequest) }
         else { isShowingSaveForm = false }
+    }
+
+    private func finishPlannerDepartureAfterSaveForm() {
+        if savesBeforeLeaving {
+            savesBeforeLeaving = false
+            navigation.resolvePlannerDeparture(leave: !hasUnsavedWaypoints)
+        }
+        editorModalDidDismiss()
+    }
+
+    private func editorModalDidDismiss() {
+        editorModalIsOpen = false
+        presentPlannerDepartureIfReady()
+    }
+
+    private func presentPlannerDepartureIfReady() {
+        if !editorModalIsOpen, navigation.plannerDeparture != nil { confirmsPlannerDeparture = true }
+    }
+
+    private func discardChangesAndLeave() {
+        if navigation.plannerDeparture?.leavesTab == true {
+            if let route = routeViewModel.loadedPreset {
+                routeViewModel.loadSavedRoute(route, reversed: routeViewModel.isLoadedReverse)
+                openRouteEditor()
+                focusMap(onWaypoints: routeViewModel.waypoints)
+            } else {
+                resetPlanner(to: builderMode)
+            }
+        }
+        navigation.resolvePlannerDeparture(leave: true)
     }
 
     private var fallbackBranchQualifier: String { "'\(routeNumberSuffix)'" }
@@ -2241,14 +2446,21 @@ struct WaypointMapView: View {
     }
 
     private func focusMap(onWaypoints waypoints: [MapWaypoint], including legs: [DrivingLeg] = []) {
-        guard !waypoints.isEmpty else { return }
-        var rect = legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
-        for waypoint in waypoints {
-            let point = MKMapPoint(routeViewModel.displayedCoordinate(for: waypoint))
+        let coordinates = waypoints.map { routeViewModel.displayedCoordinate(for: $0) }
+        let routeBounds = legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
+        if let position = mapPosition(fitting: coordinates, including: routeBounds) { cameraPosition = position }
+    }
+
+    private func mapPosition(fitting coordinates: [CLLocationCoordinate2D], including routeBounds: MKMapRect = .null)
+        -> MapCameraPosition? {
+        guard !coordinates.isEmpty else { return nil }
+        var rect = routeBounds
+        for coordinate in coordinates {
+            let point = MKMapPoint(coordinate)
             rect = rect.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
         }
         let padded = rect.insetBy(dx: -max(rect.width * 0.15, 500), dy: -max(rect.height * 0.2, 500))
-        cameraPosition = .rect(padded)
+        return .rect(padded)
     }
 
     private func waypointTitle(at index: Int, count: Int) -> String {
@@ -2453,7 +2665,10 @@ struct WaypointMapView: View {
                     }
                     .font(.subheadline)
                 } else {
-                    ColorPicker("Choose route colour", selection: $selectedRouteColor, supportsOpacity: false)
+                    ColorPicker("Choose route colour", selection: Binding(
+                        get: { selectedRouteColor.swiftUIColor },
+                        set: { selectedRouteColor = savedRouteColor(from: UIColor($0)) }
+                    ), supportsOpacity: false)
                         .font(.subheadline)
                 }
             }
@@ -2534,10 +2749,6 @@ struct WaypointMapView: View {
         return String(nextNumber)
     }
 
-    private func randomRouteColor() -> Color {
-        Color(hue: Double.random(in: 0...1), saturation: 0.76, brightness: 0.72)
-    }
-
     private var completeRouteNumber: String {
         routeNumberPrefix + routeNumberDigits + routeNumberSuffix
     }
@@ -2576,7 +2787,7 @@ struct WaypointMapView: View {
     }
 
     private var saveRouteColour: SavedRouteColor {
-        guard let source = saveColourSource else { return savedRouteColor(from: selectedRouteColor) }
+        guard let source = saveColourSource else { return selectedRouteColor }
         if let loaded = routeViewModel.loadedPreset, !loaded.branchSuffix.isEmpty,
            loaded.familyKey == source.familyKey { return loaded.color }
         return source.color
@@ -2638,7 +2849,9 @@ struct WaypointMapView: View {
 
     private func persistRouteChanges() {
         Task {
-            if await routeViewModel.saveRouteChanges() { finishRouteSave() }
+            let saved = await routeViewModel.saveRouteChanges()
+            if saved { finishRouteSave() }
+            navigation.resolvePlannerDeparture(leave: saved)
         }
     }
 
@@ -2710,12 +2923,12 @@ struct WaypointMapView: View {
         return returning ? "\(cleanDestination) → \(cleanOrigin)" : "\(cleanOrigin) → \(cleanDestination)"
     }
 
-    private func savedRouteColor(from color: Color) -> SavedRouteColor {
+    private func savedRouteColor(from color: UIColor) -> SavedRouteColor {
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
         var alpha: CGFloat = 1
-        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         return SavedRouteColor(red: Double(red), green: Double(green), blue: Double(blue), alpha: Double(alpha))
     }
 
@@ -2841,7 +3054,7 @@ private struct BranchRoutePicker: View {
     }
 }
 
-private struct WaypointMarker: View {
+struct WaypointMarker: View {
     let kind: MarkerKind
 
     private var label: String {
@@ -2866,13 +3079,14 @@ private struct WaypointMarker: View {
             .foregroundStyle(.white)
             .frame(width: 34, height: 34)
             .background(Circle().fill(color))
-            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+            .compositingGroup()
             .shadow(radius: 2)
             .contentShape(Circle())
     }
 }
 
-private struct AddressSearchResult: Identifiable {
+struct AddressSearchResult: Identifiable {
     let id: String
     let coordinate: CLLocationCoordinate2D
     let title: String

@@ -16,8 +16,15 @@ enum PlannerEntryMode: Hashable {
 }
 
 struct PlannerEntryRequest: Identifiable {
+    struct Destination {
+        let coordinate: GeoCoordinate
+        let title: String
+        let stopIdentity: StopIdentity?
+    }
+
     let id = UUID()
     let mode: PlannerEntryMode
+    var destination: Destination?
 }
 
 struct RouteEditRequest: Identifiable {
@@ -30,6 +37,12 @@ struct RouteEditRequest: Identifiable {
 struct GeneratedRouteRequest: Identifiable {
     let id = UUID()
     let route: RouteViewModel
+}
+
+struct PlannerDeparture: Identifiable {
+    let id = UUID()
+    let leavesTab: Bool
+    fileprivate let action: () -> Void
 }
 
 enum RouteGenerationStatus {
@@ -96,6 +109,8 @@ struct ActiveDrive {
 @MainActor @Observable
 final class AppNavigation {
     var tab: MainTab = .home
+    var plannerHasUnsavedWaypoints = false
+    private(set) var plannerDeparture: PlannerDeparture?
     var librarySection: LibrarySection = .routes
     var showsDrive = false
     private(set) var isDriveCoverOpen = false
@@ -142,6 +157,26 @@ final class AppNavigation {
         return false
     }
 
+    func selectTab(_ selection: MainTab) {
+        guard tab != selection else { return }
+        requestPlannerDeparture(leavesTab: true) { [weak self] in self?.tab = selection }
+    }
+
+    func requestPlannerDeparture(leavesTab: Bool = false, action: @escaping () -> Void) {
+        guard plannerDeparture == nil else { return }
+        if tab == .planner, plannerHasUnsavedWaypoints {
+            plannerDeparture = PlannerDeparture(leavesTab: leavesTab, action: action)
+        } else {
+            action()
+        }
+    }
+
+    func resolvePlannerDeparture(leave: Bool) {
+        let departure = plannerDeparture
+        plannerDeparture = nil
+        if leave { departure?.action() }
+    }
+
     func openTripHistory(for route: SavedRoute) {
         tripHistoryRequest = TripHistoryRequest(destination: .route(TripHistoryRoute(route)))
         tab = .journal
@@ -181,23 +216,33 @@ final class AppNavigation {
     }
 
     func edit(_ route: SavedRoute, reversed: Bool = false) {
-        editRequest = RouteEditRequest(route: route, reversed: reversed)
-        recordRouteActivity(route.id)
-        tab = .planner
+        requestPlannerDeparture { [weak self] in
+            guard let self else { return }
+            let current = routes.first { $0.id == route.id } ?? route
+            editRequest = RouteEditRequest(route: current, reversed: reversed)
+            recordRouteActivity(route.id)
+            tab = .planner
+        }
     }
 
     func createBranch(of base: SavedRoute) {
-        editRequest = RouteEditRequest(route: base, reversed: false, newBranch: true)
-        tab = .planner
+        requestPlannerDeparture { [weak self] in
+            guard let self else { return }
+            let current = routes.first { $0.id == base.id } ?? base
+            editRequest = RouteEditRequest(route: current, reversed: false, newBranch: true)
+            tab = .planner
+        }
     }
 
     func consumeEditRequest(_ request: RouteEditRequest) {
         if editRequest?.id == request.id { editRequest = nil }
     }
 
-    func openPlanner(mode: PlannerEntryMode) {
-        plannerEntryRequest = PlannerEntryRequest(mode: mode)
-        tab = .planner
+    func openPlanner(mode: PlannerEntryMode, destination: PlannerEntryRequest.Destination? = nil) {
+        requestPlannerDeparture { [weak self] in
+            self?.plannerEntryRequest = PlannerEntryRequest(mode: mode, destination: destination)
+            self?.tab = .planner
+        }
     }
 
     func consumePlannerEntryRequest(_ request: PlannerEntryRequest) {
@@ -313,12 +358,19 @@ final class AppNavigation {
     }
 
     func adoptRoadTripRefinement(_ route: RouteViewModel) {
-        guard !isPreparingDrive, !isGeneratingRoute, case .ready(let candidate, _) = roadTripRefinementStatus, candidate === route,
-              discardRoadTripRefinement() else { return }
-        openGeneratedRoute(route)
+        requestPlannerDeparture { [weak self] in
+            guard let self, !isPreparingDrive, !isGeneratingRoute,
+                  case .ready(let candidate, _) = roadTripRefinementStatus, candidate === route,
+                  discardRoadTripRefinement() else { return }
+            showGeneratedRoute(route)
+        }
     }
 
     func openGeneratedRoute(_ route: RouteViewModel) {
+        requestPlannerDeparture { [weak self] in self?.showGeneratedRoute(route) }
+    }
+
+    private func showGeneratedRoute(_ route: RouteViewModel) {
         guard !isPreparingDrive else { return }
         generatedRouteRequest = GeneratedRouteRequest(route: route)
         routeGenerationStatus = nil
@@ -331,19 +383,23 @@ final class AppNavigation {
     }
 
     func openRouteSearch() {
-        openRouteLibrary()
-        routeSearchRequestID = UUID()
+        openLibrary(.routes, opensSearch: true)
     }
 
     func openRouteLibrary() {
-        routeSearchRequestID = nil
-        librarySection = .routes
-        tab = .library
+        openLibrary(.routes)
     }
 
     func openStopLibrary() {
-        librarySection = .stops
-        tab = .library
+        openLibrary(.stops)
+    }
+
+    private func openLibrary(_ section: LibrarySection, opensSearch: Bool = false) {
+        requestPlannerDeparture(leavesTab: true) { [weak self] in
+            self?.routeSearchRequestID = opensSearch ? UUID() : nil
+            self?.librarySection = section
+            self?.tab = .library
+        }
     }
 
     func renameStop(_ id: Int64, title: String, translations: [String: String]) throws {

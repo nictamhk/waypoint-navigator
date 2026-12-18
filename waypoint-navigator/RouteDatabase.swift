@@ -364,6 +364,14 @@ nonisolated struct RouteDatabase: Sendable {
                     UPDATE routes SET legacy_red = NULL, legacy_green = NULL, legacy_blue = NULL, legacy_alpha = NULL
                     WHERE family_id = ?
                     """, [family])
+            } else if try db.query("SELECT 1 FROM routes WHERE family_id = ? AND archived = 0 LIMIT 1", [family]).isEmpty {
+                // Reusing a number with no active family members starts with the new route's colour.
+                try db.execute("""
+                    UPDATE routes SET legacy_red = COALESCE(legacy_red, ?), legacy_green = COALESCE(legacy_green, ?),
+                                      legacy_blue = COALESCE(legacy_blue, ?), legacy_alpha = COALESCE(legacy_alpha, ?)
+                    WHERE family_id = ?
+                    """, shared + [family])
+                try db.execute("UPDATE route_families SET red = ?, green = ?, blue = ?, alpha = ? WHERE id = ?", color + [family])
             }
         }
         try db.execute("""

@@ -8,6 +8,8 @@ struct SettingsView: View {
     let revisitOnboarding: () -> Void
     @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
+    @AppStorage(RouteBuilderDefaults.storageKey) private var storedRouteDefaults = Data()
+    @Environment(\.locale) private var locale
     @State private var badgeMetrics: TripHistoryStore.DriverBadgeMetrics?
 
     private var versionLabel: Text {
@@ -25,14 +27,7 @@ struct SettingsView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
-                Section {
-                    NavigationLink {
-                        OSMCacheSettingsView()
-                            .toolbar(.visible, for: .navigationBar)
-                    } label: {
-                        Label("OpenStreetMap Cache", systemImage: "externaldrive")
-                    }
-                }
+                defaultRouteOptions
                 Section("Audio") {
                     NavigationLink("Announcements") {
                         AnnouncementSettingsView()
@@ -40,6 +35,12 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        OSMCacheSettingsView()
+                            .toolbar(.visible, for: .navigationBar)
+                    } label: {
+                        Label("OpenStreetMap Cache", systemImage: "externaldrive")
+                    }
                     Button("Revisit Onboarding", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
                            action: revisitOnboarding)
                         .disabled(!canRevisitOnboarding)
@@ -51,9 +52,11 @@ struct SettingsView: View {
                 }
             }
             .contentMargins(.top, 0, for: .scrollContent)
+            .contentMargins(.horizontal, 16, for: .scrollContent)
             .safeAreaInset(edge: .top, spacing: 0) {
                 AppPageTitle("Settings")
                     .padding(.horizontal, 16)
+                    .padding(.top, 12)
                     .padding(.bottom, 8)
                     .background(Color(uiColor: .systemGroupedBackground))
             }
@@ -61,6 +64,126 @@ struct SettingsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .task(id: isSelected) {
                 if isSelected { badgeMetrics = try? TripHistoryStore.local.driverBadgeMetrics() }
+            }
+        }
+    }
+
+    private var defaultRouteOptions: some View {
+        let defaults = RouteBuilderDefaults.load(storedRouteDefaults)
+        return Section("Default Route Options") {
+            NavigationLink {
+                RoutePresetSettings(kind: .stopInterval, storage: $storedRouteDefaults, locale: locale)
+                    .toolbar(.visible, for: .navigationBar)
+            } label: {
+                let preset = RouteBuilderDefaults.StopPreset.allCases[defaults.defaultStopIndex].title
+                let distance = defaults.defaultStopInterval.formatted(.number.locale(locale))
+                LabeledContent("Stop Interval") { Text("\(preset) · \(distance) m") }
+            }
+            Toggle("Expressway Usage", isOn: Binding(
+                get: { defaults.usesExpressways },
+                set: { enabled in
+                    var updated = RouteBuilderDefaults.load(storedRouteDefaults)
+                    updated.usesExpressways = enabled
+                    if let data = try? JSONEncoder().encode(updated) { storedRouteDefaults = data }
+                }
+            ))
+            NavigationLink {
+                RoutePresetSettings(kind: .roadTrip, storage: $storedRouteDefaults, locale: locale)
+                    .toolbar(.visible, for: .navigationBar)
+            } label: {
+                let hours = defaults.defaultRoadTripHours.formatted(.number.locale(locale))
+                LabeledContent("Road Trip Time Between Stops") { Text("\(hours) h") }
+            }
+        }
+    }
+}
+
+private struct RoutePresetSettings: View {
+    enum Kind {
+        case stopInterval, roadTrip
+
+        var title: LocalizedStringKey { self == .stopInterval ? "Stop Interval" : "Road Trip Time Between Stops" }
+        var unit: String { self == .stopInterval ? "m" : "h" }
+        var values: WritableKeyPath<RouteBuilderDefaults, [Double]> {
+            self == .stopInterval ? \.stopIntervals : \.roadTripHours
+        }
+        var defaultIndex: WritableKeyPath<RouteBuilderDefaults, Int> {
+            self == .stopInterval ? \.defaultStopIndex : \.defaultRoadTripIndex
+        }
+
+        func label(for index: Int) -> String {
+            self == .stopInterval ? RouteBuilderDefaults.StopPreset.allCases[index].title
+                : String(localized: "Preset \(index + 1)")
+        }
+    }
+
+    let kind: Kind
+    let locale: Locale
+    @Binding var storage: Data
+    @Environment(\.dismiss) private var dismiss
+    @State private var inputs: [String]
+    @State private var defaultIndex: Int
+
+    init(kind: Kind, storage: Binding<Data>, locale: Locale) {
+        self.kind = kind
+        self.locale = locale
+        _storage = storage
+        let defaults = RouteBuilderDefaults.load(storage.wrappedValue)
+        let format = FloatingPointFormatStyle<Double>.number.locale(locale).grouping(.never)
+            .precision(.fractionLength(0...16))
+        _inputs = State(initialValue: defaults[keyPath: kind.values].map { $0.formatted(format) })
+        _defaultIndex = State(initialValue: defaults[keyPath: kind.defaultIndex])
+    }
+
+    private var updatedDefaults: RouteBuilderDefaults? {
+        let values = inputs.compactMap {
+            Double($0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: "."))
+        }
+        guard values.count == inputs.count else { return nil }
+        var defaults = RouteBuilderDefaults.load(storage)
+        defaults[keyPath: kind.values] = values
+        defaults[keyPath: kind.defaultIndex] = defaultIndex
+        return defaults.isValid ? defaults : nil
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(inputs.indices, id: \.self) { index in
+                    LabeledContent(kind.label(for: index)) {
+                        HStack(spacing: 4) {
+                            TextField(kind.unit, text: $inputs[index])
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 100)
+                                .accessibilityLabel(kind.label(for: index))
+                            Text(kind.unit).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Picker("Default Preset", selection: $defaultIndex) {
+                    ForEach(inputs.indices, id: \.self) { index in
+                        let label = kind.label(for: index)
+                        Text("\(label) · \(inputs[index]) \(kind.unit)").tag(index)
+                    }
+                }
+            } footer: {
+                Text(kind == .stopInterval
+                     ? "Enter distances from 100 to 5,000 m, with each preset longer than the previous one."
+                     : "Enter a time from 0.5 to 8 hours for each preset.")
+            }
+        }
+        .navigationTitle(kind.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    guard let defaults = updatedDefaults, let data = try? JSONEncoder().encode(defaults) else { return }
+                    storage = data
+                    dismiss()
+                }
+                .disabled(updatedDefaults == nil)
             }
         }
     }

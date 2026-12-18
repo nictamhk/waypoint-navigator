@@ -225,6 +225,8 @@ struct PassengerPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(session.displayName(snapshot.waypoints[stop.index], language: language)
                          ?? (isFrench ? "Arrêt" : "Stop")).font(font)
+                        .lineLimit(next ? 4 : nil)
+                        .fixedSize(horizontal: false, vertical: next)
                     connectingRoutes(at: stop.id)
                 }
                 Spacer(minLength: 0)

@@ -41,8 +41,10 @@ struct StopLibraryView: View {
     @State private var editing: StopLibraryEntry?
     @State private var stopCardRouteAction: (() -> Void)?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapHeading = 0.0
     @State private var viewport: MKMapRect?
     @State private var lines: [LibraryMapLayout.Line] = []
+    @State private var pillRotations: [Int64: Angle] = [:]
     @State private var pendingScroll: Int64?
     @State private var centeredOnUser = false
 
@@ -115,7 +117,17 @@ struct StopLibraryView: View {
         .onChange(of: navigation.libraryRevision, initial: true) { _, _ in
             if selected == nil { deselect() }
             centerInitially()
-            lines = LibraryMapLayout.networkLines(for: navigation.routes)
+            let networkLines = LibraryMapLayout.networkLines(for: navigation.routes)
+            lines = networkLines
+            let paths = Dictionary(uniqueKeysWithValues: networkLines.map { ($0.id, $0.segments) })
+            pillRotations = Dictionary(uniqueKeysWithValues: library.entries.compactMap { stop in
+                guard !stop.isTerminus, stop.numberedRoutes.count > 1,
+                      let rotation = LibraryMapLayout.stopPillRotation(
+                        at: stop.identity.coordinate.clCoordinate,
+                        paths: stop.routes.flatMap({ paths[$0.id] ?? [] })
+                      ) else { return nil }
+                return (stop.id, rotation)
+            })
         }
         .onChange(of: searchText) { _, _ in clearHiddenSelection() }
         .onChange(of: field) { _, field in
@@ -308,6 +320,7 @@ struct StopLibraryView: View {
             }
             .mapControls { MapUserLocationButton(); MapScaleView() }
             .onMapCameraChange(frequency: .onEnd) { context in
+                mapHeading = context.camera.heading
                 viewport = context.rect
                 if let pendingScroll {
                     self.pendingScroll = nil
@@ -463,6 +476,7 @@ struct StopLibraryView: View {
         let isTerminus = stop.isTerminus
         let width: CGFloat = isTerminus ? 17 : (multiRoute ? 17 : 9)
         let height: CGFloat = isTerminus ? 17 : 9
+        let rotation = pillRotations[stop.id].map { $0 - .degrees(mapHeading) } ?? .zero
         return Button {
             select(stop)
             onSelect(stop.id)
@@ -476,6 +490,7 @@ struct StopLibraryView: View {
                         Capsule().strokeBorder(Color.accentColor, lineWidth: 2).padding(-2)
                     }
                 }
+                .rotationEffect(rotation)
                 .frame(width: 20, height: 20)
                 .contentShape(Rectangle())
                 .overlay {
