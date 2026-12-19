@@ -47,6 +47,13 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         manager.requestWhenInUseAuthorization()
     }
 
+    @discardableResult
+    func requestAlwaysAuthorization() -> Bool {
+        guard manager.authorizationStatus == .authorizedWhenInUse else { return false }
+        manager.requestAlwaysAuthorization()
+        return true
+    }
+
     private func handleAuthorizationChange(_ status: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization) {
         if accuracyAuthorization != accuracy || (status != .authorizedWhenInUse && status != .authorizedAlways) {
             latestFix = nil

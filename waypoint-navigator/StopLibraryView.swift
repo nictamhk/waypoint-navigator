@@ -472,25 +472,13 @@ struct StopLibraryView: View {
     private func mapMarker(_ marker: Marker, onSelect: @escaping (Int64) -> Void) -> some View {
         let stop = marker.stop
         let selected = selectedID == stop.id
-        let multiRoute = stop.numberedRoutes.count > 1
-        let isTerminus = stop.isTerminus
-        let width: CGFloat = isTerminus ? 17 : (multiRoute ? 17 : 9)
-        let height: CGFloat = isTerminus ? 17 : 9
         let rotation = pillRotations[stop.id].map { $0 - .degrees(mapHeading) } ?? .zero
         return Button {
             select(stop)
             onSelect(stop.id)
         } label: {
-            Capsule()
-                .fill(.white)
-                .strokeBorder(.black, lineWidth: 1.5)
-                .frame(width: width, height: height)
-                .background {
-                    if selected {
-                        Capsule().strokeBorder(Color.accentColor, lineWidth: 2).padding(-2)
-                    }
-                }
-                .rotationEffect(rotation)
+            NetworkStopSchematic(isTerminus: stop.isTerminus, isInterchange: stop.numberedRoutes.count > 1,
+                                 rotation: rotation, isSelected: selected)
                 .frame(width: 20, height: 20)
                 .contentShape(Rectangle())
                 .overlay {

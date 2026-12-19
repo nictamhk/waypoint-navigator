@@ -115,6 +115,7 @@ final class DriveSessionModel {
     }
 
     private(set) var skippedStopIDs: Set<UUID> = []
+    @ObservationIgnored var hasOfferedBackgroundLocation = false
     private var announcementEngine = AnnouncementEngine()
     var announcementContent = AnnouncementContent()
     private(set) var announcementsMuted = false

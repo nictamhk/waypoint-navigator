@@ -8,6 +8,8 @@
 		<string>fr</string>
 		<string>zh_TW</string>
 	</array>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

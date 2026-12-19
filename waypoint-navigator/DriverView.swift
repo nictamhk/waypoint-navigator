@@ -10,11 +10,13 @@ struct DriverView: View {
     let routeName: String
     let routeColor: Color
     let navigation: AppNavigation
+    let locationManager: LocationManager
     let onHome: () -> Void
     let onEnd: () -> Void
     private let routeCoordinates: [CLLocationCoordinate2D]
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.sizeCategory) private var sizeCategory
     @State private var session: DriveSessionModel
     @State private var screenAwakeID = UUID()
     @State private var showsPassengers = false
@@ -25,7 +27,16 @@ struct DriverView: View {
     }
     private var passengerFrench: Bool { passengerLanguage == "fr" }
     @AppStorage(DrivePreferences.driverKey) private var storedDriverName = DrivePreferences.defaultDriver
+    @AppStorage("driverMapNorthUp") private var northUp = false
+    @AppStorage("driverViewSwitchTipDismissed") private var viewSwitchTipDismissed = false
+    @AppStorage("hasRequestedAlwaysLocationForDrive") private var hasRequestedAlwaysLocation = false
+    @State private var showsBackgroundLocationPrompt = false
     @State private var cameraPosition: MapCameraPosition
+    @State private var stopLabelOffsets: [UUID: CGSize] = [:]
+    @State private var followingCamera: MapCamera?
+    @State private var travelHeading = 0.0
+    @State private var holdsRouteOverview = false
+    @State private var overviewAnchor: GeoCoordinate?
     @State private var stationaryCameraTask: Task<Void, Never>?
     @State private var stationarySince: Date?
     @State private var lastCameraProgress: Double?
@@ -38,12 +49,14 @@ struct DriverView: View {
 
     init(snapshot: RouteSnapshot, session: DriveSessionModel,
          routeNumber: String, routeName: String, routeColor: Color,
-         navigation: AppNavigation, onHome: @escaping () -> Void, onEnd: @escaping () -> Void) {
+         navigation: AppNavigation, locationManager: LocationManager,
+         onHome: @escaping () -> Void, onEnd: @escaping () -> Void) {
         self.snapshot = snapshot
         self.routeNumber = routeNumber
         self.routeName = routeName
         self.routeColor = routeColor
         self.navigation = navigation
+        self.locationManager = locationManager
         self.onHome = onHome
         self.onEnd = onEnd
         routeCoordinates = snapshot.geometry.vertices.map(\.clCoordinate)
@@ -70,14 +83,6 @@ struct DriverView: View {
         if provisionalProgress != nil { return session.latest }
         return reliableProgress == nil ? session.lastReliableObservation : session.latest
     }
-    private var speedObservation: RouteMatchingService.Observation? {
-        guard session.signal == .good,
-              let latest = session.latest,
-              latest.signal == .good,
-              latest.verdict == .good else { return metricObservation }
-        return latest
-    }
-
     private var reliableMatch: RouteMatch? {
         guard reliableProgress != nil else { return nil }
         return session.latest?.match
@@ -117,19 +122,6 @@ struct DriverView: View {
         return "unavailable until GPS confirms route position"
     }
 
-    private var speedText: String {
-        guard let observation = speedObservation,
-              observation.signal == .good,
-              case .good = observation.verdict,
-              let speed = observation.fix.speed,
-              speed.isFinite, (0...70).contains(speed),
-              let accuracy = observation.fix.speedAccuracy,
-              accuracy.isFinite, (0...2).contains(accuracy) else {
-            return "—"
-        }
-        return String(format: "%.0f km/h", speed * 3.6)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -164,6 +156,7 @@ struct DriverView: View {
                 RouteGenerationBanner(navigation: navigation)
                 if !showsPassengers && !hasArrived { gpsStatusFooter }
                 Button {
+                    viewSwitchTipDismissed = true
                     showsPassengers.toggle()
                 } label: {
                     Text(showsPassengers && passengerFrench
@@ -181,9 +174,22 @@ struct DriverView: View {
                 .accessibilityLabel(showsPassengers ? "Switch to Driver’s View" : "Switch to Passenger’s View")
             }
             .background(Color(uiColor: .systemGroupedBackground))
+            .overlay(alignment: .topTrailing) {
+                if !showsPassengers && !viewSwitchTipDismissed { viewSwitchTip }
+            }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onChange(of: session.rawFix?.timestamp) { _, _ in updateCameraForLatestFix() }
+        .onChange(of: showsPassengers) { _, showing in
+            stationaryCameraTask?.cancel()
+            stationaryCameraTask = nil
+            stationarySince = nil
+            if !showing { showRouteOverview(hold: true) }
+        }
+        .onChange(of: northUp) { _, _ in
+            guard let camera = followingCamera else { return }
+            followCamera(center: camera.centerCoordinate, distance: camera.distance)
+        }
         .onChange(of: hasArrived) { _, arrived in
             if arrived { stationaryCameraTask?.cancel() }
         }
@@ -197,6 +203,27 @@ struct DriverView: View {
             }
         }
         .onAppear { ScreenAwake.acquire(screenAwakeID) }
+        .onChange(of: locationManager.authorizationStatus, initial: true) { _, status in
+            guard !session.hasOfferedBackgroundLocation, !hasArrived,
+                  status == .authorizedWhenInUse || status == .denied else { return }
+            session.hasOfferedBackgroundLocation = true
+            showsBackgroundLocationPrompt = true
+        }
+        .alert("Allow Always Location Access", isPresented: $showsBackgroundLocationPrompt) {
+            if hasRequestedAlwaysLocation || locationManager.isDenied {
+                Button("Open Settings") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    openURL(url)
+                }
+            } else {
+                Button("Continue") {
+                    hasRequestedAlwaysLocation = locationManager.requestAlwaysAuthorization()
+                }
+            }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked.")
+        }
         .onDisappear {
             ScreenAwake.release(screenAwakeID)
             stationaryCameraTask?.cancel()
@@ -205,48 +232,79 @@ struct DriverView: View {
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(showsPassengers && !hasArrived
-                     ? (passengerFrench ? "Bienvenue à bord" : "Welcome aboard")
-                     : (showsPassengers ? "Passenger’s View" : "Driver’s View"))
-                    .font(.title2.weight(.bold))
-                Text(hasArrived ? "Drive completed" : showsPassengers
-                     ? (passengerFrench ? "Circuit" : "On Route")
-                     : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
-                HStack(spacing: 8) {
-                    Text(hasArrived ? "NA" : routeNumber)
-                        .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 58, minHeight: 50)
-                        .padding(.horizontal, 4)
-                        .background(badgeColor, in: RoundedRectangle(cornerRadius: 5))
-                    Text(hasArrived ? "Out of Service" : routeName)
-                        .font(showsPassengers ? .title2.weight(.bold) : .title3.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(showsPassengers && !hasArrived
+                         ? (passengerFrench ? "Bienvenue à bord" : "Welcome aboard")
+                         : (showsPassengers ? "Passenger’s View" : "Driver’s View"))
+                        .font(.title2.weight(.bold))
+                    Text(hasArrived ? "Drive completed" : showsPassengers
+                         ? (passengerFrench ? "Circuit" : "On Route")
+                         : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 }
-            }
-            Spacer()
-            if !showsPassengers || hasArrived {
-                VStack(alignment: .trailing, spacing: 5) {
+                Spacer()
+                if !showsPassengers || hasArrived {
                     Button("Home", systemImage: "house", action: onHome)
                         .font(.caption)
+                        .frame(minHeight: 44, alignment: .topTrailing)
                         .accessibilityHint(hasArrived ? "Return to the Home tab" : "Keep the current drive running")
-                    if !hasArrived {
-                        Button(action: onEnd) {
-                            Label("End Drive", systemImage: "stop.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                    }
                 }
+            }
+            HStack(spacing: 8) {
+                Text(hasArrived ? "NA" : routeNumber)
+                    .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 58, minHeight: 50)
+                    .padding(.horizontal, 4)
+                    .background(badgeColor, in: RoundedRectangle(cornerRadius: 5))
+                Text(hasArrived ? "Out of Service" : routeName)
+                    .font(showsPassengers ? .title2.weight(.bold) : .title3.weight(.bold))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal)
-        .padding(.vertical, 10)
+        .padding(.top, 10)
+        .padding(.bottom, showsPassengers ? 10 : 4)
+    }
+
+    private var viewSwitchTip: some View {
+        VStack(alignment: .trailing, spacing: -4) {
+            HStack(spacing: 8) {
+                Text("Tap here to switch between Driver’s View and Passenger’s View.")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    viewSwitchTipDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss tip")
+            }
+            .padding(.leading, 12)
+            .frame(maxWidth: 280)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            Image(systemName: "triangle.fill")
+                .font(.system(size: 14))
+                .rotationEffect(.degrees(180))
+                .foregroundStyle(Color(uiColor: .secondarySystemGroupedBackground))
+                .padding(.trailing, 8)
+                .accessibilityHidden(true)
+        }
+        .shadow(radius: 4, y: 2)
+        .padding(.trailing, 12)
+        .padding(.leading, 12)
+        .padding(.bottom, 4)
+        .alignmentGuide(.top) { $0[.bottom] }
     }
 
     private var nextStopHeading: String {
@@ -305,20 +363,130 @@ struct DriverView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, 5)
+        .padding(.bottom, 12)
     }
 
     private var routeMap: some View {
-        Map(position: $cameraPosition) {
-            MapPolyline(coordinates: routeCoordinates)
-                .stroke(.blue, lineWidth: 6)
+        let stops = driverMapStops
+        let positions = [
+            DriverPositionMarker(coordinate: session.rawFix?.coordinate, clearance: 42),
+            DriverPositionMarker(coordinate: displayedMatch?.snapped, clearance: 23)
+        ]
+        return MapReader { proxy in
+            GeometryReader { viewport in
+                driverMap(stops: stops)
+                    .onMapCameraChange(frequency: .continuous) { _ in
+                        updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
+                    }
+                    .onChange(of: stops, initial: true) { _, stops in
+                        updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
+                    }
+                    .onChange(of: positions) { _, positions in
+                        updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
+                    }
+                    .onChange(of: viewport.size) { _, size in
+                        updateStopLabels(stops, positions: positions, using: proxy, size: size)
+                    }
+                    .onChange(of: sizeCategory) { _, _ in
+                        updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
+                    }
+            }
+        }
+    }
 
-            ForEach(Array(snapshot.waypoints.enumerated()), id: \.element.id) { index, waypoint in
-                let skipped = session.skippedStopIDs.contains(waypoint.id)
-                let name = session.displayName(waypoint) ?? "Stop \(index + 1)"
-                Marker(skipped ? "\(name) · Skipped" : name,
-                       coordinate: waypoint.coordinate.clCoordinate)
-                    .tint(skipped ? .gray : (index == 0 ? .green : (index == snapshot.waypoints.count - 1 ? .red : .orange)))
+    private var driverMapStops: [DriverMapStop] {
+        let nextStopID = session.displayNextStop?.waypointID
+        let confirmedProgress = reliableProgress ?? session.lastReliableProgress
+        let stopChainages = Dictionary(snapshot.stops.map { ($0.waypointID, $0.chainage) },
+                                       uniquingKeysWith: min)
+        return snapshot.waypoints.enumerated().map { index, waypoint in
+            let skipped = session.skippedStopIDs.contains(waypoint.id)
+            let name = session.displayName(waypoint) ?? "Stop \(index + 1)"
+            let isNext = waypoint.id == nextStopID && !skipped
+            let isPassed = hasArrived || (!isNext && (confirmedProgress.map {
+                (stopChainages[waypoint.id] ?? .infinity) < $0 - 1
+            } ?? false))
+            return DriverMapStop(id: waypoint.id, coordinate: waypoint.coordinate,
+                                 label: skipped ? String(localized: "\(name) · Skipped") : name,
+                                 isNext: isNext, isTerminus: index == snapshot.waypoints.count - 1,
+                                 isSkipped: skipped, isPassed: isPassed)
+        }
+    }
+
+    private func updateStopLabels(_ stops: [DriverMapStop], positions: [DriverPositionMarker],
+                                  using map: MapProxy, size: CGSize) {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(sizeCategory))
+        let font = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+        let labelFont = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+        let viewport = CGRect(origin: .zero, size: size)
+        let projected = stops.compactMap { stop -> (stop: DriverMapStop, center: CGPoint)? in
+            guard let center = map.convert(stop.coordinate.clCoordinate, to: .local),
+                  viewport.insetBy(dx: -12, dy: -12).contains(center) else { return nil }
+            return (stop, center)
+        }
+        func markerBounds(center: CGPoint, diameter: CGFloat) -> CGRect {
+            CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
+        }
+        let markers = projected.map { markerBounds(center: $0.center, diameter: $0.stop.diameter) }
+        let locationMarkers = positions.compactMap { position -> CGRect? in
+            guard let coordinate = position.coordinate,
+                  let center = map.convert(coordinate.clCoordinate, to: .local) else { return nil }
+            return markerBounds(center: center, diameter: position.clearance)
+        }
+        let controls = CGRect(x: viewport.maxX - 56, y: 12, width: 44, height: 140)
+        var occupied = markers + locationMarkers + [controls]
+        let prioritized = projected.filter { $0.stop.isNext }
+            + projected.filter { $0.stop.isTerminus && !$0.stop.isNext }
+            + projected.filter { !$0.stop.isNext && !$0.stop.isTerminus }
+        var offsets: [UUID: CGSize] = [:]
+        for (stop, point) in prioritized where viewport.contains(point) {
+            let width = ceil((stop.label as NSString).size(withAttributes: [.font: labelFont]).width)
+            let height = ceil(labelFont.lineHeight)
+            let side = stop.diameter / 2 + width / 2 + 4
+            let vertical = stop.diameter / 2 + height / 2 + 4
+            let candidates: [CGSize] = [.init(width: 0, height: vertical), .init(width: 0, height: -vertical),
+                                        .init(width: side, height: 0), .init(width: -side, height: 0)]
+            for offset in candidates {
+                let label = CGRect(x: point.x + offset.width - width / 2, y: point.y + offset.height - height / 2,
+                                   width: width, height: height).insetBy(dx: -3, dy: -2)
+                guard viewport.contains(label), !occupied.contains(where: { $0.intersects(label) }) else { continue }
+                occupied.append(label)
+                offsets[stop.id] = offset
+                break
+            }
+        }
+        if offsets != stopLabelOffsets { stopLabelOffsets = offsets }
+    }
+
+    private var routeSegments: (travelled: [CLLocationCoordinate2D], remaining: [CLLocationCoordinate2D]) {
+        let geometry = snapshot.geometry
+        let progress = hasArrived ? geometry.totalLength : (reliableProgress ?? session.lastReliableProgress ?? 0)
+        guard progress > 0 else { return ([], routeCoordinates) }
+        guard let end = geometry.cumulativeDistance.firstIndex(where: { $0 > progress }) else {
+            return (routeCoordinates, [])
+        }
+        let boundary = geometry.coordinate(atChainage: progress).clCoordinate
+        return (Array(routeCoordinates[..<end]) + [boundary], [boundary] + Array(routeCoordinates[end...]))
+    }
+
+    private func driverMap(stops: [DriverMapStop]) -> some View {
+        let segments = routeSegments
+        return Map(position: $cameraPosition, interactionModes: [.pan, .zoom]) {
+            if segments.travelled.count > 1 {
+                MapPolyline(coordinates: segments.travelled)
+                    .stroke(routeColor.opacity(0.38), lineWidth: 6)
+            }
+            if segments.remaining.count > 1 {
+                MapPolyline(coordinates: segments.remaining)
+                    .stroke(routeColor, lineWidth: 6)
+            }
+
+            ForEach(stops) { stop in
+                Annotation(stop.label, coordinate: stop.coordinate.clCoordinate, anchor: .center) {
+                    DriverStopMarker(stop: stop, labelOffset: stopLabelOffsets[stop.id])
+                }
+                .annotationTitles(.hidden)
             }
 
             if let fix = session.rawFix {
@@ -345,29 +513,37 @@ struct DriverView: View {
                 }
             }
         }
-        .mapControls {
-            MapCompass()
-            MapScaleView()
-        }
+        .mapControls { MapScaleView() }
         .overlay(alignment: .topTrailing) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    cameraPosition = Self.routeCamera(for: snapshot.geometry.vertices)
+            VStack(spacing: 4) {
+                mapButton("Show full route", icon: "arrow.up.left.and.arrow.down.right") {
+                    showRouteOverview(hold: true)
                 }
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.body.weight(.semibold))
-                    .padding(10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                mapButton("Focus on current location", icon: "location.fill", action: focusOnCurrentLocation)
+                    .disabled(session.rawFix == nil)
+                mapButton("North Up", icon: northUp ? "location.north.circle.fill" : "location.north.circle") {
+                    northUp.toggle()
+                }
+                .accessibilityValue(northUp ? Text("On") : Text("Off"))
+                .accessibilityAddTraits(northUp ? .isSelected : [])
             }
-            .accessibilityLabel("Show full route")
             .padding(12)
         }
     }
 
+    private func mapButton(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityLabel(title)
+    }
+
     private var navigationMetricsPanel: some View {
         let delay = ScheduleDeviationStyle(seconds: scheduleDeviation)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 10) {
                 if let progress = metricProgress {
                     ProgressView(value: progress / max(snapshot.geometry.totalLength, 1))
@@ -377,45 +553,51 @@ struct DriverView: View {
                         .fill(Color.secondary.opacity(0.2))
                         .frame(height: 4)
                 }
-                Text(progressText)
+                let suffix = Text("to dest.").font(.caption).fontWeight(.regular)
+                Text("\(progressText) | \(remainingDestinationText) \(suffix)")
                     .font(.title3.weight(.bold).monospacedDigit())
-                    .frame(minWidth: 48, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
             }
 
             HStack(spacing: 8) {
-                metricBox(title: "TO DESTINATION", value: remainingDestinationText)
-                metricBox(title: hasArrived ? "LAST SPEED" : "CURRENT SPEED", value: speedText)
+                metricBox(title: "Accumulated Delay", value: delay.label,
+                          foreground: delay.foreground, background: delay.background)
                 if let arrivedAt = session.arrivedAt {
-                    metricBox(title: "ARRIVED AT", value: DestinationETATime.format(arrivedAt, in: session.destinationTimeZone))
+                    metricBox(title: "Arrived at", value: DestinationETATime.format(arrivedAt, in: session.destinationTimeZone))
                 } else {
-                    metricBox(title: "EST. DESTINATION ETA", value: plannedETA)
+                    metricBox(title: "Destination ETA", value: plannedETA)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("ACCUMULATED DELAY")
-                    .font(.caption.weight(.bold))
-                Text(delay.label)
-                    .font(.largeTitle.weight(.bold).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+            if !hasArrived {
+                Button(role: .destructive, action: onEnd) {
+                    Label("End Drive", systemImage: "stop.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.red)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity)
+                        .background(Color.red.opacity(0.12), in: Capsule())
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .foregroundStyle(delay.foreground)
-            .background(delay.background, in: RoundedRectangle(cornerRadius: 16))
 
-            // Keep this slot in the layout even while GPS is healthy so the metrics never shift.
-            Text(metricsFootnote)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(height: 12, alignment: .leading)
+            if let metricsFootnote {
+                Text(metricsFootnote)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(12)
+        .padding(8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 5)
     }
 
     private var gpsStatusFooter: some View {
@@ -456,20 +638,23 @@ struct DriverView: View {
         .frame(height: 52, alignment: .center)
     }
 
-    private func metricBox(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func metricBox(title: LocalizedStringKey, value: String, foreground: Color = .primary,
+                           background: Color = Color(uiColor: .tertiarySystemGroupedBackground)) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.secondary)
+                .font(.caption)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Text(value)
-                .font(.headline.weight(.semibold).monospacedDigit())
+                .font(.title2.bold().monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
-        .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+        .foregroundStyle(foreground)
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
         .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 5)
+        .background(background, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var stateTitle: String {
@@ -559,13 +744,10 @@ struct DriverView: View {
         return session.scheduleDeviation(at: progress, observation: observation)
     }
 
-    private var metricsFootnote: String {
+    private var metricsFootnote: LocalizedStringKey? {
         if hasArrived { return "Final trip metrics" }
         if provisionalProgress != nil { return "Metrics projected from nearest route point" }
-        if reliableProgress == nil && metricProgress != nil {
-            return "Metrics held at last confirmed status"
-        }
-        return " "
+        return nil
     }
 
     private func formattedDistance(_ meters: Double) -> String {
@@ -580,7 +762,18 @@ struct DriverView: View {
     }
 
     private func updateCameraForLatestFix() {
-        guard session.isDriving else { return }
+        guard session.isDriving, !showsPassengers else { return }
+        if holdsRouteOverview {
+            guard gpsPositionIsCurrent, let position = session.rawFix?.coordinate else { return }
+            guard let overviewAnchor else {
+                self.overviewAnchor = position
+                return
+            }
+            // Let the full-route view remain visible until the vehicle has actually moved.
+            guard position.distance(to: overviewAnchor) >= 80 else { return }
+            holdsRouteOverview = false
+            self.overviewAnchor = nil
+        }
         if offRoute {
             stationaryCameraTask?.cancel()
             stationarySince = nil
@@ -590,7 +783,8 @@ struct DriverView: View {
                 if let provisionalProgress {
                     points.append(snapshot.geometry.coordinate(atChainage: provisionalProgress).clCoordinate)
                 }
-                cameraPosition = Self.routeCamera(for: points)
+                updateTravelHeading(from: fix)
+                followMap(framing: points)
                 lastCameraUpdate = Date()
             }
             return
@@ -623,9 +817,8 @@ struct DriverView: View {
                !visiblePoints.contains(where: { $0.latitude == destination.latitude && $0.longitude == destination.longitude }) {
                 visiblePoints.append(destination)
             }
-            withAnimation(.easeInOut(duration: 0.45)) {
-                cameraPosition = Self.routeCamera(for: visiblePoints)
-            }
+            updateTravelHeading(from: observation.fix, routeProgress: progress)
+            followMap(framing: visiblePoints)
             lastCameraProgress = progress
             lastCameraUpdate = Date()
             return
@@ -637,11 +830,61 @@ struct DriverView: View {
         stationaryCameraTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, session.isDriving, stationarySince == start else { return }
-            withAnimation(.easeInOut(duration: 0.6)) {
-                cameraPosition = Self.routeCamera(for: snapshot.geometry.vertices)
-            }
+            showRouteOverview(hold: false)
             stationaryCameraTask = nil
         }
+    }
+
+    private func showRouteOverview(hold: Bool) {
+        if hold {
+            stationaryCameraTask?.cancel()
+            stationaryCameraTask = nil
+            stationarySince = nil
+        }
+        holdsRouteOverview = hold
+        overviewAnchor = hold && gpsPositionIsCurrent ? session.rawFix?.coordinate : nil
+        followingCamera = nil
+        withAnimation(.easeInOut(duration: 0.45)) {
+            cameraPosition = Self.routeCamera(for: routeCoordinates)
+        }
+    }
+
+    private func focusOnCurrentLocation() {
+        guard let fix = session.rawFix else { return }
+        stationaryCameraTask?.cancel()
+        stationaryCameraTask = nil
+        stationarySince = .now
+        holdsRouteOverview = false
+        overviewAnchor = nil
+        if gpsPositionIsCurrent {
+            updateTravelHeading(from: fix, routeProgress: reliableProgress)
+        }
+        followCamera(center: fix.coordinate.clCoordinate, distance: followingCamera?.distance ?? 800)
+        lastCameraProgress = reliableProgress
+        lastCameraUpdate = .now
+    }
+
+    private func updateTravelHeading(from fix: LocationFix, routeProgress: Double? = nil) {
+        if (fix.speed ?? 0) >= 2, let course = fix.course, (0..<360).contains(course),
+           fix.courseAccuracy.map({ (0...35).contains($0) }) ?? true {
+            travelHeading = course
+        } else if let routeProgress {
+            travelHeading = snapshot.geometry.bearing(atChainage: routeProgress)
+        }
+    }
+
+    private func followMap(framing coordinates: [CLLocationCoordinate2D]) {
+        guard let region = Self.routeRegion(for: coordinates) else { return }
+        let center = MKMapPoint(region.center)
+        // Fit the points around the center with room for the viewport to rotate.
+        let radius = coordinates.map { MKMapPoint($0).distance(to: center) }.max() ?? 0
+        followCamera(center: region.center, distance: max(800, radius * 3))
+    }
+
+    private func followCamera(center: CLLocationCoordinate2D, distance: Double) {
+        let camera = MapCamera(centerCoordinate: center, distance: distance, heading: northUp ? 0 : travelHeading)
+        followingCamera = camera
+        withAnimation(.easeInOut(duration: 0.35)) { cameraPosition = .camera(camera) }
     }
 
     private static func routeCamera(for vertices: [GeoCoordinate]) -> MapCameraPosition {
@@ -649,16 +892,81 @@ struct DriverView: View {
     }
 
     private static func routeCamera(for coordinates: [CLLocationCoordinate2D]) -> MapCameraPosition {
+        routeRegion(for: coordinates).map(MapCameraPosition.region) ?? .automatic
+    }
+
+    private static func routeRegion(for coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion? {
         let latitudes = coordinates.map(\.latitude)
         let longitudes = coordinates.map(\.longitude)
         guard let minLatitude = latitudes.min(), let maxLatitude = latitudes.max(),
               let minLongitude = longitudes.min(), let maxLongitude = longitudes.max() else {
-            return .automatic
+            return nil
         }
         let center = CLLocationCoordinate2D(latitude: (minLatitude + maxLatitude) / 2,
                                             longitude: (minLongitude + maxLongitude) / 2)
         let span = MKCoordinateSpan(latitudeDelta: max((maxLatitude - minLatitude) * 1.25, 0.006),
                                     longitudeDelta: max((maxLongitude - minLongitude) * 1.25, 0.006))
-        return .region(MKCoordinateRegion(center: center, span: span))
+        return MKCoordinateRegion(center: center, span: span)
+    }
+}
+
+private struct DriverMapStop: Identifiable, Equatable {
+    let id: UUID
+    let coordinate: GeoCoordinate
+    let label: String
+    let isNext: Bool
+    let isTerminus: Bool
+    let isSkipped: Bool
+    let isPassed: Bool
+
+    var diameter: CGFloat { isTerminus ? 24 : (isNext ? 22 : (isPassed ? 10 : 12)) }
+}
+
+private struct DriverPositionMarker: Equatable {
+    let coordinate: GeoCoordinate?
+    let clearance: CGFloat
+}
+
+private struct DriverStopMarker: View {
+    let stop: DriverMapStop
+    let labelOffset: CGSize?
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var fill: Color { stop.isSkipped ? .red : (stop.isPassed ? .gray : .green) }
+
+    var body: some View {
+        Group {
+            if stop.isTerminus {
+                Circle().fill(.white)
+                    .strokeBorder(.black, lineWidth: 1.5)
+                    .overlay {
+                        Circle().fill(fill)
+                            .strokeBorder(.black, lineWidth: 1.5)
+                            .padding(4.5)
+                    }
+            } else {
+                Circle().fill(fill)
+                    .strokeBorder(stop.isNext ? .white : .black, lineWidth: stop.isNext ? 3 : 2)
+                    .overlay {
+                        if stop.isNext { Circle().strokeBorder(.black, lineWidth: 0.5) }
+                    }
+            }
+        }
+        .frame(width: stop.diameter, height: stop.diameter)
+        .opacity(stop.isSkipped || stop.isPassed ? 0.55 : 1)
+        .overlay {
+            if let labelOffset {
+                Text(stop.label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .shadow(color: colorScheme == .dark ? .black.opacity(0.7) : .white.opacity(0.85),
+                            radius: 1.5, y: 1)
+                    .offset(labelOffset)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(stop.label)
     }
 }

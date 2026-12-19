@@ -76,6 +76,12 @@ struct ContentView: View {
             }
         }
         .tabBarMinimizeBehavior(.never)
+        .accessibilityHidden(navigation.isPreparingDrive)
+        .overlay {
+            if navigation.isPreparingDrive {
+                DrivePreparationPopup()
+            }
+        }
         .task {
             locationManager.start()
             readyForOnboarding = true
@@ -112,7 +118,8 @@ struct ContentView: View {
             if let drive = navigation.activeDrive {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
                            routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
-                           navigation: navigation, onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
+                           navigation: navigation, locationManager: locationManager,
+                           onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
                     .routeGenerationFooter(navigation, canOpenRoute: false)
                     .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: true))
             }
@@ -150,6 +157,31 @@ struct ContentView: View {
         }
     }
 
+}
+
+private struct DrivePreparationPopup: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+
+            VStack(spacing: 18) {
+                ProgressView()
+                    .controlSize(.extraLarge)
+                    .accessibilityHidden(true)
+                Text("Preparing drive…")
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 30)
+            .frame(maxWidth: 300)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+            .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
+            .padding(.horizontal, 24)
+        }
+    }
 }
 
 private struct SpecialRouteSavePrompt: ViewModifier {

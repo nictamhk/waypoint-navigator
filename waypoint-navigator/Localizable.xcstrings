@@ -18,6 +18,12 @@
     },
     "[Branch]" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Embranchement]"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28,6 +34,12 @@
     },
     "[Direction]" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Direction]"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -100,6 +112,28 @@
         }
       }
     },
+    "%@ · Skipped" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Ignoré"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 已跳過"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 已跳過"
+          }
+        }
+      }
+    },
     "%@ %@" : {
       "localizations" : {
         "en" : {
@@ -120,12 +154,40 @@
         }
       }
     },
+    "%@ | %@ %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ | %@ %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@｜%@ %@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@｜%@ %@"
+          }
+        }
+      }
+    },
     "%@ | %@ in view" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@ | %2$@ in view"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ | %2$@ sur la carte"
           }
         },
         "zh-HK" : {
@@ -242,6 +304,12 @@
             "state" : "new",
             "value" : "%1$lld / %2$lld"
           }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld sur %2$lld"
+          }
         }
       }
     },
@@ -269,6 +337,12 @@
     },
     "%lld branches" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld embranchements"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -337,7 +411,14 @@
 
     },
     "%lld reverse stops need review" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il faut revoir %lld arrêts à contre-sens."
+          }
+        }
+      }
     },
     "%lld stops" : {
       "localizations" : {
@@ -398,6 +479,12 @@
             "state" : "new",
             "value" : "%1$lld trips · %2$@"
           }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld voyages | %2$@"
+          }
         }
       }
     },
@@ -415,7 +502,14 @@
       }
     },
     "© OpenStreetMap contributors" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "© Contributeurs chez OpenStreetMap"
+          }
+        }
+      }
     },
     "→" : {
 
@@ -476,7 +570,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "0 trajets | Jamais voyagé"
+            "value" : "0 trajets | Jamais desservi"
           }
         },
         "zh-HK" : {
@@ -489,6 +583,12 @@
     },
     "1 branch" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 embranchement"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -502,6 +602,12 @@
     },
     "1 trip · %@" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 voyage | %@"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -521,6 +627,12 @@
     },
     "A return route will be calculated and saved." : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un circuit à contre-sens sera créé et sauvegardé."
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -530,10 +642,23 @@
       }
     },
     "About OpenStreetMap refinement" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À propos d’itinéraire amélioré par OpenStreetMap"
+          }
+        }
+      }
     },
     "Accumulated Delay" : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retard accumulé"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -543,7 +668,14 @@
       }
     },
     "ACCUMULATED DELAY" : {
+      "extractionState" : "stale",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RETARD ACCUMULÉ"
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -553,13 +685,26 @@
       }
     },
     "Add 5 m GPS jitter" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter 5 m de tolérance pour le GPS"
+          }
+        }
+      }
     },
     "Add a 20 s GPS dropout" : {
 
     },
     "Add a destination to complete the route." : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez une destination pour que la route soit complète."
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -593,6 +738,12 @@
     },
     "Add the next stop to complete the route." : {
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez le prochain arrêt pour que la route soit complète."
+          }
+        },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
@@ -738,13 +889,56 @@
       }
     },
     "Adjust stopover duration" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajuster la durée d’escale"
+          }
+        }
+      }
     },
     "All routes" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toutes lignes"
+          }
+        }
+      }
     },
     "All trips" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tous les trajets"
+          }
+        }
+      }
+    },
+    "Allow Always Location Access" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toujours autoriser l’accès à la localisation"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "永遠允許取用位置"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "永遠允許取用位置"
+          }
+        }
+      }
     },
     "Allow Location" : {
       "extractionState" : "manual",
@@ -793,7 +987,36 @@
       }
     },
     "Alphabetical" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordre alphabétique"
+          }
+        }
+      }
+    },
+    "Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’accès permanent à la localisation permet à Arrêts en chemin de suivre votre trajet en cours, de mettre à jour l’activité en direct dans CarPlay et de diffuser les annonces d’arrêt lorsque l’app est en arrière-plan ou que votre appareil est verrouillé."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
+          }
+        }
+      }
     },
     "Announcement Language" : {
       "extractionState" : "manual",
@@ -819,19 +1042,54 @@
       }
     },
     "Announcement text" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texte d’annonces"
+          }
+        }
+      }
     },
     "Announcements" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annonces"
+          }
+        }
+      }
     },
     "Any date" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N’importe quand"
+          }
+        }
+      }
     },
     "Any outcome" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tous résultats"
+          }
+        }
+      }
     },
     "Apply" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appliquer"
+          }
+        }
+      }
     },
     "Approximate location is enough for maps. Drives need Precise Location for reliable announcements and route matching." : {
       "extractionState" : "manual",
@@ -878,8 +1136,37 @@
         }
       }
     },
+    "Arrived at" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrivée à"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "抵達時間"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "抵達時間"
+          }
+        }
+      }
+    },
     "Audio" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio"
+          }
+        }
+      }
     },
     "Automatic" : {
       "localizations" : {
@@ -904,10 +1191,24 @@
       }
     },
     "Automatic Downloads" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Téléchargement automatique"
+          }
+        }
+      }
     },
     "Automatic Messages" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Messages automatiques"
+          }
+        }
+      }
     },
     "Automatic plays French first when your device is in Québec and English first elsewhere." : {
       "localizations" : {
@@ -976,16 +1277,37 @@
 
     },
     "Both saved directions will be kept." : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les deux directions de la route seront sauvegardées."
+          }
+        }
+      }
     },
     "Branch" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Embranchement"
+          }
+        }
+      }
     },
     "Branch from Existing Route" : {
 
     },
     "Build" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer"
+          }
+        }
+      }
     },
     "Build routes, follow your stops, and hear automatic announcements as you drive." : {
       "extractionState" : "manual",
@@ -1034,7 +1356,14 @@
       }
     },
     "Builder" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créateur"
+          }
+        }
+      }
     },
     "Button Name" : {
 
@@ -1077,10 +1406,24 @@
 
     },
     "Calculating route…" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calcul de l’itinéraire…"
+          }
+        }
+      }
     },
     "Canadian Bilingual Names" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noms bilingues canadiens"
+          }
+        }
+      }
     },
     "Cancel" : {
       "localizations" : {
@@ -1183,7 +1526,14 @@
       }
     },
     "Change destination" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changer la destination"
+          }
+        }
+      }
     },
     "Check flagged reverse stop positions." : {
 
@@ -1357,7 +1707,14 @@
 
     },
     "Clear" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer"
+          }
+        }
+      }
     },
     "Clear Cache" : {
 
@@ -1444,7 +1801,14 @@
       }
     },
     "Close" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer"
+          }
+        }
+      }
     },
     "Collapse waypoint list" : {
 
@@ -1590,11 +1954,52 @@
     "Create a Branch" : {
 
     },
+    "Create your first route" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créez votre première ligne"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建立你的第一條路線"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建立你的第一條路線"
+          }
+        }
+      }
+    },
     "Current location" : {
 
     },
     "Current location unavailable." : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position actuelle indisponible."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法取得目前位置。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法取得目前位置。"
+          }
+        }
+      }
     },
     "Custom Date Range" : {
 
@@ -1724,13 +2129,34 @@
       }
     },
     "Delay +%lld mins" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retard +%lld mins"
+          }
+        }
+      }
     },
     "Delete" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer"
+          }
+        }
+      }
     },
     "Delete Route" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer la ligne"
+          }
+        }
+      }
     },
     "Delete route %@, %@? This cannot be undone." : {
       "localizations" : {
@@ -1743,10 +2169,24 @@
       }
     },
     "Delete Trip" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer le trajet"
+          }
+        }
+      }
     },
     "Delete trip?" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer le trajet?"
+          }
+        }
+      }
     },
     "Départ dans" : {
 
@@ -1756,6 +2196,28 @@
     },
     "Destination" : {
 
+    },
+    "Destination ETA" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrivée prévue"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預計抵達時間"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預計抵達時間"
+          }
+        }
+      }
     },
     "Destination ETA unavailable" : {
 
@@ -1828,6 +2290,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉搜尋"
+          }
+        }
+      }
+    },
+    "Dismiss tip" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer le conseil"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉提示"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉提示"
           }
         }
       }
@@ -1987,7 +2471,14 @@
 
     },
     "Early -%lld mins" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En avance -%lld mins"
+          }
+        }
+      }
     },
     "Early %lld min" : {
       "extractionState" : "manual",
@@ -1995,7 +2486,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Avance %lld min"
+            "value" : "En avance -%lld min"
           }
         },
         "zh-Hant" : {
@@ -2229,6 +2720,9 @@
     "Expressway Usage" : {
 
     },
+    "Final trip metrics" : {
+
+    },
     "Finding a suggested name…" : {
 
     },
@@ -2277,6 +2771,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請結束目前的行程，再重看使用指南。"
+          }
+        }
+      }
+    },
+    "Focus on current location" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Centrer sur ma position"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "置中至目前位置"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "置中至目前位置"
           }
         }
       }
@@ -2360,10 +2876,24 @@
 
     },
     "Generate Route" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Création de la ligne"
+          }
+        }
+      }
     },
     "Generating Route…" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Création de la ligne en cours…"
+          }
+        }
+      }
     },
     "GPS STATUS · %@ · %@" : {
       "localizations" : {
@@ -2422,13 +2952,34 @@
       }
     },
     "Hello" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salut"
+          }
+        }
+      }
     },
     "Hello, %@" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salut, %@"
+          }
+        }
+      }
     },
     "Hide waypoints" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer les points de passage"
+          }
+        }
+      }
     },
     "Hides number pad" : {
 
@@ -2814,6 +3365,9 @@
     "Messages can contain up to 500 characters." : {
 
     },
+    "Metrics projected from nearest route point" : {
+
+    },
     "min" : {
 
     },
@@ -3052,7 +3606,14 @@
       }
     },
     "NEXT STOP" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PROCHAIN ARRÊT"
+          }
+        }
+      }
     },
     "Next stop (lower case)" : {
       "extractionState" : "manual",
@@ -3222,13 +3783,51 @@
       }
     },
     "No recent routes." : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune ligne récente."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有最近使用的路線。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有最近使用的路線。"
+          }
+        }
+      }
     },
     "No recorded visits" : {
 
     },
-    "No routes pass within 1 km." : {
-
+    "No routes start nearby." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune ligne ne part à proximité."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附近沒有路線起點。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附近沒有路線起點。"
+          }
+        }
+      }
     },
     "No saved routes" : {
 
@@ -3237,7 +3836,26 @@
 
     },
     "No stops within 200 m." : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun arrêt dans un rayon de 200 m."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "200 米內沒有車站。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "200 米內沒有車站。"
+          }
+        }
+      }
     },
     "No timed trips" : {
 
@@ -3248,10 +3866,57 @@
     "No waypoints were recorded." : {
 
     },
+    "North Up" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nord en haut"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "北向上"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "北向上"
+          }
+        }
+      }
+    },
     "Not in view" : {
 
     },
+    "Not Now" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas maintenant"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稍後再說"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稍後再說"
+          }
+        }
+      }
+    },
     "Number" : {
+
+    },
+    "Off" : {
 
     },
     "OK" : {
@@ -3275,6 +3940,9 @@
           }
         }
       }
+    },
+    "On" : {
+
     },
     "On route" : {
       "extractionState" : "manual",
@@ -3797,6 +4465,28 @@
     },
     "Recalculating route" : {
 
+    },
+    "Recent Lines" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lignes récentes"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用的路線"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用的路線"
+          }
+        }
+      }
     },
     "Recorded departure %@" : {
 
@@ -4612,6 +5302,28 @@
     "Switch to Road Trip" : {
 
     },
+    "Tap here to switch between Driver’s View and Passenger’s View." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez ici pour passer de la vue conducteur à la vue passagers."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點按這裏可在司機畫面與乘客畫面之間切換。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點按這裏可在司機畫面與乘客畫面之間切換。"
+          }
+        }
+      }
+    },
     "Tap the map to place the pin" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4664,6 +5376,28 @@
     },
     "to and from" : {
 
+    },
+    "to dest." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "à dest."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（至終點）"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（至終點）"
+          }
+        }
+      }
     },
     "Toronto" : {
       "extractionState" : "manual",

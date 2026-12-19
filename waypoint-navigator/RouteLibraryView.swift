@@ -1,9 +1,12 @@
 import SwiftUI
 import MapKit
+import NavigationCore
+import UIKit
 
 struct RouteLibraryView: View {
     let navigation: AppNavigation
     let locationManager: LocationManager
+    @Environment(\.sizeCategory) private var sizeCategory
 
     @State private var deleteError: String?
     @State private var routePendingDeletion: SavedRoute?
@@ -15,6 +18,7 @@ struct RouteLibraryView: View {
     @State private var didCentreOnLocation = false
     @State private var visibleMapRect: MKMapRect?
     @State private var mapWidth: CGFloat = 0
+    @State private var mapHeading = 0.0
     @State private var mapLayout: [LibraryMapLayout.Line] = []
     @State private var mapStops: [NetworkMapStop] = []
     @State private var familyExpansion: [String: Bool] = [:]
@@ -22,6 +26,9 @@ struct RouteLibraryView: View {
     @State private var showsNumberPad = false
     @State private var travelStatistics: [UUID: RouteTravelStatistics] = [:]
     @State private var travelStatisticsUnavailable = false
+
+    private let chipHorizontalPadding: CGFloat = 7
+    private let chipVerticalPadding: CGFloat = 4
 
     private var matchingRoutes: [SavedRoute] { navigation.routes.filter(query.matches) }
     private var isLibraryVisible: Bool {
@@ -276,22 +283,27 @@ struct RouteLibraryView: View {
             if geometry.size.height > 1 {
                 Map(position: $mapCamera, interactionModes: [.pan, .zoom]) {
                     UserAnnotation()
+                    if let selectedLine = mapLayout.first(where: { $0.id == selectedMapRouteID }) {
+                        ForEach(selectedLine.polylines.indices, id: \.self) { index in
+                            MapPolyline(selectedLine.polylines[index]).stroke(.white.opacity(0.9), lineWidth: 7.2)
+                        }
+                    }
                     ForEach(orderedMapLines) { line in
                         let selected = selectedMapRouteID == line.id
                         let color = line.route.color.swiftUIColor
                         ForEach(line.polylines.indices, id: \.self) { index in
                             let polyline = line.polylines[index]
-                            if selected {
-                                MapPolyline(polyline).stroke(.white.opacity(0.9), lineWidth: 9)
-                            }
                             MapPolyline(polyline)
                                 .stroke(color.opacity(selectedMapRouteID == nil || selected ? 1 : 0.55),
-                                        lineWidth: selected ? 6 : 4)
+                                        lineWidth: LibraryMapLayout.libraryStrokeWidth(selected: selected))
                         }
                     }
                     ForEach(mapStops) { stop in
                         Annotation("", coordinate: stop.coordinate, anchor: .center) {
-                            NetworkStopDot(color: stop.color)
+                            NetworkStopSchematic(isTerminus: stop.isTerminus, isInterchange: stop.isInterchange,
+                                                 rotation: stop.pillRotation.map { $0 - .degrees(mapHeading) } ?? .zero)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
                         }
                     }
                     ForEach(orderedMapLines) { line in
@@ -303,8 +315,8 @@ struct RouteLibraryView: View {
                                     Text(point.number)
                                         .font(.caption.bold())
                                         .foregroundStyle(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 4)
+                                        .padding(.horizontal, chipHorizontalPadding)
+                                        .padding(.vertical, chipVerticalPadding)
                                         .background(line.route.color.swiftUIColor, in: RoundedRectangle(cornerRadius: 5))
                                         .overlay(RoundedRectangle(cornerRadius: 5)
                                             .stroke(.white, lineWidth: selectedMapRouteID == line.id ? 2 : 1))
@@ -331,6 +343,7 @@ struct RouteLibraryView: View {
                 }
                 .onMapCameraChange(frequency: .onEnd) { context in
                     visibleMapRect = context.rect
+                    mapHeading = context.camera.heading
                     mapWidth = geometry.size.width
                     rebuildMapLayout()
                     onMapSettled()
@@ -344,6 +357,7 @@ struct RouteLibraryView: View {
                     mapWidth = width
                     rebuildMapLayout()
                 }
+                .onChange(of: sizeCategory) { _, _ in updateMapStops() }
                 .overlay(alignment: .topLeading) {
                     if let deleteError {
                         Text(deleteError).font(.caption).foregroundStyle(.red)
@@ -364,7 +378,30 @@ struct RouteLibraryView: View {
         let routes = matchingRoutes
         mapLayout = LibraryMapLayout.make(routes: routes, visibleRect: visibleMapRect,
                                            width: Double(mapWidth), selectedID: selectedMapRouteID, familyRoutes: navigation.routes)
-        mapStops = LibraryMapLayout.stops(in: visibleMapRect, lines: orderedMapLines)
+        updateMapStops()
+    }
+
+    private func updateMapStops() {
+        guard mapWidth > 0, let visibleMapRect, visibleMapRect.width > 0 else { return }
+        let lines = orderedMapLines
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(sizeCategory))
+        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+        let font = UIFont.boldSystemFont(ofSize: caption.pointSize)
+        let mapUnitsPerPoint = visibleMapRect.width / Double(mapWidth)
+        let chipBounds = lines.flatMap(\.labels).map { chip in
+            let textWidth = ceil((chip.number as NSString).size(withAttributes: [.font: font]).width)
+            let halfWidth = Double(textWidth / 2 + chipHorizontalPadding + 1) * mapUnitsPerPoint
+            let halfHeight = Double(ceil(font.lineHeight) / 2 + chipVerticalPadding + 1) * mapUnitsPerPoint
+            return MKMapRect(x: chip.point.x - halfWidth, y: chip.point.y - halfHeight,
+                             width: 2 * halfWidth, height: 2 * halfHeight)
+        }
+        let stops = LibraryMapLayout.stops(in: visibleMapRect, lines: lines, library: navigation.stopLibrary)
+        // MapKit places each annotation independently. Reserve each chip's footprint before adding stops.
+        mapStops = stops.filter { stop in
+            let center = MKMapPoint(stop.coordinate)
+            let radius = (stop.isTerminus || stop.isInterchange ? 8.5 : 4.5) * mapUnitsPerPoint
+            return !chipBounds.contains { $0.insetBy(dx: -radius, dy: -radius).contains(center) }
+        }
     }
 
     private func frameInitialMapIfNeeded() {
@@ -443,21 +480,39 @@ enum LibraryMapLayout {
         }
     }
 
-    static func stops(in rect: MKMapRect?, lines: [Line]) -> [NetworkMapStop] {
-        guard let rect else { return [] }
-        var seen = Set<NetworkMapStop.ID>()
-        var dots: [NetworkMapStop] = []
-        // The selected route is drawn last and supplies the colour at shared stops.
+    static func stops(in rect: MKMapRect, lines: [Line], library: StopLibrary) -> [NetworkMapStop] {
+        var dots: [NetworkMapStop.ID: NetworkMapStop] = [:]
+        var order: [NetworkMapStop.ID] = []
         for line in lines.reversed() {
-            for waypoint in line.route.waypoints + (line.route.reverseDirection?.waypoints ?? []) {
-                let coordinate = CLLocationCoordinate2D(latitude: waypoint.latitude, longitude: waypoint.longitude)
-                guard CLLocationCoordinate2DIsValid(coordinate), rect.contains(MKMapPoint(coordinate)) else { continue }
-                let dot = NetworkMapStop(coordinate: coordinate, color: line.route.color)
-                if seen.insert(dot.id).inserted { dots.append(dot) }
+            for waypoints in [line.route.waypoints, line.route.reverseDirection?.waypoints ?? []] {
+                for (index, waypoint) in waypoints.enumerated() {
+                    let entry = waypoint.stopIdentityID.flatMap { library.byID[$0] }
+                    let coordinate = entry?.identity.coordinate.clCoordinate
+                        ?? CLLocationCoordinate2D(latitude: waypoint.latitude, longitude: waypoint.longitude)
+                    guard CLLocationCoordinate2DIsValid(coordinate), rect.contains(MKMapPoint(coordinate)) else { continue }
+                    var dot = NetworkMapStop(coordinate: coordinate, stopIdentityID: waypoint.stopIdentityID,
+                                             isTerminus: entry?.isTerminus ?? (index == waypoints.count - 1),
+                                             isInterchange: (entry?.numberedRoutes.count ?? 0) > 1)
+                    if let existing = dots[dot.id] {
+                        dot.isTerminus = dot.isTerminus || existing.isTerminus
+                        dot.pillRotation = existing.pillRotation
+                    } else {
+                        order.append(dot.id)
+                    }
+                    if dot.isInterchange && !dot.isTerminus && dot.pillRotation == nil {
+                        dot.pillRotation = stopPillRotation(at: coordinate, paths: line.segments)
+                    }
+                    dots[dot.id] = dot
+                }
             }
         }
-        return dots
+        let ordered = order.compactMap { dots[$0] }
+        let linkedPositions = Set(ordered.filter { $0.stopIdentityID != nil }.map(\.roundedPosition))
+        return ordered.filter { $0.stopIdentityID != nil || !linkedPositions.contains($0.roundedPosition) }
     }
+
+    static func libraryStrokeWidth(selected: Bool) -> CGFloat { selected ? 4.8 : 3.2 }
+    static let nearbyStrokeWidth: CGFloat = 3
 
     private struct Sample {
         let point: MKMapPoint
@@ -472,6 +527,7 @@ enum LibraryMapLayout {
 
     private struct Reference {
         let route: Int
+        let path: Int
         let sample: Sample
     }
 
@@ -598,24 +654,36 @@ enum LibraryMapLayout {
     }
 
     static func make(routes: [SavedRoute], visibleRect rect: MKMapRect, width: Double,
-                     selectedID: UUID?, familyRoutes: [SavedRoute]? = nil) -> [Line] {
+                     selectedID: UUID?, familyRoutes: [SavedRoute]? = nil,
+                     nearbyChipRoutes: Set<UUID>? = nil) -> [Line] {
         guard !routes.isEmpty,
-              rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0 else { return [] }
+              rect.width.isFinite, rect.width > 0, rect.height.isFinite, rect.height > 0,
+              width.isFinite, width > 0 else { return [] }
+        let isNearby = nearbyChipRoutes != nil
+        let orderedRoutes: [SavedRoute]
+        if let nearbyChipRoutes {
+            orderedRoutes = routes.filter { nearbyChipRoutes.contains($0.id) }
+                + routes.filter { !nearbyChipRoutes.contains($0.id) }
+        } else {
+            orderedRoutes = routes
+        }
         let latitude = MKMapPoint(x: rect.midX, y: rect.midY).coordinate.latitude
         let metre = MKMapPointsPerMeterAtLatitude(latitude)
-        let unit = rect.width / max(width, 320)
+        let unit = rect.width / width
         guard metre.isFinite, metre > 0, unit.isFinite, unit > 0 else { return [] }
         let tolerance = 25 * metre
-        let gap = min(7 * unit, 120 * metre)
+        let lateralTolerance = 12 * metre
         let cellSize = tolerance
         func cell(_ point: MKMapPoint) -> Cell {
             Cell(x: Int(floor(point.x / cellSize)), y: Int(floor(point.y / cellSize)))
         }
 
         // Preserve nearby paths for shared-road offsets, then clip the adjusted paths to the viewport.
-        let margin = tolerance + gap * Double(routes.count - 1) / 2
+        let largestStroke = isNearby ? nearbyStrokeWidth : libraryStrokeWidth(selected: true)
+        let maxLanes = isNearby ? min(2, routes.count) : routes.count
+        let margin = tolerance + Double(largestStroke) * unit * Double(maxLanes - 1) / 2
         let padded = rect.insetBy(dx: -margin, dy: -margin)
-        let candidates = routes.compactMap { route -> (route: SavedRoute, paths: [[MKMapPoint]])? in
+        let candidates = orderedRoutes.compactMap { route -> (route: SavedRoute, paths: [[MKMapPoint]])? in
             let paths = [route.polyline, route.reverseDirection?.polyline ?? []].flatMap { clippedSegments(validPoints($0), to: padded) }
             return paths.isEmpty ? nil : (route, paths)
         }
@@ -624,30 +692,39 @@ enum LibraryMapLayout {
         }
         var grid: [Cell: [Reference]] = [:]
         for (index, paths) in all.enumerated() {
-            for items in paths {
-                let route = candidates[index].route
-            var runs: [(number: String, points: [MKMapPoint])] = []
-            for sample in items {
-                    grid[cell(sample.point), default: []].append(Reference(route: index, sample: sample))
+            for (path, items) in paths.enumerated() {
+                for sample in items {
+                    grid[cell(sample.point), default: []].append(Reference(route: index, path: path, sample: sample))
                 }
             }
         }
 
-        let families = Dictionary(grouping: familyRoutes ?? routes, by: \.familyKey).mapValues { Set($0.map(\.branchSuffix)) }
+        let families = isNearby ? [:] : Dictionary(grouping: familyRoutes ?? routes, by: \.familyKey)
+            .mapValues { Set($0.map(\.branchSuffix)) }
+        let selectedFamily = candidates.first { $0.route.id == selectedID }?.route.familyKey
         var shieldCandidates: [UUID: [Shield]] = [:]
-        func offsetPath(_ items: [Sample], for index: Int) -> [MKMapPoint] {
-            var offsets: [(Double, Double)] = []
+        func offsetPaths(_ items: [Sample], for index: Int, path: Int) -> [[MKMapPoint]] {
+            var offsets: [(x: Double, y: Double)?] = []
             let route = candidates[index].route
             var runs: [(number: String, points: [MKMapPoint])] = []
             for sample in items {
                 let key = cell(sample.point)
-                var matches: [Int: Reference] = [index: Reference(route: index, sample: sample)]
+                var matches: [Int: Reference] = [index: Reference(route: index, path: path, sample: sample)]
+                var coveredByEarlierDirection = false
                 for dx in -1...1 {
                     for dy in -1...1 {
-                        for other in grid[Cell(x: key.x + dx, y: key.y + dy)] ?? [] where other.route != index {
-                            let d = distance(sample.point, other.sample.point)
+                        for other in grid[Cell(x: key.x + dx, y: key.y + dy)] ?? [] {
+                            guard other.route != index || (isNearby && other.path < path) else { continue }
+                            let x = sample.point.x - other.sample.point.x
+                            let y = sample.point.y - other.sample.point.y
+                            let d = hypot(x, y)
                             let alignment = abs(sample.dx * other.sample.dx + sample.dy * other.sample.dy)
-                            guard d <= tolerance, alignment >= 0.866 else { continue }
+                            let lateral = abs(x * other.sample.dy - y * other.sample.dx)
+                            guard d <= tolerance, lateral <= lateralTolerance, alignment >= 0.93 else { continue }
+                            if other.route == index {
+                                coveredByEarlierDirection = true
+                                continue
+                            }
                             if let old = matches[other.route], distance(sample.point, old.sample.point) <= d { continue }
                             matches[other.route] = other
                         }
@@ -655,44 +732,71 @@ enum LibraryMapLayout {
                 }
                 let matched = matches.keys.sorted()
                 let same = matched.filter { candidates[$0].route.familyKey == route.familyKey }
-                let suffixes = Set(same.map { candidates[$0].route.branchSuffix })
-                let number = SavedRoute.segmentNumber(family: route.familyKey, suffixes: suffixes, members: families[route.familyKey] ?? suffixes)
-                if same.first == index {
-                    if runs.last?.number != number { runs.append((number, [])) }
-                    runs[runs.count - 1].points.append(sample.point)
-                } else if runs.last?.number != "" { runs.append(("", [])) }
+                if !isNearby {
+                    if same.first == index {
+                        let suffixes = Set(same.map { candidates[$0].route.branchSuffix })
+                        let number = SavedRoute.segmentNumber(family: route.familyKey, suffixes: suffixes,
+                                                              members: families[route.familyKey] ?? suffixes)
+                        if runs.last?.number != number { runs.append((number, [])) }
+                        runs[runs.count - 1].points.append(sample.point)
+                    } else if runs.last?.number != "" { runs.append(("", [])) }
+                }
                 var seen = Set<String>()
-                let order = matched.filter { seen.insert(candidates[$0].route.familyKey).inserted }
-                guard order.count > 1, let rank = order.firstIndex(where: { candidates[$0].route.familyKey == route.familyKey }),
-                      let reference = matches[order[0]] else {
+                let familyOrder = matched.filter { seen.insert(candidates[$0].route.familyKey).inserted }
+                let order = isNearby ? Array(familyOrder.prefix(2)) : familyOrder
+                guard let rank = order.firstIndex(where: { candidates[$0].route.familyKey == route.familyKey }),
+                      !isNearby || (!coveredByEarlierDirection && same.first == index) else {
+                    offsets.append(nil)
+                    continue
+                }
+                guard order.count > 1, let reference = matches[order[0]] else {
                     offsets.append((0, 0))
                     continue
                 }
-                // The earliest route defines the common normal, even when another
-                // route traverses the shared road in the opposite direction.
-                let dot = sample.dx * reference.sample.dx + sample.dy * reference.sample.dy
-                let sign = dot < 0 ? -1.0 : 1.0
-                let shift = (Double(rank) - Double(order.count - 1) / 2) * gap
-                offsets.append((-sample.dy * sign * shift, sample.dx * sign * shift))
+                let widths = order.map { lane in
+                    let family = candidates[lane].route.familyKey
+                    let selected = family == selectedFamily && matched.contains { candidates[$0].route.id == selectedID }
+                    return Double(isNearby ? nearbyStrokeWidth : libraryStrokeWidth(selected: selected))
+                }
+                // Align each stroke to the same centerline. Neighboring edges meet even when their widths differ.
+                let nx = -reference.sample.dy, ny = reference.sample.dx
+                let lateral = (sample.point.x - reference.sample.point.x) * nx
+                    + (sample.point.y - reference.sample.point.y) * ny
+                let center = widths.prefix(rank).reduce(0, +) + widths[rank] / 2 - widths.reduce(0, +) / 2
+                let shift = center * unit - lateral
+                offsets.append((nx * shift, ny * shift))
             }
             let phase = (0.5 + Double(index % 4) * 0.25).truncatingRemainder(dividingBy: 1)
             for run in runs where !run.number.isEmpty {
                 let points = labelCandidates(run.points, rect: rect, spacing: unit * 185, phase: phase)
                 shieldCandidates[route.id, default: []] += points.map { Shield(point: $0, number: run.number) }
             }
-            return items.indices.map { i -> MKMapPoint in
+            var segments: [[MKMapPoint]] = []
+            var current: [MKMapPoint] = []
+            for i in items.indices {
+                guard offsets[i] != nil else {
+                    if current.count >= 2 { segments.append(current) }
+                    current = []
+                    continue
+                }
                 // Feather short join/leave transitions instead of drawing sudden jumps.
                 let range = max(0, i - 1)...min(items.count - 1, i + 1)
-                let x = range.reduce(0.0) { $0 + offsets[$1].0 } / Double(range.count)
-                let y = range.reduce(0.0) { $0 + offsets[$1].1 } / Double(range.count)
-                return MKMapPoint(x: items[i].point.x + x, y: items[i].point.y + y)
+                let neighbors = range.compactMap { offsets[$0] }
+                let x = neighbors.reduce(0.0) { $0 + $1.x } / Double(neighbors.count)
+                let y = neighbors.reduce(0.0) { $0 + $1.y } / Double(neighbors.count)
+                current.append(MKMapPoint(x: items[i].point.x + x, y: items[i].point.y + y))
             }
+            if current.count >= 2 { segments.append(current) }
+            return segments
         }
 
         var lines = all.enumerated().compactMap { index, paths -> Line? in
-            let visible = paths.flatMap { clippedSegments(offsetPath($0, for: index), to: rect) }
+            let visible = paths.enumerated().flatMap { path, samples in
+                offsetPaths(samples, for: index, path: path).flatMap { clippedSegments($0, to: rect) }
+            }
             return visible.isEmpty ? nil : Line(route: candidates[index].route, segments: visible)
         }
+        if isNearby { return lines }
 
         // Label placement uses the offset lines, current zoom and visible area.
         // Reserve space for selected-route shields first.

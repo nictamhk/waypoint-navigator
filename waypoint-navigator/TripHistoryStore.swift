@@ -281,15 +281,21 @@ struct TripHistoryStore {
         return try database.connection().query(sql, values + Self.runTimingParameters).map(summary)
     }
 
-    func latestCompletedTrip() throws -> TripHistorySummary? {
-        let (conditions, values) = runFilter(routeID: nil, since: nil, until: nil, status: .completed, activeTripID: nil)
+    func latestRecordedDrive(activeTripID: UUID?) throws -> TripHistorySummary? {
         let row = try database.connection().query("""
             WITH selected_runs AS (
-                SELECT d.* FROM runs d WHERE \(conditions.joined(separator: " AND "))
-                ORDER BY d.ended_at DESC, d.started_at DESC, d.id DESC LIMIT 1
+                SELECT d.* FROM runs d
+                WHERE d.mode = 'live'
+                  AND (d.ended_at IS NOT NULL OR (d.last_confirmed_at IS NOT NULL AND d.id IS NOT ?))
+                  AND EXISTS (
+                      SELECT 1 FROM run_visits v
+                      WHERE v.run_id = d.id AND v.status = 'passed' AND v.actual_at IS NOT NULL
+                      LIMIT 1 OFFSET 1
+                  )
+                ORDER BY COALESCE(d.ended_at, d.last_confirmed_at) DESC, d.started_at DESC, d.id DESC LIMIT 1
             ), \(Self.runTimingQuery)
             \(Self.summaryQuery)
-            """, values + Self.runTimingParameters).first
+            """, [RouteDatabase.text(activeTripID?.uuidString)] + Self.runTimingParameters).first
         return try row.map(summary)
     }
 

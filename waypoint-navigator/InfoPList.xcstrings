@@ -65,25 +65,25 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Background location access allows stop announcements, journey tracking, and arrival time updates to continue during an active journey, even when your screen is locked or another app is opened."
+            "value" : "Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’accès à votre position en arrière-plan permet de poursuivre les annonces d’arrêt, le suivi du trajet et la mise à jour des heures d’arrivée pendant un trajet en cours, même si l’écran est verrouillé ou une autre application est ouverte."
+            "value" : "L’accès permanent à la localisation permet à Arrêts en chemin de suivre votre trajet en cours, de mettre à jour l’activité en direct dans CarPlay et de diffuser les annonces d’arrêt lorsque l’app est en arrière-plan ou que votre appareil est verrouillé."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "背景定位功能讓本程式在行程進行期間，即使螢幕已鎖定或你正在使用其他程式，仍能持續自動報站、追蹤行程及更新預計抵達時間。"
+            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
           }
         },
         "zh-HK" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "背景定位功能讓本程式在行程進行期間，即使螢幕已鎖定或你正在使用其他程式，仍能持續自動報站、追蹤行程及更新預計抵達時間。"
+            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
           }
         }
       }
