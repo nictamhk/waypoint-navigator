@@ -10,6 +10,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     /// Latest known position of the user (nil until the first GPS fix).
     private(set) var userCoordinate: CLLocationCoordinate2D?
     private(set) var latestFix: CLLocation?
+    private(set) var compassHeading: CLLocationDirection?
 
     /// Current permission state.
     private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
@@ -26,6 +27,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     }
 
     private let manager = CLLocationManager()
+    private var isUpdatingHeading = false
 
     override init() {
         super.init()
@@ -47,11 +49,16 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         manager.requestWhenInUseAuthorization()
     }
 
-    @discardableResult
-    func requestAlwaysAuthorization() -> Bool {
-        guard manager.authorizationStatus == .authorizedWhenInUse else { return false }
-        manager.requestAlwaysAuthorization()
-        return true
+    func setCompassActive(_ active: Bool) {
+        let shouldUpdate = active && CLLocationManager.headingAvailable()
+        guard shouldUpdate != isUpdatingHeading else { return }
+        isUpdatingHeading = shouldUpdate
+        if shouldUpdate {
+            manager.startUpdatingHeading()
+        } else {
+            manager.stopUpdatingHeading()
+            compassHeading = nil
+        }
     }
 
     private func handleAuthorizationChange(_ status: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization) {
@@ -88,6 +95,15 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
             guard self.isAuthorized, self.accuracyAuthorization == accuracy else { return }
             self.latestFix = fix
             self.userCoordinate = fix.coordinate
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading heading: CLHeading) {
+        guard heading.headingAccuracy >= 0, heading.trueHeading >= 0 else { return }
+        let direction = heading.trueHeading
+        Task { @MainActor in
+            guard self.isUpdatingHeading else { return }
+            self.compassHeading = direction
         }
     }
 }

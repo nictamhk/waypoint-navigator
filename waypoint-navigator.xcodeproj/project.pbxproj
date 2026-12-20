@@ -663,7 +663,7 @@
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Stops Along uses your location to plan routes and find nearby stops. During an active drive, location updates also support drive tracking, CarPlay Live Activity, and stop announcements while the app is in the background or your device is locked.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -701,7 +701,7 @@
 				INFOPLIST_FILE = Configuration/Waypoint.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stops Along";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Waypoint Navigator uses your location to set the route starting point and show your position on the map.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Stops Along uses your location to plan routes and find nearby stops. During an active drive, location updates also support drive tracking, CarPlay Live Activity, and stop announcements while the app is in the background or your device is locked.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

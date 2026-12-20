@@ -16,6 +16,7 @@ struct DriverView: View {
     private let routeCoordinates: [CLLocationCoordinate2D]
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.sizeCategory) private var sizeCategory
     @State private var session: DriveSessionModel
     @State private var screenAwakeID = UUID()
@@ -29,9 +30,9 @@ struct DriverView: View {
     @AppStorage(DrivePreferences.driverKey) private var storedDriverName = DrivePreferences.defaultDriver
     @AppStorage("driverMapNorthUp") private var northUp = false
     @AppStorage("driverViewSwitchTipDismissed") private var viewSwitchTipDismissed = false
-    @AppStorage("hasRequestedAlwaysLocationForDrive") private var hasRequestedAlwaysLocation = false
-    @State private var showsBackgroundLocationPrompt = false
     @State private var cameraPosition: MapCameraPosition
+    @State private var mapViewport = DriverMapViewport()
+    @State private var displayedMapHeading: CLLocationDirection = 0
     @State private var stopLabelOffsets: [UUID: CGSize] = [:]
     @State private var followingCamera: MapCamera?
     @State private var travelHeading = 0.0
@@ -95,6 +96,10 @@ struct DriverView: View {
 
     private var gpsPositionIsCurrent: Bool {
         session.state == .driving && session.signal == .good && session.latest?.verdict == .good
+    }
+
+    private var shouldUseCompass: Bool {
+        session.isDriving && !showsPassengers && scenePhase == .active
     }
 
     private var nextTarget: (name: String, chainage: Double, baselineArrival: Date)? {
@@ -181,6 +186,7 @@ struct DriverView: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onChange(of: session.rawFix?.timestamp) { _, _ in updateCameraForLatestFix() }
         .onChange(of: showsPassengers) { _, showing in
+            mapViewport.correction?.cancel()
             stationaryCameraTask?.cancel()
             stationaryCameraTask = nil
             stationarySince = nil
@@ -203,30 +209,14 @@ struct DriverView: View {
             }
         }
         .onAppear { ScreenAwake.acquire(screenAwakeID) }
-        .onChange(of: locationManager.authorizationStatus, initial: true) { _, status in
-            guard !session.hasOfferedBackgroundLocation, !hasArrived,
-                  status == .authorizedWhenInUse || status == .denied else { return }
-            session.hasOfferedBackgroundLocation = true
-            showsBackgroundLocationPrompt = true
-        }
-        .alert("Allow Always Location Access", isPresented: $showsBackgroundLocationPrompt) {
-            if hasRequestedAlwaysLocation || locationManager.isDenied {
-                Button("Open Settings") {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    openURL(url)
-                }
-            } else {
-                Button("Continue") {
-                    hasRequestedAlwaysLocation = locationManager.requestAlwaysAuthorization()
-                }
-            }
-            Button("Not Now", role: .cancel) {}
-        } message: {
-            Text("Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked.")
+        .onChange(of: shouldUseCompass, initial: true) { _, active in
+            locationManager.setCompassActive(active)
         }
         .onDisappear {
             ScreenAwake.release(screenAwakeID)
             stationaryCameraTask?.cancel()
+            mapViewport.correction?.cancel()
+            locationManager.setCompassActive(false)
         }
         .interactiveDismissDisabled()
     }
@@ -246,11 +236,11 @@ struct DriverView: View {
                         .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 }
                 Spacer()
-                if !showsPassengers || hasArrived {
+                if !showsPassengers || !session.isDriving {
                     Button("Home", systemImage: "house", action: onHome)
                         .font(.caption)
                         .frame(minHeight: 44, alignment: .topTrailing)
-                        .accessibilityHint(hasArrived ? "Return to the Home tab" : "Keep the current drive running")
+                        .accessibilityHint(session.isDriving ? "Keep the current drive running" : "Return to the Home tab")
                 }
             }
             HStack(spacing: 8) {
@@ -370,28 +360,70 @@ struct DriverView: View {
     private var routeMap: some View {
         let stops = driverMapStops
         let positions = [
-            DriverPositionMarker(coordinate: session.rawFix?.coordinate, clearance: 42),
+            DriverPositionMarker(coordinate: session.rawFix?.coordinate, clearance: DriverMapFraming.gpsDiameter + 8),
             DriverPositionMarker(coordinate: displayedMatch?.snapped, clearance: 23)
         ]
         return MapReader { proxy in
             GeometryReader { viewport in
                 driverMap(stops: stops)
-                    .onMapCameraChange(frequency: .continuous) { _ in
+                    .onMapCameraChange(frequency: .continuous) { context in
+                        mapViewport.camera = context.camera
+                        if cameraPosition.positionedByUser { mapViewport.isUserPositioned = true }
+                        if abs(displayedMapHeading - context.camera.heading) >= 0.5 {
+                            displayedMapHeading = context.camera.heading
+                        }
+                        keepGPSVisible(using: proxy, size: viewport.size)
                         updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
+                    }
+                    .onMapCameraChange(frequency: .onEnd) { context in
+                        mapViewport.camera = context.camera
+                        mapViewport.overviewFitDeadline = nil
+                        displayedMapHeading = context.camera.heading
+                        keepGPSVisible(using: proxy, size: viewport.size)
                     }
                     .onChange(of: stops, initial: true) { _, stops in
                         updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
                     }
                     .onChange(of: positions) { _, positions in
+                        keepGPSVisible(using: proxy, size: viewport.size)
                         updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
                     }
                     .onChange(of: viewport.size) { _, size in
+                        keepGPSVisible(using: proxy, size: size)
                         updateStopLabels(stops, positions: positions, using: proxy, size: size)
                     }
                     .onChange(of: sizeCategory) { _, _ in
                         updateStopLabels(stops, positions: positions, using: proxy, size: viewport.size)
                     }
             }
+        }
+    }
+
+    private func keepGPSVisible(using map: MapProxy, size: CGSize) {
+        guard (!mapViewport.isFittingOverview || cameraPosition.positionedByUser),
+              mapViewport.correction == nil, let fix = session.rawFix else { return }
+        let point = map.convert(fix.coordinate.clCoordinate, to: .local)
+        guard DriverMapFraming.correctionTarget(for: point, in: size) != nil else { return }
+
+        // A camera change triggers the map's projection callback again. Apply the
+        // correction after that callback and recheck against the latest projection.
+        mapViewport.correction = Task { @MainActor in
+            defer { mapViewport.correction = nil }
+            guard !Task.isCancelled, !showsPassengers,
+                  (!mapViewport.isFittingOverview || cameraPosition.positionedByUser),
+                  let camera = mapViewport.camera, let fix = session.rawFix else { return }
+            let gps = fix.coordinate.clCoordinate
+            let point = map.convert(gps, to: .local)
+            guard let target = DriverMapFraming.correctionTarget(for: point, in: size) else { return }
+            let center = map.convert(target, from: .local).map {
+                DriverMapFraming.shiftedCenter(camera.centerCoordinate, from: $0, to: gps)
+            } ?? gps
+            let follow = mapViewport.isUserPositioned || cameraPosition.positionedByUser ? nil : followingCamera
+            let corrected = MapCamera(centerCoordinate: center, distance: follow?.distance ?? camera.distance,
+                                      heading: follow?.heading ?? camera.heading, pitch: camera.pitch)
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { cameraPosition = .camera(corrected) }
         }
     }
 
@@ -434,7 +466,7 @@ struct DriverView: View {
                   let center = map.convert(coordinate.clCoordinate, to: .local) else { return nil }
             return markerBounds(center: center, diameter: position.clearance)
         }
-        let controls = CGRect(x: viewport.maxX - 56, y: 12, width: 44, height: 140)
+        let controls = DriverMapFraming.controlBounds(in: size)
         var occupied = markers + locationMarkers + [controls]
         let prioritized = projected.filter { $0.stop.isNext }
             + projected.filter { $0.stop.isTerminus && !$0.stop.isNext }
@@ -489,19 +521,6 @@ struct DriverView: View {
                 .annotationTitles(.hidden)
             }
 
-            if let fix = session.rawFix {
-                Annotation(gpsPositionIsCurrent ? "GPS position" : "Last GPS fix",
-                           coordinate: fix.coordinate.clCoordinate) {
-                    Image(systemName: "location.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(gpsPositionIsCurrent ? .blue : .gray)
-                        .padding(7)
-                        .background(.white, in: Circle())
-                        .overlay(Circle().stroke(.white, lineWidth: 2))
-                        .shadow(radius: 3)
-                }
-            }
-
             if let match = displayedMatch {
                 Annotation(reliableMatch == nil ? "Unreliable route match" : "Matched route position",
                            coordinate: match.snapped.clCoordinate) {
@@ -512,10 +531,25 @@ struct DriverView: View {
                         .shadow(radius: 3)
                 }
             }
+
+            if let fix = session.rawFix {
+                let bearing = Self.reliableCourse(fix) ?? locationManager.compassHeading ?? travelHeading
+                Annotation(gpsPositionIsCurrent ? "GPS position" : "Last GPS fix",
+                           coordinate: fix.coordinate.clCoordinate) {
+                    Image(systemName: "location.north.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .rotationEffect(.degrees(bearing - displayedMapHeading))
+                        .foregroundStyle(gpsPositionIsCurrent ? .blue : .gray)
+                        .frame(width: DriverMapFraming.gpsDiameter, height: DriverMapFraming.gpsDiameter)
+                        .background(.white, in: Circle())
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                        .shadow(radius: 2)
+                }
+            }
         }
         .mapControls { MapScaleView() }
         .overlay(alignment: .topTrailing) {
-            VStack(spacing: 4) {
+            VStack(spacing: DriverMapFraming.controlSpacing) {
                 mapButton("Show full route", icon: "arrow.up.left.and.arrow.down.right") {
                     showRouteOverview(hold: true)
                 }
@@ -527,7 +561,7 @@ struct DriverView: View {
                 .accessibilityValue(northUp ? Text("On") : Text("Off"))
                 .accessibilityAddTraits(northUp ? .isSelected : [])
             }
-            .padding(12)
+            .padding(DriverMapFraming.controlInset)
         }
     }
 
@@ -535,7 +569,7 @@ struct DriverView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
+                .frame(width: DriverMapFraming.controlSize, height: DriverMapFraming.controlSize)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         }
         .accessibilityLabel(title)
@@ -844,8 +878,11 @@ struct DriverView: View {
         holdsRouteOverview = hold
         overviewAnchor = hold && gpsPositionIsCurrent ? session.rawFix?.coordinate : nil
         followingCamera = nil
+        mapViewport.isUserPositioned = false
+        mapViewport.overviewFitDeadline = .now + .milliseconds(500)
+        let extent = routeCoordinates + (session.rawFix.map { [$0.coordinate.clCoordinate] } ?? [])
         withAnimation(.easeInOut(duration: 0.45)) {
-            cameraPosition = Self.routeCamera(for: routeCoordinates)
+            cameraPosition = Self.routeCamera(for: extent)
         }
     }
 
@@ -865,12 +902,17 @@ struct DriverView: View {
     }
 
     private func updateTravelHeading(from fix: LocationFix, routeProgress: Double? = nil) {
-        if (fix.speed ?? 0) >= 2, let course = fix.course, (0..<360).contains(course),
-           fix.courseAccuracy.map({ (0...35).contains($0) }) ?? true {
+        if let course = Self.reliableCourse(fix) {
             travelHeading = course
         } else if let routeProgress {
             travelHeading = snapshot.geometry.bearing(atChainage: routeProgress)
         }
+    }
+
+    private static func reliableCourse(_ fix: LocationFix) -> CLLocationDirection? {
+        guard (fix.speed ?? 0) >= 2, let course = fix.course, (0..<360).contains(course),
+              fix.courseAccuracy.map({ (0...35).contains($0) }) ?? true else { return nil }
+        return course
     }
 
     private func followMap(framing coordinates: [CLLocationCoordinate2D]) {
@@ -884,6 +926,8 @@ struct DriverView: View {
     private func followCamera(center: CLLocationCoordinate2D, distance: Double) {
         let camera = MapCamera(centerCoordinate: center, distance: distance, heading: northUp ? 0 : travelHeading)
         followingCamera = camera
+        mapViewport.isUserPositioned = false
+        mapViewport.overviewFitDeadline = nil
         withAnimation(.easeInOut(duration: 0.35)) { cameraPosition = .camera(camera) }
     }
 
@@ -907,6 +951,66 @@ struct DriverView: View {
         let span = MKCoordinateSpan(latitudeDelta: max((maxLatitude - minLatitude) * 1.25, 0.006),
                                     longitudeDelta: max((maxLongitude - minLongitude) * 1.25, 0.006))
         return MKCoordinateRegion(center: center, span: span)
+    }
+}
+
+private final class DriverMapViewport {
+    var camera: MapCamera?
+    var correction: Task<Void, Never>?
+    var isUserPositioned = false
+    var overviewFitDeadline: ContinuousClock.Instant?
+
+    var isFittingOverview: Bool {
+        overviewFitDeadline.map { .now < $0 } ?? false
+    }
+}
+
+enum DriverMapFraming {
+    static let gpsDiameter: CGFloat = 24
+    static let controlSize: CGFloat = 44
+    static let controlInset: CGFloat = 12
+    static let controlSpacing: CGFloat = 4
+
+    static func controlBounds(in size: CGSize) -> CGRect {
+        CGRect(x: size.width - controlInset - controlSize, y: controlInset, width: controlSize,
+               height: 3 * controlSize + 2 * controlSpacing)
+    }
+
+    /// Returns the nearest clear center when the GPS marker falls outside the usable map.
+    static func correctionTarget(for projected: CGPoint?, in size: CGSize) -> CGPoint? {
+        let shortEdge = min(size.width, size.height)
+        let padding = shortEdge * 0.1 + gpsDiameter / 2 + 3
+        guard shortEdge > 2 * (padding + 2) else { return nil }
+
+        let bounds = CGRect(origin: .zero, size: size).insetBy(dx: padding, dy: padding)
+        let controls = controlBounds(in: size).insetBy(dx: -padding, dy: -padding)
+        if let projected, bounds.contains(projected), !controls.contains(projected) { return nil }
+
+        let point = projected ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let inner = bounds.insetBy(dx: 2, dy: 2)
+        let clamped = CGPoint(x: min(max(inner.minX, point.x), inner.maxX),
+                              y: min(max(inner.minY, point.y), inner.maxY))
+        guard controls.contains(clamped) else { return clamped }
+
+        let alternatives = [
+            CGPoint(x: controls.minX - 2, y: clamped.y),
+            CGPoint(x: clamped.x, y: controls.maxY + 2)
+        ]
+        return alternatives.filter { inner.contains($0) }.min {
+            hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y)
+        }
+    }
+
+    static func shiftedCenter(_ center: CLLocationCoordinate2D, from target: CLLocationCoordinate2D,
+                              to gps: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        let center = MKMapPoint(center), target = MKMapPoint(target), gps = MKMapPoint(gps)
+        let world = MKMapRect.world
+        var dx = gps.x - target.x
+        if dx > world.width / 2 { dx -= world.width }
+        if dx < -world.width / 2 { dx += world.width }
+        let x = (center.x + dx + world.width).truncatingRemainder(dividingBy: world.width)
+        let y = min(max(0, center.y + gps.y - target.y), world.height)
+        return MKMapPoint(x: x, y: y).coordinate
     }
 }
 

@@ -545,7 +545,7 @@ private struct ConfirmTripDeletion: ViewModifier {
     }
 }
 
-private struct TripDetailWaypoint: Identifiable {
+struct TripDetailWaypoint: Identifiable {
     enum Kind { case origin, intermediate, destination }
 
     let id: Int
@@ -565,10 +565,16 @@ private struct TripDetailWaypoint: Identifiable {
     var timing: TripWaypointTiming { TripWaypointTiming(visit: visit) }
 }
 
-private struct TripHistoryDetailView: View {
+struct TripMapWaypoints: Identifiable {
+    let id: GeoCoordinate
+    let entries: [TripDetailWaypoint]
+}
+
+struct TripHistoryDetailView: View {
     let navigation: AppNavigation
     let id: UUID
     let onDeletion: () -> Void
+    var onClose: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -581,6 +587,9 @@ private struct TripHistoryDetailView: View {
     @State private var camera: MapCameraPosition = .automatic
     @State private var visibleMapRect: MKMapRect?
     @State private var mapSpan: MKCoordinateSpan?
+    @State private var isPreparingShare = false
+    @State private var sharePayload: TripSharePayload?
+    @State private var shareError: String?
 
     var body: some View {
         ScrollViewReader { timeline in
@@ -617,18 +626,36 @@ private struct TripHistoryDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            if let trip = detail?.summary, trip.id != navigation.activeHistoryTripID {
-                ToolbarItem(placement: .primaryAction) {
+            if let onClose {
+                ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let trip = detail?.summary, trip.id != navigation.activeHistoryTripID {
                     Menu("Trip actions", systemImage: "ellipsis.circle") {
                         Button("Delete Trip", systemImage: "trash", role: .destructive) { tripPendingDeletion = trip }
                     }
                 }
+                if isPreparingShare {
+                    ProgressView().accessibilityLabel("Preparing trip image")
+                } else {
+                    Button("Share Trip", systemImage: "square.and.arrow.up", action: shareTrip)
+                        .labelStyle(.iconOnly)
+                        .disabled(detail == nil || (mapWaypoints.isEmpty && (routeCoordinates?.count ?? 0) < 2))
+                }
             }
         }
         .modifier(ConfirmTripDeletion(trip: $tripPendingDeletion, navigation: navigation) {
-            dismiss()
+            if let onClose { onClose() } else { dismiss() }
             onDeletion()
         })
+        .sheet(item: $sharePayload) { TripShareSheet(payload: $0) }
+        .alert("Could not share trip", isPresented: Binding(
+            get: { shareError != nil }, set: { if !$0 { shareError = nil } }
+        )) {
+            Button("OK", role: .cancel) { shareError = nil }
+        } message: {
+            Text(shareError ?? "")
+        }
         .task(id: navigation.activeHistoryTripID) { reload() }
         .onChange(of: navigation.libraryRevision) { _, _ in reload() }
         .refreshable { reload() }
@@ -647,19 +674,29 @@ private struct TripHistoryDetailView: View {
         }
     }
 
-    private struct MapWaypoints: Identifiable {
-        let id: GeoCoordinate
-        let entries: [TripDetailWaypoint]
+    private func shareTrip() {
+        guard let detail, !isPreparingShare else { return }
+        let waypoints = mapWaypoints
+        let coordinates = routeCoordinates ?? []
+        isPreparingShare = true
+        Task {
+            defer { isPreparingShare = false }
+            do {
+                sharePayload = try await TripSharePayload.make(detail: detail, route: coordinates, stops: waypoints)
+            } catch {
+                shareError = error.localizedDescription
+            }
+        }
     }
 
-    private var mapWaypoints: [MapWaypoints] {
+    private var mapWaypoints: [TripMapWaypoints] {
         // Put dots for repeated visits next to one another so each stays tappable.
         let grouped = Dictionary(grouping: waypoints.filter { entry in
             guard let coordinate = entry.waypoint?.coordinate.clCoordinate else { return false }
             return CLLocationCoordinate2DIsValid(coordinate)
         }) { $0.waypoint?.coordinate }
         return grouped.compactMap { key, entries in
-            key.map { MapWaypoints(id: $0, entries: entries) }
+            key.map { TripMapWaypoints(id: $0, entries: entries) }
         }.sorted { ($0.entries.first?.id ?? 0) < ($1.entries.first?.id ?? 0) }
     }
 
@@ -731,7 +768,8 @@ private struct TripHistoryDetailView: View {
                         HStack(spacing: 0) {
                             ForEach(group.entries) { entry in
                                 Button { onSelect(entry) } label: {
-                                    mapMarker(entry, clustered: group.entries.count > 1)
+                                    tripMapMarker(entry, clustered: group.entries.count > 1,
+                                                  isSelected: selectedWaypointID == entry.id)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(entry.title)
@@ -761,48 +799,16 @@ private struct TripHistoryDetailView: View {
         .background(.bar)
     }
 
-    private func mapMarker(_ entry: TripDetailWaypoint, clustered: Bool) -> some View {
-        let isSelected = selectedWaypointID == entry.id
-        return ZStack {
-            if isSelected {
-                Circle().strokeBorder(.white, lineWidth: 4).frame(width: 25, height: 25)
-                Circle().strokeBorder(Color.primary, lineWidth: 1.5).frame(width: 26, height: 26)
-            }
-            switch entry.kind {
-            case .origin, .destination:
-                Image(systemName: entry.kind == .origin ? "play.fill" : "flag.fill")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 17, height: 17)
-                    .background(.black, in: Circle())
-            case .intermediate:
-                timingDot(entry.timing, size: isSelected ? 13 : 9)
-            }
-        }
-        .frame(width: clustered ? 27 : 36, height: 36)
-        .contentShape(Rectangle())
-    }
-
     private var timingLegend: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 11) { legendEntries }
+            HStack(spacing: 11) { TripTimingLegendEntries() }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), alignment: .leading)], alignment: .leading) {
-                legendEntries
+                TripTimingLegendEntries()
             }
         }
         .font(.caption2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Waypoint timing legend")
-    }
-
-    private var legendEntries: some View {
-        ForEach(TripWaypointTiming.allCases, id: \.self) { timing in
-            HStack(spacing: 4) {
-                timingDot(timing, size: 9)
-                Text(timing.rawValue)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
     }
 
     private func waypointRow(_ entry: TripDetailWaypoint, offset: TimeInterval, isActive: Bool) -> some View {
@@ -818,7 +824,7 @@ private struct TripHistoryDetailView: View {
             }
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                timingDot(timing, size: 10).padding(.top, 5)
+                tripTimingDot(timing, size: 10).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.title).font(.headline).foregroundStyle(.primary)
                     if let visit = entry.visit {
@@ -887,24 +893,6 @@ private struct TripHistoryDetailView: View {
         }
     }
 
-    private func timingDot(_ timing: TripWaypointTiming, size: CGFloat) -> some View {
-        let color: Color
-        switch timing {
-        case .onTime: color = .green
-        case .early: color = .blue
-        case .late: color = .red
-        case .skipped: color = .gray
-        case .unconfirmed: color = .white
-        }
-        return Circle()
-            .fill(color)
-            .overlay {
-                Circle().strokeBorder(timing == .unconfirmed ? Color.secondary : .white, lineWidth: 1)
-            }
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
-    }
-
     private func visitLabel(_ status: String, isActive: Bool) -> String {
         switch status {
         case "skipped": "Skipped"
@@ -951,11 +939,59 @@ private struct TripOutcomeLabel: View {
     }
 }
 
+func tripMapMarker(_ entry: TripDetailWaypoint, clustered: Bool, isSelected: Bool = false) -> some View {
+    ZStack {
+        if isSelected {
+            Circle().strokeBorder(.white, lineWidth: 4).frame(width: 25, height: 25)
+            Circle().strokeBorder(Color.primary, lineWidth: 1.5).frame(width: 26, height: 26)
+        }
+        switch entry.kind {
+        case .origin, .destination:
+            Image(systemName: entry.kind == .origin ? "play.fill" : "flag.fill")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 17, height: 17)
+                .background(.black, in: Circle())
+        case .intermediate:
+            tripTimingDot(entry.timing, size: isSelected ? 13 : 9)
+        }
+    }
+    .frame(width: clustered ? 27 : 36, height: 36)
+    .contentShape(Rectangle())
+}
+
+struct TripTimingLegendEntries: View {
+    var body: some View {
+        ForEach(TripWaypointTiming.allCases, id: \.self) { timing in
+            HStack(spacing: 4) {
+                tripTimingDot(timing, size: 9)
+                Text(timing.rawValue)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+private func tripTimingDot(_ timing: TripWaypointTiming, size: CGFloat) -> some View {
+    let color: Color
+    switch timing {
+    case .onTime: color = .green
+    case .early: color = .blue
+    case .late: color = .red
+    case .skipped: color = .gray
+    case .unconfirmed: color = .white
+    }
+    return Circle().fill(color)
+        .overlay { Circle().strokeBorder(timing == .unconfirmed ? Color.secondary : .white, lineWidth: 1) }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+}
+
 private func tripDuration(from start: Date, to end: Date) -> String {
     tripDuration(end.timeIntervalSince(start))
 }
 
-private func tripDuration(_ duration: TimeInterval) -> String {
+func tripDuration(_ duration: TimeInterval) -> String {
     let seconds = max(0, duration)
     let units: Set<Duration.UnitsFormatStyle.Unit> = seconds < 60 ? [.seconds] : [.hours, .minutes]
     return Duration.seconds(seconds).formatted(.units(allowed: units, width: .abbreviated))

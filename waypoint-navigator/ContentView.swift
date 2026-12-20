@@ -115,7 +115,13 @@ struct ContentView: View {
             if state == .arrived || state == .finished { navigation.offerToSaveSpecialDrive() }
         }
         .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
-            if let drive = navigation.activeDrive {
+            if let tripID = navigation.postDriveTripID {
+                NavigationStack {
+                    TripHistoryDetailView(navigation: navigation, id: tripID, onDeletion: {},
+                                          onClose: navigation.closePostDriveSummary)
+                }
+                .interactiveDismissDisabled()
+            } else if let drive = navigation.activeDrive {
                 DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
                            routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
                            navigation: navigation, locationManager: locationManager,

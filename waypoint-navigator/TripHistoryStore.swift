@@ -89,6 +89,10 @@ struct TripHistoryDetail {
     let waypoints: [Waypoint]
     let visits: [Visit]
 
+    var recordedStopCount: Int {
+        visits.count { $0.status == "passed" && $0.observedAt != nil }
+    }
+
     var plannedDuration: TimeInterval? {
         guard waypoints.count >= 2, let first = visits.first, let last = visits.last,
               first.id == 0, last.id == waypoints.count - 1 else { return nil }
@@ -287,17 +291,29 @@ struct TripHistoryStore {
                 SELECT d.* FROM runs d
                 WHERE d.mode = 'live'
                   AND (d.ended_at IS NOT NULL OR (d.last_confirmed_at IS NOT NULL AND d.id IS NOT ?))
-                  AND EXISTS (
-                      SELECT 1 FROM run_visits v
-                      WHERE v.run_id = d.id AND v.status = 'passed' AND v.actual_at IS NOT NULL
-                      LIMIT 1 OFFSET 1
-                  )
+                  AND \(Self.twoRecordedStopsCondition)
                 ORDER BY COALESCE(d.ended_at, d.last_confirmed_at) DESC, d.started_at DESC, d.id DESC LIMIT 1
             ), \(Self.runTimingQuery)
             \(Self.summaryQuery)
             """, [RouteDatabase.text(activeTripID?.uuidString)] + Self.runTimingParameters).first
         return try row.map(summary)
     }
+
+    func hasFinishedTripWithRecordedStops(id: UUID) throws -> Bool {
+        try database.connection().query("""
+            SELECT 1 FROM runs d
+            WHERE d.id = ? AND d.mode = 'live' AND d.ended_at IS NOT NULL
+              AND \(Self.twoRecordedStopsCondition)
+            """, [.text(id.uuidString)]).first != nil
+    }
+
+    private static let twoRecordedStopsCondition = """
+        EXISTS (
+            SELECT 1 FROM run_visits v
+            WHERE v.run_id = d.id AND v.status = 'passed' AND v.actual_at IS NOT NULL
+            LIMIT 1 OFFSET 1
+        )
+        """
 
     func journalMetrics(routeID: UUID?, since: Date?, until: Date? = nil,
                         status: TripHistoryStatus?, activeTripID: UUID?) throws -> JournalMetrics {

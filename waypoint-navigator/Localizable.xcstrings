@@ -918,28 +918,6 @@
         }
       }
     },
-    "Allow Always Location Access" : {
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toujours autoriser l’accès à la localisation"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "永遠允許取用位置"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "永遠允許取用位置"
-          }
-        }
-      }
-    },
     "Allow Location" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -992,28 +970,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ordre alphabétique"
-          }
-        }
-      }
-    },
-    "Always location access lets Stops Along track your active drive, update the CarPlay Live Activity, and play stop announcements while the app is in the background or your device is locked." : {
-      "localizations" : {
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’accès permanent à la localisation permet à Arrêts en chemin de suivre votre trajet en cours, de mettre à jour l’activité en direct dans CarPlay et de diffuser les annonces d’arrêt lorsque l’app est en arrière-plan ou que votre appareil est verrouillé."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
-          }
-        },
-        "zh-HK" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「永遠」定位權限可讓站站行在程式於背景執行或裝置鎖定時，持續追蹤行程、更新 CarPlay 即時動態及播放報站。"
           }
         }
       }
@@ -1766,7 +1722,14 @@
       }
     },
     "Clear filters" : {
-
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer les filtres"
+          }
+        }
+      }
     },
     "Clear number" : {
 
@@ -1950,6 +1913,28 @@
     },
     "Could not save stop names" : {
 
+    },
+    "Could not share trip" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de partager le trajet"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法分享行程"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法分享行程"
+          }
+        }
+      }
     },
     "Create a Branch" : {
 
@@ -3061,6 +3046,50 @@
         }
       }
     },
+    "I have just driven on Route %@ for %@ mins, making %@ stops with an on-time performance of %@. Drive your transit route with Stops Along! %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je viens de conduire sur la ligne %1$@ pendant %2$@ min, en desservant %3$@ arrêts avec un taux de ponctualité de %4$@. Conduisez votre ligne avec Arrêts en chemin ! %5$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我剛駕駛了 %1$@ 號路線 %2$@ 分鐘，停靠 %3$@ 個站，準時率為 %4$@。用站站行駕駛你的公共交通路線！%5$@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我剛駕駛了 %1$@ 號路線 %2$@ 分鐘，停靠 %3$@ 個站，準時率為 %4$@。用站站行駕駛你的公共交通路線！%5$@"
+          }
+        }
+      }
+    },
+    "I have just driven on Route %@ for %@ mins, making %@ stops. Drive your transit route with Stops Along! %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je viens de conduire sur la ligne %1$@ pendant %2$@ min, en desservant %3$@ arrêts. Conduisez votre ligne avec Arrêts en chemin ! %4$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我剛駕駛了 %1$@ 號路線 %2$@ 分鐘，停靠 %3$@ 個站。用站站行駕駛你的公共交通路線！%4$@"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我剛駕駛了 %1$@ 號路線 %2$@ 分鐘，停靠 %3$@ 個站。用站站行駕駛你的公共交通路線！%4$@"
+          }
+        }
+      }
+    },
     "Include %@ in each language. The app fills it in during the drive." : {
 
     },
@@ -3807,6 +3836,28 @@
     "No recorded visits" : {
 
     },
+    "No route map is available for this trip." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune carte n’est disponible pour ce trajet."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這段行程沒有可用的路線地圖。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這段行程沒有可用的路線地圖。"
+          }
+        }
+      }
+    },
     "No routes start nearby." : {
       "localizations" : {
         "fr" : {
@@ -3892,6 +3943,7 @@
 
     },
     "Not Now" : {
+      "extractionState" : "stale",
       "localizations" : {
         "fr" : {
           "stringUnit" : {
@@ -4382,6 +4434,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在準備車站庫…"
+          }
+        }
+      }
+    },
+    "Preparing trip image" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation de l’image du trajet"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在製作行程圖片"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在製作行程圖片"
           }
         }
       }
@@ -5038,6 +5112,28 @@
     "Settings" : {
 
     },
+    "Share Trip" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager le trajet"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享行程"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享行程"
+          }
+        }
+      }
+    },
     "Shared by saved routes that use this stop." : {
 
     },
@@ -5275,6 +5371,28 @@
     "Stops from shared routes will appear here." : {
 
     },
+    "Stops served" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêts desservis"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停站數目"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停站數目"
+          }
+        }
+      }
+    },
     "Storage" : {
 
     },
@@ -5358,6 +5476,28 @@
     },
     "The refined route will open in the Route Editor. Saved routes and any drive already in progress are kept." : {
 
+    },
+    "The trip image could not be created." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer l’image du trajet."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法製作行程圖片。"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法製作行程圖片。"
+          }
+        }
+      }
     },
     "This removes downloaded OpenStreetMap data. Nearby downloads will resume the next time you open the app." : {
 
@@ -5458,6 +5598,28 @@
     },
     "Trip Details" : {
 
+    },
+    "Trip duration" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durée du trajet"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行程時間"
+          }
+        },
+        "zh-HK" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行程時間"
+          }
+        }
+      }
     },
     "Trip History" : {
 

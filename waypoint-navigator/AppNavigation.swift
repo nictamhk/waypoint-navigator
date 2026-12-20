@@ -113,6 +113,7 @@ final class AppNavigation {
     private(set) var plannerDeparture: PlannerDeparture?
     var librarySection: LibrarySection = .routes
     var showsDrive = false
+    private(set) var postDriveTripID: UUID?
     private(set) var isDriveCoverOpen = false
     private(set) var specialSaveOffer: SpecialRouteSaveRequest?
     private(set) var specialSaveRequest: SpecialRouteSaveRequest?
@@ -539,6 +540,16 @@ final class AppNavigation {
     func showHomeDuringDrive() {
         if activeDrive?.session.state == .arrived { activeDrive?.session.stopDrive() }
         tab = .home
+        if isDriveCoverOpen, let session = activeDrive?.session, !session.isDriving,
+           let id = session.lastHistoryTripID,
+           (try? TripHistoryStore.local.hasFinishedTripWithRecordedStops(id: id)) == true {
+            postDriveTripID = id
+            return
+        }
+        showsDrive = false
+    }
+
+    func closePostDriveSummary() {
         showsDrive = false
     }
 
@@ -563,6 +574,7 @@ final class AppNavigation {
 
     func driveViewDismissed() {
         isDriveCoverOpen = false
+        postDriveTripID = nil
         if activeDrive?.session.state == .arrived || activeDrive?.session.state == .finished {
             offerToSaveSpecialDrive()
         }
@@ -587,7 +599,7 @@ final class AppNavigation {
         guard save else { return }
         if isDriveCoverOpen {
             saveAfterDriveDismissal = request
-            showsDrive = false
+            showHomeDuringDrive()
         } else {
             specialSaveRequest = request
         }

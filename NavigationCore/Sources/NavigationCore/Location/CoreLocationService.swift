@@ -116,6 +116,12 @@ public final class CoreLocationService: NSObject, CLLocationManagerDelegate, Loc
     private func stopIfIdle() {
         guard fixContinuations.isEmpty, isUpdating else { return }
         manager.stopUpdatingLocation()
+        #if os(iOS)
+        if manager.allowsBackgroundLocationUpdates {
+            manager.allowsBackgroundLocationUpdates = false
+            manager.showsBackgroundLocationIndicator = false
+        }
+        #endif
         isUpdating = false
     }
 
