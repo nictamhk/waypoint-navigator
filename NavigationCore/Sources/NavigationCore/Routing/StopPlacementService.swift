@@ -630,7 +630,7 @@ public enum StopPlacementService {
         clean(feature.name)
     }
 
-    /// Descriptive names take precedence over an exit number, with localized fallbacks.
+    /// Use the same sign formatting for parsed and legacy exit features.
     private static func exitLabels(_ feature: StopFeature) -> (name: String, detail: String?, names: [String: String])? {
         guard let label = HighwayExitNaming.label(name: feature.name, detail: feature.detail,
                                                   ref: feature.ref, names: feature.names) else { return nil }

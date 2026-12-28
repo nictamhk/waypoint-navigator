@@ -11,9 +11,9 @@ struct TripHistoryView: View {
 
         var title: String {
             switch self {
-            case .all: return "Any date"
-            case .week: return "Past 7 days"
-            case .month: return "Past 30 days"
+            case .all: return String(localized: "Any date")
+            case .week: return String(localized: "Past 7 days")
+            case .month: return String(localized: "Past 30 days")
             case .custom(let range):
                 let formatter = DateIntervalFormatter()
                 formatter.dateStyle = .medium
@@ -54,6 +54,7 @@ struct TripHistoryView: View {
 
     let navigation: AppNavigation
     private let requestedRoute: TripHistoryRoute?
+    private var journalTiming = JournalTimingPreferences()
     @State private var tripPath: [UUID]
     @State private var filters: Filters
     @State private var routes: [TripHistoryRoute] = []
@@ -96,6 +97,7 @@ struct TripHistoryView: View {
                 TripHistoryDetailView(navigation: navigation, id: id, onDeletion: reload)
             }
             .task(id: filters) { reload() }
+            .onChange(of: journalTiming.window) { _, _ in reload() }
             .onChange(of: navigation.activeHistoryTripID) { _, _ in reload() }
             .onChange(of: navigation.libraryRevision) { _, _ in reload() }
             .sheet(isPresented: $showsCustomDates) {
@@ -181,6 +183,7 @@ struct TripHistoryView: View {
 
     private var metricsGrid: some View {
         let delay = ScheduleDeviationStyle(seconds: metrics?.accumulatedDelay)
+        let window = journalTiming.window
         let performance = performanceColors
         let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         return LazyVGrid(columns: columns, spacing: 8) {
@@ -189,7 +192,7 @@ struct TripHistoryView: View {
             } ?? Text("—"))
             metric("Time Driven", value: Text(metrics.map { tripDuration($0.elapsedDuration) } ?? "—"))
             metric("On-Time Performance", value: Text(formattedPerformance(metrics?.onTimePerformance)),
-                   note: Text("Within ±\(JournalMetrics.onTimeWindowMinutes) min"),
+                   note: Text("\(window.earlyMinutes) min early to \(window.lateMinutes) min late"),
                    foreground: performance.foreground, background: performance.background)
             metric("Accumulated Delay", value: Text(delay.label), note: Text("Last timed stop per trip"),
                    foreground: delay.foreground, background: delay.background)
@@ -235,19 +238,19 @@ struct TripHistoryView: View {
             }
             .accessibilityLabel("Date filter")
             .accessibilityValue(filters.period.title)
-            filterMenu(filters.status?.rawValue ?? "Any outcome", active: filters.status != nil) {
+            filterMenu(filters.status?.localizedTitle ?? String(localized: "Any outcome"), active: filters.status != nil) {
                 Picker("Outcome", selection: $filters.status) {
                     Text("Any outcome").tag(nil as TripHistoryStatus?)
-                    ForEach(TripHistoryStatus.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                    ForEach(TripHistoryStatus.allCases) { Text($0.localizedTitle).tag(Optional($0)) }
                 }
             }
             .accessibilityLabel("Outcome filter")
-            .accessibilityValue(filters.status?.rawValue ?? "Any outcome")
+            .accessibilityValue(filters.status?.localizedTitle ?? String(localized: "Any outcome"))
         }
     }
 
     private var dateFilterTitle: String {
-        if case .custom = filters.period { return "Custom dates" }
+        if case .custom = filters.period { return String(localized: "Custom dates") }
         return filters.period.title
     }
 
@@ -263,7 +266,7 @@ struct TripHistoryView: View {
             filterChip(active: filters.routeID != nil) {
                 if let route = selectedRoute {
                     RouteNumberChip(number: route.number, color: route.color, compact: true)
-                    Text(route.name.isEmpty ? "Unnamed route" : route.name)
+                    Text(route.name.isEmpty ? String(localized: "Unnamed route") : route.name)
                 } else {
                     Text("All routes")
                 }
@@ -328,7 +331,7 @@ struct TripHistoryView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 if !trip.number.isEmpty { RouteNumberChip(number: trip.number, color: trip.color) }
-                Text(trip.name.isEmpty ? trip.destination ?? "Drive" : trip.name)
+                Text(trip.name.isEmpty ? trip.destination ?? String(localized: "Drive") : trip.name)
                     .font(.headline)
             }
             if let destination = trip.destination, !trip.name.isEmpty, destination != trip.name {
@@ -379,7 +382,8 @@ struct TripHistoryView: View {
         defer { loaded = true }
         metrics = try? TripHistoryStore.local.journalMetrics(routeID: filters.routeID, since: filters.period.start,
                                                               until: filters.period.endExclusive,
-                                                              status: filters.status, activeTripID: navigation.activeHistoryTripID)
+                                                              status: filters.status, activeTripID: navigation.activeHistoryTripID,
+                                                              onTimeWindow: journalTiming.window)
         let selected = routes.first { $0.id == filters.routeID }
         do {
             routes = try TripHistoryStore.local.routes()
@@ -398,7 +402,7 @@ struct TripHistoryView: View {
             let page = try TripHistoryStore.local.trips(routeID: filters.routeID, since: filters.period.start,
                                                         until: filters.period.endExclusive,
                                                         status: filters.status, activeTripID: navigation.activeHistoryTripID,
-                                                        after: trip)
+                                                        after: trip, onTimeWindow: journalTiming.window)
             hasMore = page.count > TripHistoryStore.pageSize
             trips.append(contentsOf: page.prefix(TripHistoryStore.pageSize))
         } catch {
@@ -438,7 +442,7 @@ private struct JournalRouteFilter: View {
                 if let route {
                     RouteNumberChip(number: route.number, color: route.color, compact: true)
                         .layoutPriority(1)
-                    Text(route.name.isEmpty ? "Unnamed route" : route.name)
+                    Text(route.name.isEmpty ? String(localized: "Unnamed route") : route.name)
                 } else {
                     Text("All routes")
                 }
@@ -556,9 +560,9 @@ struct TripDetailWaypoint: Identifiable {
     var title: String {
         if let name = visit?.name ?? waypoint?.name.historyDisplayName, !name.isEmpty { return name }
         switch kind {
-        case .origin: return "Origin"
-        case .destination: return "Destination"
-        case .intermediate: return "Waypoint \(id + 1)"
+        case .origin: return String(localized: "Origin")
+        case .destination: return String(localized: "Destination")
+        case .intermediate: return String(localized: "Waypoint \(id + 1)")
         }
     }
 
@@ -574,7 +578,8 @@ struct TripHistoryDetailView: View {
     let navigation: AppNavigation
     let id: UUID
     let onDeletion: () -> Void
-    var onClose: (() -> Void)? = nil
+    let onClose: (() -> Void)?
+    private var journalTiming = JournalTimingPreferences()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -590,6 +595,14 @@ struct TripHistoryDetailView: View {
     @State private var isPreparingShare = false
     @State private var sharePayload: TripSharePayload?
     @State private var shareError: String?
+
+    init(navigation: AppNavigation, id: UUID, onDeletion: @escaping () -> Void,
+         onClose: (() -> Void)? = nil) {
+        self.navigation = navigation
+        self.id = id
+        self.onDeletion = onDeletion
+        self.onClose = onClose
+    }
 
     var body: some View {
         ScrollViewReader { timeline in
@@ -657,6 +670,7 @@ struct TripHistoryDetailView: View {
             Text(shareError ?? "")
         }
         .task(id: navigation.activeHistoryTripID) { reload() }
+        .onChange(of: journalTiming.window) { _, _ in reload() }
         .onChange(of: navigation.libraryRevision) { _, _ in reload() }
         .refreshable { reload() }
     }
@@ -702,7 +716,7 @@ struct TripHistoryDetailView: View {
 
     private func reload() {
         do {
-            detail = try TripHistoryStore.local.detail(id: id)
+            detail = try TripHistoryStore.local.detail(id: id, onTimeWindow: journalTiming.window)
             loadError = nil
             if routeCoordinates == nil { loadMap() }
         } catch {
@@ -717,7 +731,7 @@ struct TripHistoryDetailView: View {
         return Section {
             HStack {
                 if !trip.number.isEmpty { RouteNumberChip(number: trip.number, color: trip.color) }
-                Text(trip.name.isEmpty ? "Drive" : trip.name)
+                Text(trip.name.isEmpty ? String(localized: "Drive") : trip.name)
                     .font(.headline)
             }
             if let destination { LabeledContent("Direction", value: destination) }
@@ -773,7 +787,7 @@ struct TripHistoryDetailView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(entry.title)
-                                .accessibilityValue(entry.timing.rawValue)
+                                .accessibilityValue(entry.timing.localizedTitle)
                                 .accessibilityAddTraits(selectedWaypointID == entry.id ? .isSelected : [])
                             }
                         }
@@ -895,27 +909,27 @@ struct TripHistoryDetailView: View {
 
     private func visitLabel(_ status: String, isActive: Bool) -> String {
         switch status {
-        case "skipped": "Skipped"
-        case "not_reached": "Not reached"
-        case "pending" where isActive: "Pending"
-        default: "Unconfirmed"
+        case "skipped": String(localized: "Skipped")
+        case "not_reached": String(localized: "Not reached")
+        case "pending" where isActive: String(localized: "Pending")
+        default: String(localized: "Unconfirmed")
         }
     }
 
     private func interruptionReason(_ reason: String?) -> String? {
         switch reason {
-        case "location_denied": "Location permission was denied."
-        case "location_unavailable": "Location was unavailable."
-        case "location_stream_ended": "Location updates ended."
+        case "location_denied": String(localized: "Location permission was denied.")
+        case "location_unavailable": String(localized: "Location was unavailable.")
+        case "location_stream_ended": String(localized: "Location updates ended.")
         default: nil
         }
     }
 
     private func scheduleDifference(_ seconds: TimeInterval) -> String {
         let minutes = (abs(seconds) / 60).rounded()
-        guard minutes >= 1 else { return "On time" }
+        guard minutes >= 1 else { return String(localized: "On time") }
         let duration = Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
-        return seconds > 0 ? "\(duration) late" : "\(duration) early"
+        return seconds > 0 ? String(localized: "\(duration) late") : String(localized: "\(duration) early")
     }
 }
 
@@ -933,7 +947,7 @@ private struct TripOutcomeLabel: View {
     }
 
     var body: some View {
-        Label(status.rawValue, systemImage: icon)
+        Label(status.localizedTitle, systemImage: icon)
             .font(.subheadline.weight(.medium))
             .foregroundStyle(status == .completed ? Color.green : Color.secondary)
     }
@@ -965,7 +979,7 @@ struct TripTimingLegendEntries: View {
         ForEach(TripWaypointTiming.allCases, id: \.self) { timing in
             HStack(spacing: 4) {
                 tripTimingDot(timing, size: 9)
-                Text(timing.rawValue)
+                Text(timing.localizedTitle)
             }
             .fixedSize(horizontal: true, vertical: false)
         }

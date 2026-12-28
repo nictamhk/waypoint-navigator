@@ -356,16 +356,14 @@ struct TransitEmployeeBadge: View {
                 }
                 .font(.title2.bold())
                 Text("Driver").font(.caption).textCase(.uppercase)
-                if let statistics {
-                    let hours = Measurement(value: statistics.duration / 3_600, unit: UnitDuration.hours)
-                        .formatted(.measurement(width: .wide, usage: .asProvided,
-                                                numberFormatStyle: .number.precision(.fractionLength(0...1))))
-                    let lines = String(localized: "\(statistics.lines) lines")
-                    let stops = String(localized: "\(statistics.stops) stops")
-                    Text("Driven \(hours) | Served \(lines), \(stops)")
+                if allowsEditing {
+                    let hours = statistics.map { ($0.duration / 3_600).formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
+                    let stops = statistics?.stops.formatted() ?? "—"
+                    let routes = statistics?.lines.formatted() ?? "—"
+                    Text("\(hours) hours driven | \(stops) stops and \(routes) routes served")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.white.opacity(0.9))
-                    if !statistics.frequentLines.isEmpty {
+                    if let statistics, !statistics.frequentLines.isEmpty {
                         RouteChipRows {
                             ForEach(statistics.frequentLines) { line in
                                 RouteNumberChip(number: line.number, color: line.color, compact: true)
@@ -409,20 +407,6 @@ private struct BadgeNameField: View {
             .submitLabel(.done)
             .tint(.white)
             .focused($focused)
-            .padding(.trailing, 24)
-            .overlay(alignment: .trailing) {
-                Button {
-                    focused = true
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .frame(width: 22, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHidden(true)
-            }
             .onSubmit {
                 saveDraft()
                 focused = false

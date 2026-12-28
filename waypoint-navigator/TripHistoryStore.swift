@@ -39,6 +39,7 @@ enum TripHistoryStatus: String, CaseIterable, Identifiable {
     case endNotRecorded = "End not recorded"
 
     var id: Self { self }
+    var localizedTitle: String { String(localized: String.LocalizationValue(rawValue)) }
 
     init(endedAt: Date?, reason: String?, isActive: Bool) {
         if endedAt == nil {
@@ -112,6 +113,8 @@ enum TripWaypointTiming: String, CaseIterable {
     case skipped = "Skipped"
     case unconfirmed = "No timing"
 
+    var localizedTitle: String { String(localized: String.LocalizationValue(rawValue)) }
+
     init(visit: TripHistoryDetail.Visit?) {
         switch visit?.status {
         case "skipped":
@@ -135,9 +138,14 @@ struct RouteTravelStatistics {
     let lastTravelledAt: Date
 }
 
-struct JournalMetrics {
-    static let onTimeWindowMinutes = 1
+struct JournalOnTimeWindow: Equatable {
+    static let standard = Self(earlyMinutes: 1, lateMinutes: 5)
 
+    let earlyMinutes: Int
+    let lateMinutes: Int
+}
+
+struct JournalMetrics {
     enum PerformanceBand: Equatable {
         case low, moderate, good, excellent
     }
@@ -204,7 +212,10 @@ struct TripHistoryStore {
             ), totals AS (
                 SELECT TOTAL(CASE WHEN recorded_until >= started_at THEN recorded_until - started_at END) AS duration,
                        COUNT(DISTINCT line COLLATE NOCASE) AS lines,
-                       (SELECT COUNT(*) FROM run_visits v JOIN drives d ON d.id = v.run_id WHERE v.status = 'passed') AS stops
+                       (SELECT COUNT(DISTINCT COALESCE('stop:' || v.stop_identity_id,
+                                                      'location:' || v.location_id, 'visit:' || v.visit_id))
+                        FROM run_visits v JOIN runs run ON run.id = v.run_id
+                        WHERE run.mode = 'live' AND v.status = 'passed' AND v.actual_at IS NOT NULL) AS stops
                 FROM drives
             ), ranked AS (
                 SELECT line, red, green, blue, alpha,
@@ -264,7 +275,7 @@ struct TripHistoryStore {
     }
 
     func trips(routeID: UUID?, since: Date?, until: Date? = nil, status: TripHistoryStatus?, activeTripID: UUID?,
-               after trip: TripHistorySummary?) throws -> [TripHistorySummary] {
+               after trip: TripHistorySummary?, onTimeWindow: JournalOnTimeWindow = .standard) throws -> [TripHistorySummary] {
         var (conditions, values) = runFilter(routeID: routeID, since: since, until: until, status: status, activeTripID: activeTripID)
         if let trip {
             conditions.append("(d.started_at, d.id) < (?, ?)")
@@ -282,7 +293,7 @@ struct TripHistoryStore {
             ), \(Self.runTimingQuery)
             \(Self.summaryQuery) ORDER BY d.started_at DESC, d.id DESC
             """
-        return try database.connection().query(sql, values + Self.runTimingParameters).map(summary)
+        return try database.connection().query(sql, values + Self.runTimingParameters(onTimeWindow)).map(summary)
     }
 
     func latestRecordedDrive(activeTripID: UUID?) throws -> TripHistorySummary? {
@@ -295,7 +306,7 @@ struct TripHistoryStore {
                 ORDER BY COALESCE(d.ended_at, d.last_confirmed_at) DESC, d.started_at DESC, d.id DESC LIMIT 1
             ), \(Self.runTimingQuery)
             \(Self.summaryQuery)
-            """, [RouteDatabase.text(activeTripID?.uuidString)] + Self.runTimingParameters).first
+            """, [RouteDatabase.text(activeTripID?.uuidString)] + Self.runTimingParameters(.standard)).first
         return try row.map(summary)
     }
 
@@ -316,7 +327,8 @@ struct TripHistoryStore {
         """
 
     func journalMetrics(routeID: UUID?, since: Date?, until: Date? = nil,
-                        status: TripHistoryStatus?, activeTripID: UUID?) throws -> JournalMetrics {
+                        status: TripHistoryStatus?, activeTripID: UUID?,
+                        onTimeWindow: JournalOnTimeWindow = .standard) throws -> JournalMetrics {
         let (conditions, values) = runFilter(routeID: routeID, since: since, until: until, status: status, activeTripID: activeTripID)
         let row = try database.connection().query("""
             WITH selected_runs AS (
@@ -332,7 +344,7 @@ struct TripHistoryStore {
                 FROM run_timing
             )
             SELECT distance, elapsed, timed, on_time, delay FROM trip_totals CROSS JOIN stop_totals
-            """, values + Self.runTimingParameters).first
+            """, values + Self.runTimingParameters(onTimeWindow)).first
         guard let row, let distance = row[0].double, let elapsed = row[1].double,
               let timed = row[2].int, let onTime = row[3].int else { throw Self.invalidRecord }
         return JournalMetrics(plannedDistance: distance, elapsedDuration: elapsed,
@@ -372,7 +384,7 @@ struct TripHistoryStore {
         return (conditions, values)
     }
 
-    func detail(id: UUID) throws -> TripHistoryDetail {
+    func detail(id: UUID, onTimeWindow: JournalOnTimeWindow = .standard) throws -> TripHistoryDetail {
         let db = try database.connection()
         let key = [SQLiteDatabase.Value.text(id.uuidString)]
         return try db.transaction(writing: false) {
@@ -380,7 +392,7 @@ struct TripHistoryStore {
                       WITH selected_runs AS (SELECT * FROM runs WHERE id = ? AND mode = 'live'),
                            \(Self.runTimingQuery)
                       \(Self.summaryQuery)
-                      """, key + Self.runTimingParameters).first,
+                      """, key + Self.runTimingParameters(onTimeWindow)).first,
                   let data = try db.query("""
                       SELECT p.snapshot FROM runs d JOIN navigation_plans p ON p.id = d.plan_id WHERE d.id = ?
                       """, key).first?.first?.data else { throw Self.invalidRecord }
@@ -448,10 +460,9 @@ struct TripHistoryStore {
 
     private static let timedVisitCondition = "v.status = 'passed' AND v.actual_at IS NOT NULL AND ABS(v.delay_s) <= ?"
 
-    private static var runTimingParameters: [SQLiteDatabase.Value] {
-        // A delay displayed as one minute rounds from anything below 90 seconds in either direction.
-        let onTimeLimit = (Double(JournalMetrics.onTimeWindowMinutes) + 0.5) * 60
-        return [.real(.greatestFiniteMagnitude), .real(onTimeLimit)]
+    private static func runTimingParameters(_ window: JournalOnTimeWindow) -> [SQLiteDatabase.Value] {
+        [.real(.greatestFiniteMagnitude), .real(-60 * Double(max(0, window.earlyMinutes))),
+         .real(60 * Double(max(0, window.lateMinutes)))]
     }
 
     private static let runTimingQuery = """
@@ -460,7 +471,7 @@ struct TripHistoryStore {
             FROM selected_runs d JOIN run_visits v ON v.run_id = d.id
             WHERE \(timedVisitCondition)
         ), run_timing AS (
-            SELECT run_id, COUNT(*) AS timed_stops, COUNT(CASE WHEN ABS(delay_s) < ? THEN 1 END) AS on_time_stops,
+            SELECT run_id, COUNT(*) AS timed_stops, COUNT(CASE WHEN delay_s BETWEEN ? AND ? THEN 1 END) AS on_time_stops,
                    MAX(CASE WHEN stop_rank = 1 THEN delay_s END) AS last_stop_delay
             FROM timed_visits GROUP BY run_id
         )

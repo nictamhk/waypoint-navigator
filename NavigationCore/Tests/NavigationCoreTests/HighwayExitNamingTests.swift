@@ -2,20 +2,46 @@ import XCTest
 @testable import NavigationCore
 
 final class HighwayExitNamingTests: XCTestCase {
-    func testDescriptiveNamesExcludeExitNumberButKeepConnectingHighway() throws {
+    func testExplicitExitNumberAndConnectingHighway() throws {
         let label = try XCTUnwrap(HighwayExitNaming.label(tags: [
             "ref": "127", "destination:street:en": "Woodroffe Avenue",
             "destination:street:fr": "avenue Woodroffe", "destination:ref": "16"
         ], direction: "forward"))
-        XCTAssertEqual(label.names["en"], "Woodroffe Avenue · 16")
-        XCTAssertEqual(label.names["fr"], "avenue Woodroffe · 16")
-        XCTAssertFalse(label.title.contains("127"))
+        XCTAssertEqual(label.names["en"], "Exit 127: Woodroffe Avenue - 16")
+        XCTAssertEqual(label.names["fr"], "Sortie 127 : avenue Woodroffe - 16")
+    }
+
+    func testBilingualSignAndLocalizedExitNumber() throws {
+        let label = try XCTUnwrap(HighwayExitNaming.label(tags: [
+            "destination:ref": "16", "destination:street": "Woodroffe Avenue; Avenue Woodroffe",
+            "destination": "Nepean"
+        ]))
+        XCTAssertEqual(label.title, "Exit 16: Woodroffe Avenue - Nepean")
+        XCTAssertEqual(label.names["fr"], "Sortie 16 : avenue Woodroffe - Nepean")
+        XCTAssertEqual(label.names["yue"], "16號出口：Woodroffe Avenue - Nepean")
+    }
+
+    func testEachStreetUsesCurrentPreferenceAndPreservesOverrides() throws {
+        let label = try XCTUnwrap(HighwayExitNaming.label(tags: [
+            "junction:ref": "16", "destination:street": "Pinecrest Road; Greenbank Road", "destination": "Nepean"
+        ]))
+        var names = LocalizedText(label.names)
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "fr"),
+                       "Sortie 16 : ch Pinecrest; ch Greenbank - Nepean")
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "fr", translates: false),
+                       "Sortie 16 : Pinecrest Road; Greenbank Road - Nepean")
+        XCTAssertEqual(StreetNameNormalizer.spokenName(names, language: "fr").first?.text,
+                       "Sortie 16 : Chemin Pinecrest; Chemin Greenbank - Nepean")
+        names.values["fr"] = "Mon arrêt"
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "fr", translates: false), "Mon arrêt")
     }
 
     func testExitNumberFallbackIsBilingual() throws {
         let label = try XCTUnwrap(HighwayExitNaming.label(tags: ["ref": "127A"]))
         XCTAssertEqual(label.names["en"], "Exit 127A")
         XCTAssertEqual(label.names["fr"], "Sortie 127A")
+        XCTAssertEqual(label.names["yue"], "127A號出口")
+        XCTAssertEqual(StreetNameNormalizer.displayName(LocalizedText(label.names), language: "zh-Hant"), "127A號出口")
         XCTAssertTrue(label.isExitNumberOnly)
     }
 
@@ -23,17 +49,17 @@ final class HighwayExitNamingTests: XCTestCase {
         let tags = ["destination:lanes:forward": "Ottawa;Ottawa|Kanata",
                     "destination:lanes:backward": "Montréal", "ref": "42"]
         XCTAssertEqual(HighwayExitNaming.label(tags: tags, direction: "forward")?.title,
-                       "Ottawa · Kanata")
+                       "Exit 42: Ottawa · Kanata")
         XCTAssertEqual(HighwayExitNaming.label(tags: tags, direction: "backward")?.title,
-                       "Montréal")
+                       "Exit 42: Montréal")
     }
 
-    func testNamedJunctionTakesPriorityOverRef() throws {
+    func testNamedJunctionRetainsItsNameAfterRef() throws {
         let label = try XCTUnwrap(HighwayExitNaming.label(tags: [
             "ref": "12", "name:en": "West Interchange", "name:fr": "Échangeur Ouest"
         ]))
-        XCTAssertEqual(label.names["en"], "West Interchange")
-        XCTAssertEqual(label.names["fr"], "Échangeur Ouest")
+        XCTAssertEqual(label.names["en"], "Exit 12: West Interchange")
+        XCTAssertEqual(label.names["fr"], "Sortie 12 : Échangeur Ouest")
     }
 
     func testOnlyDirectionalExitRampsAndDescriptiveLabelsAreSelected() throws {
@@ -63,7 +89,7 @@ final class HighwayExitNamingTests: XCTestCase {
                                       "destination:backward": "Correct Reverse Way"]),
             way(3, [route[1], east], ["highway": "motorway_link",
                                       "destination:street:en": "Main Street",
-                                      "destination:street:fr": "rue Main", "junction:ref": "12"]),
+                                      "destination:street:fr": "rue Main"]),
             ["type": "node", "id": 4, "lat": route[1].latitude, "lon": route[1].longitude,
              "tags": ["highway": "motorway_junction", "ref": "12"]],
             way(5, route, ["highway": "motorway", "oneway": "yes"]),
@@ -77,7 +103,7 @@ final class HighwayExitNamingTests: XCTestCase {
             .features.filter { $0.kind == .highwayExit }
         XCTAssertEqual(Set(exits.map(\.id)), Set(["way/2", "way/3"]))
         let main = try XCTUnwrap(exits.first { $0.id == "way/3" })
-        XCTAssertEqual(main.names["en"], "Main Street")
-        XCTAssertEqual(main.names["fr"], "rue Main")
+        XCTAssertEqual(main.names["en"], "Exit 12: Main Street")
+        XCTAssertEqual(main.names["fr"], "Sortie 12 : rue Main")
     }
 }

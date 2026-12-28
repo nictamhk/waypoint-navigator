@@ -739,6 +739,7 @@ public struct OSMFeatureProvider: Sendable {
         // Build a junction index before processing links (Overpass ordering is not guaranteed).
         // Match shared OSM vertices rather than guessing whether the closest ramp is an exit.
         var mainlineBearings: [VertexKey: [Double]] = [:]
+        var junctionNumbers: [VertexKey: String] = [:]
         var exitCandidates: [VertexKey: (feature: StopFeature, numberOnly: Bool, ramp: Bool)] = [:]
         func registerExit(at vertex: GeoCoordinate, coordinate: GeoCoordinate, id: String,
                           label: HighwayExitNaming.Label, ramp: Bool) {
@@ -756,6 +757,11 @@ public struct OSMFeatureProvider: Sendable {
         }
         if routeAware {
             for item in elements {
+                if let tags = item["tags"] as? [String: String], tags["highway"] == "motorway_junction",
+                   let lat = item["lat"] as? Double, let lon = item["lon"] as? Double,
+                   let number = HighwayExitNaming.junctionNumber(tags) {
+                    junctionNumbers[VertexKey(GeoCoordinate(latitude: lat, longitude: lon))] = number
+                }
                 guard let tags = item["tags"] as? [String: String],
                       tags["highway"] == "motorway" ||
                         (tags["highway"] == "trunk" && tags["expressway"] == "yes"),
@@ -811,7 +817,8 @@ public struct OSMFeatureProvider: Sendable {
                 let backwards = oneway == "-1"
                 let departure = backwards ? coordinates.last! : coordinates.first!
                 guard let projection = departureProjection(departure),
-                      let label = HighwayExitNaming.label(tags: tags, direction: backwards ? "backward" : "forward")
+                      let label = HighwayExitNaming.label(tags: tags, direction: backwards ? "backward" : "forward",
+                                                          junctionNumber: junctionNumbers[VertexKey(departure)])
                 else { continue }
                 registerExit(at: departure, coordinate: projection.snapped, id: "way/\(id)",
                              label: label, ramp: true)

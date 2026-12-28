@@ -31,6 +31,12 @@ struct RouteLibraryView: View {
     private let chipVerticalPadding: CGFloat = 4
 
     private var matchingRoutes: [SavedRoute] { navigation.routes.filter(query.matches) }
+    private var isNumberPadVisible: Bool { query.mode == .number && showsNumberPad }
+    private var noSavedRoutes: some View {
+        ContentUnavailableView("No saved routes", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                               description: Text("Routes you save will appear here."))
+    }
+
     private var isLibraryVisible: Bool {
         navigation.tab == .library && !navigation.showsDrive
     }
@@ -45,14 +51,17 @@ struct RouteLibraryView: View {
             Group {
                 if let loadError = navigation.libraryError {
                     ContentUnavailableView("Library unavailable", systemImage: "exclamationmark.triangle", description: Text(loadError))
-                } else if navigation.routes.isEmpty {
-                    ContentUnavailableView("No saved routes", systemImage: "point.topleft.down.to.point.bottomright.curvepath", description: Text("Routes you save will appear here."))
+                } else if navigation.routes.isEmpty && !isNumberPadVisible {
+                    noSavedRoutes
                 } else {
                     VStack(spacing: 0) {
                         LibrarySearch(routes: navigation.routes, query: $query, showsNumberPad: $showsNumberPad)
                             .padding(.horizontal)
                             .padding(.vertical, 6)
-                        if matchingRoutes.isEmpty {
+                        if navigation.routes.isEmpty {
+                            noSavedRoutes
+                                .frame(maxHeight: .infinity)
+                        } else if matchingRoutes.isEmpty {
                             ContentUnavailableView.search(text: query.mode == .name ? query.name : query.formattedNumber)
                                 .frame(maxHeight: .infinity)
                         } else {
@@ -86,10 +95,10 @@ struct RouteLibraryView: View {
                                 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 routeList
-                                    .frame(minHeight: 80, maxHeight: showsNumberPad && query.mode == .number ? 128 : 270)
+                                    .frame(minHeight: 80, maxHeight: isNumberPadVisible ? 128 : 270)
                             }
                         }
-                        if query.mode == .number, showsNumberPad {
+                        if isNumberPadVisible {
                             LibraryNumberPad(routes: navigation.routes, query: $query) {
                                 showsNumberPad = false
                             }

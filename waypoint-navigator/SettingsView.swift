@@ -2,6 +2,15 @@ import MapKit
 import NavigationCore
 import SwiftUI
 
+struct JournalTimingPreferences: DynamicProperty {
+    @AppStorage("journalOnTimeEarlyMinutes") var earlyMinutes = JournalOnTimeWindow.standard.earlyMinutes
+    @AppStorage("journalOnTimeLateMinutes") var lateMinutes = JournalOnTimeWindow.standard.lateMinutes
+
+    var window: JournalOnTimeWindow {
+        JournalOnTimeWindow(earlyMinutes: max(0, earlyMinutes), lateMinutes: max(0, lateMinutes))
+    }
+}
+
 struct SettingsView: View {
     let isSelected: Bool
     let canRevisitOnboarding: Bool
@@ -9,8 +18,15 @@ struct SettingsView: View {
     @AppStorage(DrivePreferences.driverKey) private var driver = DrivePreferences.defaultDriver
     @AppStorage(DrivePreferences.companyKey) private var company = DrivePreferences.defaultCompany
     @AppStorage(RouteBuilderDefaults.storageKey) private var storedRouteDefaults = Data()
+    private var journalTiming = JournalTimingPreferences()
     @Environment(\.locale) private var locale
     @State private var badgeMetrics: TripHistoryStore.DriverBadgeMetrics?
+
+    init(isSelected: Bool, canRevisitOnboarding: Bool, revisitOnboarding: @escaping () -> Void) {
+        self.isSelected = isSelected
+        self.canRevisitOnboarding = canRevisitOnboarding
+        self.revisitOnboarding = revisitOnboarding
+    }
 
     private var versionLabel: Text {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
@@ -34,20 +50,36 @@ struct SettingsView: View {
                             .toolbar(.visible, for: .navigationBar)
                     }
                 }
-                Section {
-                    NavigationLink {
+                Section("OpenStreetMap") {
+                    NavigationLink("OpenStreetMap Cache") {
                         OSMCacheSettingsView()
                             .toolbar(.visible, for: .navigationBar)
-                    } label: {
-                        Label("OpenStreetMap Cache", systemImage: "externaldrive")
                     }
-                    Button("Revisit Onboarding", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                           action: revisitOnboarding)
+                }
+                Section {
+                    Stepper(value: journalTiming.$earlyMinutes, in: 0...Int.max) {
+                        LabeledContent("Early tolerance") { Text("\(journalTiming.window.earlyMinutes) min") }
+                    }
+                    Stepper(value: journalTiming.$lateMinutes, in: 0...Int.max) {
+                        LabeledContent("Late tolerance") { Text("\(journalTiming.window.lateMinutes) min") }
+                    }
+                } header: {
+                    Text("Metrics")
+                } footer: {
+                    Text("These limits define an on-time stop in Trip Journal.")
+                }
+                Section {
+                    Link("Frequently Asked Questions", destination: URL(string: "https://stopsalong.nictam.com/en/support/")!)
+                    Button("Replay Introduction", action: revisitOnboarding)
                         .disabled(!canRevisitOnboarding)
+                } header: {
+                    Text("FAQ and Support")
                 } footer: {
                     if !canRevisitOnboarding { Text("Finish your current drive to revisit onboarding.") }
                 }
-                Section {
+                Section("About") {
+                    Link("© OpenStreetMap contributors", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                    Link("Apple Maps via MapKit", destination: URL(string: "https://developer.apple.com/maps/")!)
                     versionLabel.foregroundStyle(.secondary)
                 }
             }
@@ -63,7 +95,10 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar(.hidden, for: .navigationBar)
             .task(id: isSelected) {
-                if isSelected { badgeMetrics = try? TripHistoryStore.local.driverBadgeMetrics() }
+                if (isSelected || badgeMetrics == nil),
+                   let statistics = try? TripHistoryStore.local.driverBadgeMetrics() {
+                    badgeMetrics = statistics
+                }
             }
         }
     }
@@ -260,12 +295,12 @@ private struct OSMCacheSettingsView: View {
 
     private func expiry(at date: Date) -> String {
         guard let cache else { return "—" }
-        guard let expiry = cache.nextExpiry else { return "No active cache" }
+        guard let expiry = cache.nextExpiry else { return String(localized: "No active cache") }
         let seconds = expiry.timeIntervalSince(date)
-        guard seconds > 0 else { return "Due now" }
-        if seconds < 86_400 { return "Less than 1 day" }
+        guard seconds > 0 else { return String(localized: "Due now") }
+        if seconds < 86_400 { return String(localized: "Less than 1 day") }
         let days = Int(ceil(seconds / 86_400))
-        return days == 1 ? "In 1 day" : "In \(days) days"
+        return days == 1 ? String(localized: "In 1 day") : String(localized: "In \(days) days")
     }
 }
 
@@ -366,7 +401,7 @@ private struct AnnouncementSettingsView: View {
     private var includesCantonese: Bool { selected.contains(.yue) }
     private var orderSummary: String {
         let effective = DrivePreferences.effectiveOrder(order, languages: selected)
-        return effective == .custom ? selected.map(\.title).joined(separator: " → ") : effective.title
+        return effective == .custom ? selected.map(\.title).joined(separator: " → ") : String(localized: String.LocalizationValue(effective.title))
     }
 
     var body: some View {
@@ -385,7 +420,7 @@ private struct AnnouncementSettingsView: View {
             }
             Section("Automatic Messages") {
                 ForEach(AnnouncementMessage.automatic) { message in
-                    NavigationLink(message.title) { AnnouncementEditor(message: message, includesCantonese: includesCantonese) }
+                    NavigationLink(message.localizedTitle) { AnnouncementEditor(message: message, includesCantonese: includesCantonese) }
                 }
             }
             Section("Driver Presets") {
@@ -514,7 +549,7 @@ private struct PresetTitle: View {
 
     init(message: AnnouncementMessage, number: Int) {
         self.number = number
-        _title = AppStorage(wrappedValue: message.title, message.labelKey)
+        _title = AppStorage(wrappedValue: message.localizedTitle, message.labelKey)
     }
 
     var body: some View { Text("\(number)  \(title)") }
@@ -536,7 +571,7 @@ private struct AnnouncementEditor: View {
     init(message: AnnouncementMessage, includesCantonese: Bool) {
         self.message = message
         self.includesCantonese = includesCantonese
-        _label = State(initialValue: UserDefaults.standard.string(forKey: message.labelKey) ?? message.title)
+        _label = State(initialValue: UserDefaults.standard.string(forKey: message.labelKey) ?? message.localizedTitle)
         _english = State(initialValue: message.template(language: "en"))
         _french = State(initialValue: message.template(language: "fr"))
         _cantonese = State(initialValue: message.template(language: "yue"))
@@ -560,7 +595,7 @@ private struct AnnouncementEditor: View {
     var body: some View {
         Form {
             if isPreset {
-                Section("Button Name") { TextField(message.title, text: $label) }
+                Section("Button Name") { TextField(message.localizedTitle, text: $label) }
             }
             Section {
                 Picker("Language", selection: $language) {
@@ -590,13 +625,13 @@ private struct AnnouncementEditor: View {
             }
             Button("Restore Defaults") {
                 playback.stop()
-                label = message.title
+                label = message.localizedTitle
                 english = message.defaultTemplate(language: "en")
                 french = message.defaultTemplate(language: "fr")
                 if includesCantonese { cantonese = message.defaultTemplate(language: "yue") }
             }
         }
-        .navigationTitle(message.title)
+        .navigationTitle(message.localizedTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -636,8 +671,11 @@ private struct AnnouncementEditor: View {
         }
         if isPreset {
             let name = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-            if name.isEmpty || name == message.title { defaults.removeObject(forKey: message.labelKey) }
-            else { defaults.set(name, forKey: message.labelKey) }
+            if name.isEmpty || name == message.title || name == message.localizedTitle {
+                defaults.removeObject(forKey: message.labelKey)
+            } else {
+                defaults.set(name, forKey: message.labelKey)
+            }
         }
         dismiss()
     }

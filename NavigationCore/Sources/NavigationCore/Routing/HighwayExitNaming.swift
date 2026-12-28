@@ -1,7 +1,5 @@
 import Foundation
 
-/// Formatting for highway stops. OSM destination:ref identifies a connecting road;
-/// junction:ref/ref identifies the exit itself and is only used as a last resort.
 enum HighwayExitNaming {
     struct Label {
         let title: String
@@ -23,9 +21,46 @@ enum HighwayExitNaming {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    static let streetTag = "x-stopsalong-exit-streets"
+
+    // Keep the sign text available so changing the bilingual setting also affects saved stops.
+    private struct Sign: Codable {
+        let prefix: String
+        let streets: [String]
+        let suffix: String
+
+        func render(_ language: String, translates: Bool = true, spoken: Bool = false) -> String {
+            prefix + StreetNameNormalizer.exitStreets(streets, language: language, translates: translates,
+                                                       spoken: spoken) + suffix
+        }
+    }
+
+    static func localizedLabel(_ names: LocalizedText, language: String, translates: Bool, spoken: Bool) -> String? {
+        if language == "zh" || language.hasPrefix("zh-"), names.values[StreetNameNormalizer.featureTag] == "highway-exit" {
+            return names.resolved(preferring: [language, "yue"])
+        }
+        guard !translates || spoken, let data = names.values[streetTag]?.data(using: .utf8),
+              let sign = (try? JSONDecoder().decode([String: Sign].self, from: data))?[language],
+              names.values[language] == sign.render(language) else { return nil }
+        return sign.render(language, translates: translates, spoken: spoken)
+    }
+
+    private static func prefix(_ number: String?, language: String, hasDetail: Bool) -> String {
+        guard let number else { return "" }
+        switch language {
+        case "fr": return "Sortie " + number + (hasDetail ? " : " : "")
+        case "yue": return number + "號出口" + (hasDetail ? "：" : "")
+        default: return "Exit " + number + (hasDetail ? ": " : "")
+        }
+    }
+
+    static func junctionNumber(_ tags: [String: String]) -> String? {
+        clean(tags["junction:ref"]) ?? clean(tags["ref"])
+    }
+
     /// Prefer tags for the actual ramp direction. Never mix forward/backward lane values.
     /// With no directional information (junction nodes), only use undirected values.
-    static func label(tags: [String: String], direction: String? = nil) -> Label? {
+    static func label(tags: [String: String], direction: String? = nil, junctionNumber: String? = nil) -> Label? {
         func localizedKeys(_ base: String, language: String) -> [String] {
             if let direction { return ["\(base):\(direction):\(language)", "\(base):\(language):\(direction)", "\(base):\(language)"] }
             return ["\(base):\(language)"]
@@ -38,45 +73,99 @@ enum HighwayExitNaming {
             keys.append(base)
             return keys.lazy.compactMap { clean(tags[$0]) }.first
         }
-        func destination(_ language: String?) -> String? {
-            let primary = joined(["destination:street", "destination:ref", "destination"].map {
-                value($0, language: language)
-            })
-            if let primary { return primary }
-            if let lanes = joined([value("destination:lanes", language: language)]) { return lanes }
-            return joined([value("exit_to", language: language)])
+        let languages = ["en", "fr", "yue"]
+        func field(_ base: String, _ language: String) -> String? {
+            let codes = language == "yue" ? ["yue", "zh-HK", "zh-Hant", "zh"] : [language]
+            for code in codes where localizedKeys(base, language: code).contains(where: { clean(tags[$0]) != nil }) {
+                if let text = value(base, language: code) { return text }
+            }
+            return value(base, language: nil)
         }
-        let common = destination(nil)
-        func localizedDestination(_ language: String) -> String? {
-            let kinds = ["destination:street", "destination:ref", "destination", "destination:lanes", "exit_to"]
-            guard kinds.contains(where: { base in localizedKeys(base, language: language).contains { clean(tags[$0]) != nil } })
-            else { return nil }
-            return destination(language)
+        func fallback(_ base: String) -> String? {
+            value(base, language: nil) ?? field(base, "en") ?? field(base, "fr") ?? field(base, "yue")
         }
-        let english = localizedDestination("en")
-        let french = localizedDestination("fr")
-        // Localized tags may provide more complete signposts than the untagged data.
-        let titleCandidate = [common, english, french].compactMap { $0 }.enumerated().max {
-            let lhs = $0.element.components(separatedBy: " · ").count
-            let rhs = $1.element.components(separatedBy: " · ").count
-            return lhs == rhs ? $0.offset > $1.offset : lhs < rhs
-        }?.element
-        if let title = titleCandidate {
-            return Label(title: title, names: ["default": title, "en": english, "fr": french].compactMapValues { $0 })
-        }
-        if let title = value("name", language: nil) ?? value("name", language: "en") ?? value("name", language: "fr") {
-            var names = ["default": title]
-            for language in ["en", "fr"] {
+        let connecting = fallback("destination:ref")
+        let explicitNumber = value("junction:ref", language: nil) ?? value("ref", language: nil)
+        let number = explicitNumber ?? junctionNumber ?? connecting
+        let commonStreet = fallback("destination:street")
+        let commonDestination = fallback("destination")
+        let road = connecting == number ? nil : connecting
+        let fallbackKey = ["destination:lanes", "exit_to", "name"].first { fallback($0) != nil }
+        let hasDetail = commonStreet != nil || commonDestination != nil || road != nil || fallbackKey != nil
+        guard hasDetail || explicitNumber != nil || connecting != nil else { return nil }
+        if number == nil, commonStreet == nil {
+            // Keep unnumbered signposts in their original language, favouring the most complete sign.
+            let bases = ["destination", "destination:lanes", "exit_to"]
+            func description(_ language: String?) -> String? {
+                for base in bases {
+                    if let text = joined([value(base, language: language)]) { return text }
+                }
+                return nil
+            }
+            var names: [String: String] = [:]
+            var title = description(nil)
+            for language in languages {
+                let hasTranslation = bases.contains { base in
+                    localizedKeys(base, language: language).contains { clean(tags[$0]) != nil }
+                }
+                guard hasTranslation, let text = description(language) else { continue }
+                names[language] = text
+                if text.components(separatedBy: " · ").count > (title?.components(separatedBy: " · ").count ?? 0) {
+                    title = text
+                }
+            }
+            if let title {
+                names["default"] = title
+                return Label(title: title, names: names)
+            }
+            guard let name = fallback("name") else { return nil }
+            names["default"] = name
+            for language in languages {
                 names[language] = localizedKeys("name", language: language).lazy.compactMap { clean(tags[$0]) }.first
             }
-            return Label(title: title, names: names)
+            return Label(title: name, names: names)
         }
-        guard let ref = clean(tags["junction:ref"]) ?? clean(tags["ref"]) else { return nil }
-        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"], isExitNumberOnly: true)
+
+        var names = [StreetNameNormalizer.featureTag: "highway-exit"]
+        var signs: [String: Sign] = [:]
+        for language in languages {
+            let street = field("destination:street", language) ?? commonStreet
+            let parts = street?.components(separatedBy: CharacterSet(charactersIn: ";|")).compactMap(clean) ?? []
+            let routeRef = road == nil ? nil : field("destination:ref", language) ?? road
+            var detail = joined([routeRef, field("destination", language) ?? commonDestination])
+            if parts.isEmpty, detail == nil, let fallbackKey {
+                let text = field(fallbackKey, language) ?? fallback(fallbackKey)
+                detail = fallbackKey == "name" ? text : joined([text])
+            }
+            let start = prefix(number, language: language, hasDetail: hasDetail)
+            if !parts.isEmpty, language != "yue" {
+                let sign = Sign(prefix: start, streets: parts, suffix: detail.map { " - " + $0 } ?? "")
+                signs[language] = sign
+                names[language] = sign.render(language)
+            } else {
+                let streets = StreetNameNormalizer.exitStreets(parts, language: language, translates: false, spoken: false)
+                names[language] = start + [clean(streets), detail].compactMap { $0 }.joined(separator: " - ")
+            }
+        }
+        if !signs.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(signs) { names[streetTag] = String(decoding: data, as: UTF8.self) }
+        }
+        guard let title = names["en"] else { return nil }
+        names["default"] = title
+        return Label(title: title, names: names, isExitNumberOnly: !hasDetail)
     }
 
     /// Used for synthetic/legacy StopFeatures as well as parsed OSM features.
     static func label(name: String?, detail: String?, ref: String?, names: [String: String]) -> Label? {
+        if let number = clean(ref) {
+            var tags = ["ref": number]
+            tags["destination"] = clean(detail)
+            tags["name"] = clean(name)
+            for language in ["en", "fr", "yue", "zh"] { tags["name:" + language] = names[language] }
+            return label(tags: tags)
+        }
         if let title = clean(detail) ?? clean(name) ?? clean(names["en"]) ?? clean(names["fr"]) {
             // Raw localized feature names must not override destination details.
             let localized = clean(detail) == nil
@@ -84,7 +173,6 @@ enum HighwayExitNaming {
             variants["default"] = title
             return Label(title: title, names: variants)
         }
-        guard let ref = clean(ref) else { return nil }
-        return Label(title: "Exit \(ref)", names: ["default": "Exit \(ref)", "en": "Exit \(ref)", "fr": "Sortie \(ref)"], isExitNumberOnly: true)
+        return nil
     }
 }

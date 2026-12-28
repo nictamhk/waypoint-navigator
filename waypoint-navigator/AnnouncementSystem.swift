@@ -184,7 +184,7 @@ struct AnnouncementContent {
     var spokenRouteNames = LocalizedText()
     var templates: [String: String] = [:]
     var presetLabels: [AnnouncementMessage: String] = [:]
-    var presets: [String] { AnnouncementMessage.presets.map { presetLabels[$0] ?? $0.title } }
+    var presets: [String] { AnnouncementMessage.presets.map { presetLabels[$0] ?? $0.localizedTitle } }
 
     func parts(for kinds: [AnnouncementKind], snapshot: RouteSnapshot, stop: StopPlan?,
                inQuebec: Bool = false) -> [SpeechPart] {
@@ -193,7 +193,8 @@ struct AnnouncementContent {
             let preferred = [voice, language]
             let localized = spokenRouteNames.resolved(preferring: preferred)
                 ?? routeNames.resolved(preferring: preferred) ?? routeName
-            let spokenRouteName = localized.contains("→") ? "" : localized
+            let spokenRouteName = localized.contains("→") ? ""
+                : StreetNameNormalizer.expandingDirections(in: localized, language: language)
             let route = [number, spokenRouteName].filter { !$0.isEmpty }.joined(separator: " ")
             func phrase(_ key: String) -> String { AnnouncementMessage.localized(key, language: language) }
             func name(_ index: Int) -> [StreetNameNormalizer.SpeechName] {

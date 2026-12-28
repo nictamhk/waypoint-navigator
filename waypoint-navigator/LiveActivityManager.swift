@@ -81,6 +81,7 @@ final class LiveActivityManager {
         held = State(status: .gpsUnavailable, updated: date, totalStops: held.totalStops,
                      stopID: held.stopID, occurrence: held.occurrence, nextName: held.nextName,
                      nextNameFrench: held.nextNameFrench, alternateNextNames: held.alternateNextNames,
+                     nextNameLocaleIdentifiers: held.nextNameLocaleIdentifiers,
                      nextNameIndex: held.nextNameIndex, connectingRoutes: held.connectingRoutes,
                      lastDestinationArrival: held.destinationArrival ?? held.lastDestinationArrival,
                      destinationTimeZoneIdentifier: held.destinationTimeZoneIdentifier,

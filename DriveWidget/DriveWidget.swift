@@ -24,7 +24,7 @@ struct DriveWidget: Widget {
                 DynamicIslandExpandedRegion(.center) {
                     HStack(spacing: 3) {
                         DriveActivityBadge(attributes: context.attributes, arrived: context.state.status == .arrived)
-                        Text(context.state.status == .arrived ? "Out of Service" : context.attributes.routeName)
+                        Text(context.state.status == .arrived ? String(localized: "Out of Service") : context.attributes.routeName)
                             .font(.caption2)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -53,7 +53,7 @@ struct DriveWidget: Widget {
                                     }
                                 }
                                 GridRow(alignment: .firstTextBaseline) {
-                                    Text(context.state.compactNextName ?? context.state.status.rawValue)
+                                    Text(context.state.compactNextName ?? context.state.status.localizedTitle)
                                         .font(.headline.bold())
                                         .lineLimit(2)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -67,7 +67,7 @@ struct DriveWidget: Widget {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             HStack(spacing: 4) {
-                                Text(context.isStale ? "Stale · last known" : context.state.status.rawValue)
+                                Text(context.isStale ? String(localized: "Stale · last known") : context.state.status.localizedTitle)
                                     .lineLimit(1)
                                 if !context.isStale, let speed = context.state.speedKPH {
                                     Text("\(Int(speed.rounded())) km/h")

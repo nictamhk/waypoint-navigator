@@ -151,11 +151,12 @@ struct TripHistoryTests {
                                      stops: stops, warnings: [])
             let writer = DriveHistoryStore(database: database)
             let first = UUID(), second = UUID(), other = UUID()
+            let sharedStops: [UUID: Int64] = [stops[0].waypointID: 1, stops[1].waypointID: 1]
             for (id, routeID) in [(first, route.id), (second, route.id), (other, nil)] as [(UUID, UUID?)] {
                 try writer.start(id: id, snapshot: plan, routeID: routeID, patternKey: nil,
-                                 number: "19", name: "Rideau", color: .blue, at: start)
+                                 number: "19", name: "Rideau", color: .blue, at: start, stopIdentities: sharedStops)
             }
-            let delays: [Double] = [0, 60, -60, 89, -89, 90, -90]
+            let delays: [Double] = [0, 60, -60, 301, -61, 300, -90]
             let timed = zip(stops, delays).map { stop, delay in
                 DriveHistoryStore.Visit(stop: stop, outcome: .passed,
                                         observedAt: stop.baselineDeparture.addingTimeInterval(delay))
@@ -173,13 +174,21 @@ struct TripHistoryTests {
             let all = try reader.journalMetrics(routeID: nil, since: nil, status: nil, activeTripID: other)
             #expect(all.plannedDistance == 3_600)
             #expect(all.elapsedDuration == 2_050)
-            #expect(all.timedStops == 8 && all.onTimeStops == 5)
-            #expect(all.onTimePerformance == 0.625)
+            #expect(all.timedStops == 8 && all.onTimeStops == 4)
+            #expect(all.onTimePerformance == 0.5)
             #expect(all.accumulatedDelay == -210)
+
+            let customWindow = JournalOnTimeWindow(earlyMinutes: 2, lateMinutes: 1)
+            let custom = try reader.journalMetrics(routeID: nil, since: nil, status: nil, activeTripID: other,
+                                                   onTimeWindow: customWindow)
+            #expect(custom.timedStops == 8 && custom.onTimeStops == 6)
+            #expect(custom.accumulatedDelay == all.accumulatedDelay)
+            let customTrip = try reader.detail(id: first, onTimeWindow: customWindow).summary
+            #expect(customTrip.lastStopDelay == -90 && customTrip.onTimePerformance == 5.0 / 7.0)
 
             let completed = try reader.journalMetrics(routeID: route.id, since: nil, status: .completed, activeTripID: other)
             #expect(completed.plannedDistance == 1_200 && completed.elapsedDuration == 1_500)
-            #expect(completed.timedStops == 7 && completed.onTimeStops == 5)
+            #expect(completed.timedStops == 7 && completed.onTimeStops == 4)
             #expect(completed.accumulatedDelay == -90)
 
             // A page of newer, untimed runs must not hide trips that have outcomes to display.
@@ -193,12 +202,12 @@ struct TripHistoryTests {
             #expect(Set(trips.map(\.id)) == Set([first, second]))
             let firstTrip = try #require(trips.first { $0.id == first })
             let secondTrip = try #require(trips.first { $0.id == second })
-            #expect(firstTrip.lastStopDelay == -90 && firstTrip.onTimePerformance == 5.0 / 7.0)
+            #expect(firstTrip.lastStopDelay == -90 && firstTrip.onTimePerformance == 4.0 / 7.0)
             #expect(secondTrip.lastStopDelay == -120 && secondTrip.onTimePerformance == 0)
             let badge = try reader.driverBadgeMetrics()
             #expect(badge.duration == 2_050)
             #expect(badge.lines == 1)
-            #expect(badge.stops == 9)
+            #expect(badge.stops == 6)
             #expect(badge.frequentLines.map(\.number) == ["19"])
 
             let otherLine = UUID()

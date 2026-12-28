@@ -397,13 +397,13 @@ struct NetworkHomeView: View {
     }
 
     private func interruptedDriveLabel(_ drive: InterruptedDrive) -> String {
-        guard let progress = drive.progress else { return "Waiting for route position" }
+        guard let progress = drive.progress else { return String(localized: "Waiting for route position") }
         let stops = drive.snapshot.stops
         guard let stop = stops.first(where: { $0.id == drive.checkpoint?.activeStopoverID })
             ?? stops.first(where: { $0.chainage > progress + 1 }) ?? stops.last,
-            drive.snapshot.waypoints.indices.contains(stop.index) else { return "Waiting for route position" }
-        let name = drive.snapshot.waypoints[stop.index].name.historyDisplayName ?? "Stop"
-        return "Last known next stop: \(name)"
+            drive.snapshot.waypoints.indices.contains(stop.index) else { return String(localized: "Waiting for route position") }
+        let name = drive.snapshot.waypoints[stop.index].name.historyDisplayName ?? String(localized: "Stop")
+        return String(localized: "Last known next stop: \(name)")
     }
 
     private func activeDriveCard(number: String, name: String, color: SavedRouteColor, nextStopLabel: String,

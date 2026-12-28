@@ -20,6 +20,12 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         case held = "Last confirmed"
         case gpsUnavailable = "GPS unavailable · last known"
         case arrived = "Terminus reached"
+
+        var localizedTitle: String { String(localized: String.LocalizationValue(rawValue)) }
+
+        func localizedTitle(in locale: Locale) -> String {
+            String(localized: LocalizedStringResource(String.LocalizationValue(rawValue), locale: locale))
+        }
     }
 
     struct ConnectionChip: Codable, Hashable, Identifiable {
@@ -41,6 +47,8 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var nextNameFrench: String?
         var showsFrenchNextName: Bool?
         var alternateNextNames: [String]?
+        // First entry is the primary name, followed by the deduplicated alternatives.
+        var nextNameLocaleIdentifiers: [String]?
         var nextNameIndex: Int?
         var connectingRoutes: [ConnectionChip]?
         var scheduled: Date?
@@ -56,9 +64,9 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
         var speedKPH: Double?
         var estimated: Bool { status != .onRoute && status != .stopover && status != .arrived }
 
-        func destinationETATime(_ date: Date) -> String {
+        func destinationETATime(_ date: Date, locale: Locale = .autoupdatingCurrent) -> String {
             DestinationETATime.format(date, in: destinationTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)),
-                                      relativeTo: originTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)))
+                                      relativeTo: originTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)), locale: locale)
         }
 
         var compactNextName: String? {
@@ -66,6 +74,14 @@ nonisolated struct DriveActivityAttributes: ActivityAttributes {
                 return names[index - 1]
             }
             return showsFrenchNextName == true ? nextNameFrench ?? nextName : nextName
+        }
+
+        var compactNameLocale: Locale? {
+            guard compactNextName != nil else { return nil }
+            if showsFrenchNextName == true, nextNameFrench != nil { return Locale(identifier: "fr-CA") }
+            let index = nextNameIndex ?? 0
+            guard let identifiers = nextNameLocaleIdentifiers, identifiers.indices.contains(index) else { return nil }
+            return Locale(identifier: identifiers[index])
         }
 
         /// Advance the language when delivering a refresh, after buffered updates have been coalesced.

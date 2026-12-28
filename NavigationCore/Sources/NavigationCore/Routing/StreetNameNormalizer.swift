@@ -89,13 +89,14 @@ public enum StreetNameNormalizer {
         let directionToken: String?
         var numberedRoad = false
 
-        func render(_ language: String, spoken: Bool, frenchStopFallback: Bool = false) -> String {
+        func render(_ language: String, spoken: Bool, frenchStopFallback: Bool = false,
+                    abbreviateTranslation: Bool = false) -> String {
             let translates = source != language
             let head: String
             if translates {
                 let target = numberedRoad && language == "fr" ? "Autoroute" : type.target
                 let abbreviation = numberedRoad && language == "fr" ? "aut" : type.abbreviation
-                head = spoken || key(generic) == key(type.full) ? target : abbreviation
+                head = spoken || (!abbreviateTranslation && key(generic) == key(type.full)) ? target : abbreviation
             } else {
                 head = spoken ? type.full : generic
             }
@@ -211,7 +212,35 @@ public enum StreetNameNormalizer {
         return names.values.sorted { $0.key < $1.key }.first(where: { !isMetadata($0.key) }).map { ($0.value, $0.key) }
     }
 
-    public static func isMetadata(_ key: String) -> Bool { key == featureTag || key == intersectionTag || key == streetFallbackTag }
+    public static func isMetadata(_ key: String) -> Bool {
+        key == featureTag || key == intersectionTag || key == streetFallbackTag || key == HighwayExitNaming.streetTag
+    }
+
+    // Match both versions of the same signed street before generating any missing translations.
+    static func exitStreets(_ parts: [String], language: String, translates: Bool, spoken: Bool) -> String {
+        var streets: [String] = []
+        var indices: [String: Int] = [:]
+        for part in parts {
+            let parsed = parse(part, hint: nil)
+            let identity = key(parsed?.render("en", spoken: true) ?? part)
+            if let index = indices[identity] {
+                if parsed?.source == language { streets[index] = part }
+            } else {
+                indices[identity] = streets.count
+                streets.append(part)
+            }
+        }
+        return streets.map { part in
+            guard let street = parse(part, hint: nil) else { return part }
+            if !translates { return part }
+            if spoken { return street.render(language, spoken: true) }
+            if street.source == language {
+                guard language == "fr" else { return part }
+                return street.generic.lowercased() + part.dropFirst(street.generic.count)
+            }
+            return street.render(language, spoken: false, abbreviateTranslation: language == "fr")
+        }.joined(separator: "; ")
+    }
 
     public static func streetLanguage(of name: String) -> String? {
         isHyphenatedSaintName(name) ? "fr" : parse(name, hint: nil)?.source
@@ -233,11 +262,36 @@ public enum StreetNameNormalizer {
         speechName(name, language: isHyphenatedSaintName(name) ? "fr" : language)
     }
 
+    private static let directionAbbreviation = try! NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{N}'’\-])(?:[NS]\.?[EWO]|[NSEWO])\.?(?![\p{L}\p{N}'’\-])"#
+    )
+
+    public static func expandingDirections(in name: String, language: String) -> String {
+        guard language == "en" || language == "fr" else { return name }
+        let french = language == "fr"
+        var expanded = name
+        for match in directionAbbreviation.matches(in: name, range: NSRange(name.startIndex..., in: name)).reversed() {
+            guard let range = Range(match.range, in: name) else { continue }
+            let token = name[range]
+            let abbreviation = token.filter { $0 != "." }
+            if abbreviation.count == 1 {
+                let before = name[..<range.lowerBound].last { !$0.isWhitespace }
+                let after = name[range.upperBound...].first { !$0.isWhitespace }
+                let endsName = after.map { "/@,;)".contains($0) } ?? true
+                let startsName = !token.hasSuffix(".") && (before.map { "/@(".contains($0) } ?? true)
+                guard startsName || endsName else { continue }
+            }
+            guard let direction = directions.first(where: { (french ? $0.frShort : $0.enShort) == abbreviation }) else { continue }
+            expanded.replaceSubrange(range, with: french ? direction.fr : direction.en)
+        }
+        return expanded
+    }
+
     private static func speechName(_ name: String, language: String) -> SpeechName {
         let text = language == "fr"
             ? name.replacingOccurrences(of: frenchSaintAbbreviation, with: "Saint", options: .regularExpression)
             : name
-        return SpeechName(text: text, language: language)
+        return SpeechName(text: expandingDirections(in: text, language: language), language: language)
     }
 
     private static func inferredLanguage(_ name: String, requestedLanguage: String, inQuebec: Bool,
@@ -261,6 +315,9 @@ public enum StreetNameNormalizer {
 
     public static func displayName(_ names: LocalizedText, original: String? = nil, language: String,
                                    translates: Bool = true) -> String? {
+        if let exit = HighwayExitNaming.localizedLabel(names, language: language, translates: translates, spoken: false) {
+            return exit
+        }
         guard let (text, suppliedLanguage) = selection(names, original: original, language: language) else { return nil }
         guard translates, suppliedLanguage != language, names.values[featureTag] == nil,
               language == "en" || language == "fr" else { return text }
@@ -279,6 +336,9 @@ public enum StreetNameNormalizer {
     public static func spokenName(_ names: LocalizedText, original: String? = nil, language: String,
                                   translates: Bool = true, inQuebec: Bool = false,
                                   dictionaryMatches: (String, String) -> Bool = { _, _ in false }) -> [SpeechName] {
+        if let exit = HighwayExitNaming.localizedLabel(names, language: language, translates: translates, spoken: true) {
+            return [speechName(exit, language: language)]
+        }
         guard let (text, suppliedLanguage) = selection(names, original: original, language: language) else { return [] }
         let street = names.values[featureTag] == nil
         if street, suppliedLanguage != language, names.values[streetFallbackTag] == nil,
@@ -297,6 +357,11 @@ public enum StreetNameNormalizer {
             guard let parsed else {
                 let source = suppliedLanguage ?? inferredLanguage(part, requestedLanguage: language,
                                                                   inQuebec: inQuebec, dictionaryMatches: dictionaryMatches)
+                if suppliedLanguage == nil, source != language,
+                   !part.contains(where: \.isWhitespace) || expandingDirections(in: part, language: source) == part,
+                   expandingDirections(in: part, language: language) != part {
+                    return speechName(part, language: language)
+                }
                 return speechName(part, language: source)
             }
             let target = translates && suppliedLanguage != language && (language == "en" || language == "fr")

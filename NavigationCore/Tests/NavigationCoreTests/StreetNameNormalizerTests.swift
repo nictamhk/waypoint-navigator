@@ -2,6 +2,26 @@ import XCTest
 @testable import NavigationCore
 
 final class StreetNameNormalizerTests: XCTestCase {
+    func testDirectionAbbreviationsInAnnouncementNames() {
+        let cases = [
+            ("en", "E / NW / S.W. / N / NE / S / SE / W", "East / Northwest / Southwest / North / Northeast / South / Southeast / West"),
+            ("fr", "E / NO / S.O. / N / NE / S / SE / O", "Est / Nord-Ouest / Sud-Ouest / Nord / Nord-Est / Sud / Sud-Est / Ouest"),
+            ("en", "E Main St / John E. Smith / NW42", "East Main St / John E. Smith / NW42"),
+            ("fr", "Gatineau NO / Jean E. Tremblay / NO42", "Gatineau Nord-Ouest / Jean E. Tremblay / NO42")
+        ]
+        for (language, name, expected) in cases {
+            XCTAssertEqual(StreetNameNormalizer.expandingDirections(in: name, language: language), expected)
+        }
+        XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: "E", language: "fr"),
+                       [.init(text: "Est", language: "fr")])
+        XCTAssertEqual(StreetNameNormalizer.spokenName(.init("Riverside NW", language: "en"), language: "en"),
+                       [.init(text: "Riverside Northwest", language: "en")])
+        XCTAssertEqual(StreetNameNormalizer.spokenName(.init(), original: "Gatineau NO", language: "fr"),
+                       [.init(text: "Gatineau Nord-Ouest", language: "fr")])
+        XCTAssertEqual(StreetNameNormalizer.pronunciation("Gatineau NO", language: "fr"),
+                       .init(text: "Gatineau Nord-Ouest", language: "fr"))
+    }
+
     func testStreetGenericsAndDirectionsPreserveDistinctiveNames() {
         let cases = [
             ("Jim Mortson Dr", "Jim Mortson Drive", "Promenade Jim Mortson"),

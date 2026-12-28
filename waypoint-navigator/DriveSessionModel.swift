@@ -314,13 +314,16 @@ final class DriveSessionModel {
             content.stopID = stop.id
             content.connectingRoutes = activityInterchange[stop.id]
             content.occurrence = stop.index
-            let names = presentationLanguages().map {
-                Self.activityLabel(displayName(snapshot.waypoints[stop.index], language: $0) ?? "Stop")
+            var seen = Set<String>()
+            let variants = presentationLanguages().compactMap { language -> (name: String, localeIdentifier: String)? in
+                let name = Self.activityLabel(displayName(snapshot.waypoints[stop.index], language: language) ?? "Stop")
+                guard seen.insert(name).inserted else { return nil }
+                return (name, AnnouncementLanguage(rawValue: language)?.voice ?? language)
             }
-            content.nextName = names.first
-            var seen = Set(names.prefix(1))
-            let alternatives = names.dropFirst().filter { seen.insert($0).inserted }
+            content.nextName = variants.first?.name
+            let alternatives = variants.dropFirst().map(\.name)
             content.alternateNextNames = alternatives.isEmpty ? nil : alternatives
+            if !variants.isEmpty { content.nextNameLocaleIdentifiers = variants.map(\.localeIdentifier) }
         }
         content.speedKPH = Self.activitySpeedKPH(latest)
         guard let position, let latest, latest.verdict == .good,

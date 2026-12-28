@@ -76,6 +76,8 @@ enum AnnouncementMessage: String, CaseIterable, Identifiable {
         }
     }
 
+    var localizedTitle: String { String(localized: String.LocalizationValue(title)) }
+
     var placeholders: [String] {
         switch self {
         case .welcome: ["company", "route", "origin", "destination"]

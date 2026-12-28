@@ -231,7 +231,12 @@ struct WaypointMapView: View {
                 if placeField != field { beginPlaceSearch(field) }
                 isPickingPlaceOnMap = false
             } else if !isPickingPlaceOnMap {
-                clearAddressSearch()
+                if isRouteEditor && placeField == .stop {
+                    isPickingPlaceOnMap = true
+                    resetAddressResults()
+                } else {
+                    clearAddressSearch()
+                }
             }
         }
         .task(id: addressSearchKey) {
@@ -481,6 +486,7 @@ struct WaypointMapView: View {
                                     focusMap(on: waypoint)
                                 }
                             }
+                            .allowsHitTesting(!(isRouteEditor && placeField == .stop))
                     }
                 }
 
@@ -505,6 +511,7 @@ struct WaypointMapView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(.quaternary, lineWidth: 1)
+                .allowsHitTesting(false)
         }
         .overlay(alignment: .topLeading) {
             if placeField == nil, !waypoints.isEmpty, isRouteEditor || builderMode == .manual {
@@ -592,7 +599,8 @@ struct WaypointMapView: View {
     }
 
     private func handleMapSelection(at coordinate: CLLocationCoordinate2D, field: PlaceField?) {
-        if focusedPlaceField != nil && (routeCreationMode != .automatic || isRouteEditor || field != .end) {
+        let isEditorStop = isRouteEditor && field == .stop
+        if focusedPlaceField != nil && !isEditorStop && (routeCreationMode != .automatic || isRouteEditor || field != .end) {
             clearAddressSearch()
             return
         }
@@ -617,6 +625,9 @@ struct WaypointMapView: View {
             return
         }
 
+        let isAddingEditorStop = isRouteEditor && field == .stop
+        // The old leg disappears from the routing cache until its replacements are ready.
+        let previousBounds = isAddingEditorStop ? editorRouteBounds : .null
         let waypointID: UUID?
         if isRouteEditor {
             guard field == .stop || (field == .end && routeCreationMode == .savedRoute) else { return }
@@ -645,9 +656,9 @@ struct WaypointMapView: View {
         }
 
         if let waypointID, let waypoint = routeViewModel.waypoints.first(where: { $0.id == waypointID }) {
-            if isRouteEditor, field == .stop {
+            if isAddingEditorStop {
                 routeToFrameAfterAddingStop = routeViewModel.routeTaskID
-                fitMapToEditorRoute()
+                fitMapToEditorRoute(including: previousBounds)
             }
             Task {
                 await routeViewModel.resolveWaypointName(id: waypointID, fallback: waypoint.title ?? "Stop",
@@ -773,12 +784,13 @@ struct WaypointMapView: View {
     }
 
     private func selectAddress(_ result: AddressSearchResult, for field: PlaceField) {
+        let framesEditorRoute = isRouteEditor && field == .stop
         let framesDraft = routeCreationMode == .automatic && !isRouteEditor &&
             (field == .end || (field == .start && buildsHomeDestination))
         selectPlace(at: result.coordinate, title: result.title, for: field, stopIdentity: result.stopIdentity)
         dismissAddressInput()
         hasCentredOnUser = true
-        if !showsAutomaticWaypoints && !framesDraft {
+        if !showsAutomaticWaypoints && !framesDraft && !framesEditorRoute {
             cameraPosition = .region(neighborhoodRegion(center: result.coordinate))
         }
     }
@@ -794,13 +806,13 @@ struct WaypointMapView: View {
         generateHomeDestinationIfReady()
     }
 
-    private func beginPlaceSearch(_ field: PlaceField) {
+    private func beginPlaceSearch(_ field: PlaceField, pickingOnMap: Bool = false) {
         if placeField != field {
             resetAddressResults()
         }
         placeField = field
-        isPickingPlaceOnMap = false
-        focusedPlaceField = field
+        isPickingPlaceOnMap = pickingOnMap
+        focusedPlaceField = pickingOnMap ? nil : field
     }
 
     private func resetAddressResults() {
@@ -855,8 +867,10 @@ struct WaypointMapView: View {
     }
 
     private func waypointMapName(_ waypoint: MapWaypoint, index: Int, count: Int) -> String {
-        StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title,
-                                         language: editorLanguage, translates: bilingualNames)
+        let language = waypoint.stopLink.kind == .highwayExit && locale.language.languageCode?.identifier == "zh"
+            ? "yue" : editorLanguage
+        return StreetNameNormalizer.displayName(LocalizedText(waypoint.names), original: waypoint.title,
+                                                language: language, translates: bilingualNames)
             ?? waypointTitle(at: index, count: count)
     }
 
@@ -1312,7 +1326,7 @@ struct WaypointMapView: View {
         VStack(spacing: 3) {
             Picker("Stop placement", selection: $automaticStopMode) {
                 ForEach(AutomaticStopMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    Text(LocalizedStringKey(mode.rawValue)).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
@@ -1447,16 +1461,14 @@ struct WaypointMapView: View {
 
     /// Wording for the "switch stop mode?" prompt.
     private func modeSuggestionMessage(_ suggestion: ModeSuggestion) -> String {
-        let kilometres = String(format: "%.0f km", suggestion.distance / 1_000)
+        let kilometres = String(localized: "\(suggestion.distance / 1_000, specifier: "%.0f") km")
         let minutes = Int((suggestion.travelTime / 60).rounded())
-        let duration = minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min"
+        let duration = minutes >= 60 ? String(localized: "\(minutes / 60) h \(minutes % 60) min") : String(localized: "\(minutes) min")
         switch suggestion.suggested {
         case .roadTrip:
-            return "This route takes about \(duration) (\(kilometres)). Road Trip mode spaces stops by drive time "
-                + "and favours towns, rest stops and attractions. Switch to Road Trip mode?"
+            return String(localized: "This route takes about \(duration) (\(kilometres)). Road Trip mode spaces stops by drive time and favours towns, rest stops and attractions. Switch to Road Trip mode?")
         case .regular:
-            return "This route is only \(kilometres). Regular mode spaces stops by distance at bus stops and "
-                + "intersections, which suits shorter routes. Switch to Regular mode?"
+            return String(localized: "This route is only \(kilometres). Regular mode spaces stops by distance at bus stops and intersections, which suits shorter routes. Switch to Regular mode?")
         }
     }
 
@@ -1849,9 +1861,13 @@ struct WaypointMapView: View {
                                 Button("Preview \(result.title) on map", systemImage: "map") {
                                     previewAddressID = result.id
                                     hasCentredOnUser = true
-                                    let position = MapCameraPosition.region(neighborhoodRegion(center: result.coordinate))
-                                    if showsAutomaticWaypoints { waypointCardCamera = position }
-                                    else { cameraPosition = position }
+                                    if isRouteEditor && field == .stop {
+                                        fitMapToEditorRoute(previewing: result.coordinate)
+                                    } else {
+                                        let position = MapCameraPosition.region(neighborhoodRegion(center: result.coordinate))
+                                        if showsAutomaticWaypoints { waypointCardCamera = position }
+                                        else { cameraPosition = position }
+                                    }
                                 }
                                 .labelStyle(.iconOnly)
                                 .font(.subheadline)
@@ -2068,8 +2084,10 @@ struct WaypointMapView: View {
             Group {
                 editorButton("Add Stop", icon: "plus.circle") {
                     isEditingWaypoints = false
+                    isMovingStops = false
+                    isWaypointListExpanded = false
                     routeToFrameAfterAddingStop = nil
-                    beginPlaceSearch(.stop)
+                    beginPlaceSearch(.stop, pickingOnMap: true)
                     fitMapToEditorRoute()
                 }
                 .disabled(routeViewModel.waypoints.count < 2 ||
@@ -2441,14 +2459,21 @@ struct WaypointMapView: View {
         cameraPosition = .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 700, longitudinalMeters: 700))
     }
 
-    private func fitMapToEditorRoute() {
-        focusMap(onWaypoints: routeViewModel.waypoints, including: routeViewModel.legs)
+    private var editorRouteBounds: MKMapRect {
+        routeViewModel.legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
     }
 
-    private func focusMap(onWaypoints waypoints: [MapWaypoint], including legs: [DrivingLeg] = []) {
+    private func fitMapToEditorRoute(including previousBounds: MKMapRect = .null,
+                                     previewing preview: CLLocationCoordinate2D? = nil) {
+        var coordinates = routeViewModel.waypoints.map { routeViewModel.displayedCoordinate(for: $0) }
+        if let preview { coordinates.append(preview) }
+        let bounds = editorRouteBounds.union(previousBounds)
+        if let position = mapPosition(fitting: coordinates, including: bounds) { cameraPosition = position }
+    }
+
+    private func focusMap(onWaypoints waypoints: [MapWaypoint]) {
         let coordinates = waypoints.map { routeViewModel.displayedCoordinate(for: $0) }
-        let routeBounds = legs.reduce(MKMapRect.null) { $0.union($1.polyline.boundingMapRect) }
-        if let position = mapPosition(fitting: coordinates, including: routeBounds) { cameraPosition = position }
+        if let position = mapPosition(fitting: coordinates) { cameraPosition = position }
     }
 
     private func mapPosition(fitting coordinates: [CLLocationCoordinate2D], including routeBounds: MKMapRect = .null)
@@ -2541,7 +2566,7 @@ struct WaypointMapView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 RouteNumberChip(number: completeRouteNumber, color: saveRouteColour)
-                Text(routeNameInput.isEmpty ? "Route name" : routeNameInput)
+                Text(routeNameInput.isEmpty ? String(localized: "Route name") : routeNameInput)
                     .font(.headline)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -2973,7 +2998,7 @@ struct WaypointMapView: View {
 
     private func formattedDistance(_ meters: CLLocationDistance) -> String {
         if meters < 1000 { return "\(Int(meters.rounded())) m" }
-        return String(format: "%.1f km", meters / 1000)
+        return String(localized: "\(meters / 1_000, specifier: "%.1f") km")
     }
 
     private func formattedDuration(_ seconds: TimeInterval) -> String {

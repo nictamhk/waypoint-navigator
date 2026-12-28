@@ -9,6 +9,7 @@ struct HomeNetworkSearch: View {
     @Binding var isSearching: Bool
 
     @Environment(\.locale) private var locale
+    @AppStorage("homeSearchHistory") private var storedSearchHistory = Data()
     @FocusState private var searchFocused: Bool
     @State private var input = ""
     @State private var stopResults: (key: StopSearchKey, items: [AddressSearchResult])?
@@ -26,6 +27,7 @@ struct HomeNetworkSearch: View {
     private var query: String { isSearching ? input.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
     private var stopKey: StopSearchKey { StopSearchKey(query: query, libraryRevision: navigation.libraryRevision) }
     private var addressQuery: String? { query.count >= 2 && !query.hasPrefix("#") ? query : nil }
+    private var searchHistory: [String] { (try? JSONDecoder().decode([String].self, from: storedSearchHistory)) ?? [] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -38,7 +40,7 @@ struct HomeNetworkSearch: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.search)
-                        .onSubmit { searchFocused = false }
+                        .onSubmit(submitSearch)
                     if !input.isEmpty {
                         Button("Clear search", systemImage: "xmark.circle.fill") {
                             input = ""
@@ -61,9 +63,20 @@ struct HomeNetworkSearch: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { searchFocused = true }
-                if isSearching { Button("Cancel", action: closeSearch) }
+                if isSearching || searchFocused {
+                    Button("Cancel", action: closeSearch)
+                } else {
+                    routeNumberSearchButton
+                }
             }
-            if isSearching, !query.isEmpty { results }
+            if isSearching {
+                if !query.isEmpty {
+                    results
+                } else {
+                    let searches = searchHistory
+                    if !searches.isEmpty { recentSearches(searches) }
+                }
+            }
         }
         .onChange(of: searchFocused) { _, focused in
             if focused { isSearching = true }
@@ -75,6 +88,54 @@ struct HomeNetworkSearch: View {
         .task(id: addressQuery) {
             if let addressQuery { await searchAddresses(for: addressQuery) }
         }
+    }
+
+    private var routeNumberSearchButton: some View {
+        Button {
+            navigation.openRouteSearch()
+        } label: {
+            VStack(spacing: 2) {
+                RoundedRectangle(cornerRadius: 1)
+                    .frame(width: 10, height: 3)
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 9))
+            }
+            .frame(width: 16, height: 21)
+            .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1.5) }
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .background(.blue, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Search route numbers")
+    }
+
+    private func recentSearches(_ searches: [String]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Recent searches").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Clear") { storedSearchHistory = Data() }
+                        .accessibilityLabel("Clear search history")
+                }
+                ForEach(searches, id: \.self) { search in
+                    Button {
+                        input = search
+                        submitSearch()
+                    } label: {
+                        Label(search, systemImage: "clock.arrow.circlepath")
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var results: some View {
@@ -131,6 +192,7 @@ struct HomeNetworkSearch: View {
         resultGroup(title) {
             ForEach(routes) { route in
                 HomeRouteChip(route: route, navigation: navigation, showsHistory: true, showsName: true) { action in
+                    recordSearch()
                     closeSearch()
                     action()
                 }
@@ -142,6 +204,7 @@ struct HomeNetworkSearch: View {
         resultGroup(title) {
             ForEach(items) { item in
                 Button {
+                    recordSearch()
                     closeSearch()
                     navigation.openPlanner(mode: .automatic, destination: .init(coordinate: GeoCoordinate(item.coordinate),
                                                                                   title: item.title, stopIdentity: item.stopIdentity))
@@ -177,6 +240,19 @@ struct HomeNetworkSearch: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func submitSearch() {
+        recordSearch()
+        searchFocused = false
+    }
+
+    private func recordSearch() {
+        guard !query.isEmpty else { return }
+        let previous = searchHistory.filter { $0.caseInsensitiveCompare(query) != .orderedSame }
+        if let data = try? JSONEncoder().encode([query] + previous.prefix(9)) {
+            storedSearchHistory = data
+        }
     }
 
     private func closeSearch() {

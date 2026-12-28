@@ -3,14 +3,19 @@ import SwiftUI
 struct DriveActivityBadge: View {
     let attributes: DriveActivityAttributes
     var arrived = false
+    var nameLocale: Locale? = nil
 
     var body: some View {
-        Text(arrived ? "NA" : attributes.routeNumber.flatMap { $0.isEmpty ? nil : $0 } ?? "Route")
+        Text(arrived ? "NA" : attributes.routeNumber.flatMap { $0.isEmpty ? nil : $0 } ?? routeLabel)
             .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
             .padding(.horizontal, 5).padding(.vertical, 1)
             .foregroundStyle(.white)
             .background(arrived ? Color.gray : Color(red: attributes.red, green: attributes.green, blue: attributes.blue),
                         in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private var routeLabel: String {
+        activityString("Route", locale: nameLocale)
     }
 }
 
@@ -77,15 +82,18 @@ struct DriveActivityMinuteCountdown: View {
 }
 
 struct DriveActivityCard: View {
+    @Environment(\.locale) private var interfaceLocale
     let attributes: DriveActivityAttributes
     let state: DriveActivityAttributes.ContentState
     let isStale: Bool
     let small: Bool
     private var delayed: Bool { !isStale && !state.estimated && (state.deviation ?? 0) >= 60 }
+    private var nameLocale: Locale? { small ? state.compactNameLocale : nil }
     private var status: String {
-        if isStale { return String(localized: "Stale · last known") }
-        if state.status == .held { return String(localized: "No GPS") }
-        return String(localized: String.LocalizationValue(state.status.rawValue))
+        if isStale { return activityString("Stale · last known", locale: nameLocale) }
+        if state.status == .held { return activityString("No GPS", locale: nameLocale) }
+        if let nameLocale { return state.status.localizedTitle(in: nameLocale) }
+        return state.status.localizedTitle
     }
 
     var body: some View {
@@ -102,6 +110,7 @@ struct DriveActivityCard: View {
                     compactLayout(tight: false, showConnections: false)
                     compactLayout(tight: true, showConnections: false)
                 }
+                .environment(\.locale, nameLocale ?? interfaceLocale)
             } else {
                 lockScreenCard
             }
@@ -124,7 +133,7 @@ struct DriveActivityCard: View {
     private func compactLayout(tight: Bool, showConnections: Bool) -> some View {
         VStack(alignment: .leading, spacing: tight ? 0 : 1) {
             HStack(spacing: 3) {
-                DriveActivityBadge(attributes: attributes)
+                DriveActivityBadge(attributes: attributes, nameLocale: nameLocale)
                 Text(tight && (isStale || state.status != .onRoute) ? status : attributes.routeName)
                     .font(.caption2).lineLimit(1)
             }
@@ -182,6 +191,16 @@ struct DriveActivityCard: View {
         channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
     }
 
+    private var compactTimeLocale: Locale {
+        var components = Locale.Components(locale: nameLocale ?? .autoupdatingCurrent)
+        components.hourCycle = .zeroToTwentyThree
+        return Locale(components: components)
+    }
+
+    private func compactETA(_ time: String) -> Text {
+        Text(LocalizedStringResource("carplay.eta", defaultValue: "ETA \(time)"))
+    }
+
     private var compactDestination: some View {
         HStack(spacing: 4) {
             Text(attributes.destination)
@@ -190,13 +209,14 @@ struct DriveActivityCard: View {
             Spacer(minLength: 2)
             Group {
                 if let eta = state.destinationArrival ?? state.lastDestinationArrival {
+                    let time = state.destinationETATime(eta, locale: compactTimeLocale)
                     if isStale || state.status == .held || state.destinationArrival == nil {
-                        Text("Last ETA \(state.destinationETATime(eta))")
+                        Text("Last ETA \(time)")
                     } else {
-                        Text("ETA \(state.destinationETATime(eta))").bold()
+                        compactETA(time).bold()
                     }
                 } else {
-                    Text("ETA —").accessibilityLabel("Destination ETA unavailable")
+                    compactETA("—").accessibilityLabel("Destination ETA unavailable")
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -247,7 +267,7 @@ struct DriveActivityCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .bottom, spacing: 4) {
-                Text(state.compactNextName ?? (state.status == .arrived ? "Terminus reached" : status))
+                Text(state.compactNextName ?? (state.status == .arrived ? state.status.localizedTitle : status))
                     .font(.title2.bold())
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 1)
@@ -325,9 +345,9 @@ struct DriveActivityCard: View {
         guard !isStale,
               (!state.estimated || state.status == .offRoute),
               let deviation = state.deviation else {
-            return "Delay unavailable"
+            return nameLocale == nil ? "Delay unavailable" : activityString("Delay unavailable", locale: nameLocale)
         }
-        return driveActivityDeviationLabel(deviation)
+        return driveActivityDeviationLabel(deviation, locale: nameLocale)
     }
 
     private var smallDelayColor: Color {
@@ -364,8 +384,14 @@ struct DriveActivityCard: View {
     }
 }
 
-func driveActivityDeviationLabel(_ deviation: Double) -> String {
+func driveActivityDeviationLabel(_ deviation: Double, locale: Locale? = nil) -> String {
     let minutes = Int((deviation / 60).rounded())
-    if minutes == 0 { return String(localized: "On time") }
-    return minutes > 0 ? String(localized: "Delay +\(minutes) min") : String(localized: "Early \(minutes) min")
+    if minutes == 0 { return activityString("On time", locale: locale) }
+    return minutes > 0 ? activityString("Delay +\(minutes) min", locale: locale)
+        : activityString("Early \(minutes) min", locale: locale)
+}
+
+private func activityString(_ key: String.LocalizationValue, locale: Locale?) -> String {
+    guard let locale else { return String(localized: key) }
+    return String(localized: LocalizedStringResource(key, locale: locale))
 }

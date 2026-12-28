@@ -229,9 +229,9 @@ struct DriverView: View {
                          ? (passengerFrench ? "Bienvenue à bord" : "Welcome aboard")
                          : (showsPassengers ? "Passenger’s View" : "Driver’s View"))
                         .font(.title2.weight(.bold))
-                    Text(hasArrived ? "Drive completed" : showsPassengers
+                    Text(hasArrived ? String(localized: "Drive completed") : showsPassengers
                          ? (passengerFrench ? "Circuit" : "On Route")
-                         : (offRoute ? "Off route" : (reliableProgress == nil ? stateTitle : "On route")))
+                         : (offRoute ? String(localized: "Off route") : (reliableProgress == nil ? stateTitle : String(localized: "On route"))))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(!showsPassengers && offRoute ? Color.orange : Color.secondary)
                 }
@@ -250,7 +250,7 @@ struct DriverView: View {
                     .frame(minWidth: 58, minHeight: 50)
                     .padding(.horizontal, 4)
                     .background(badgeColor, in: RoundedRectangle(cornerRadius: 5))
-                Text(hasArrived ? "Out of Service" : routeName)
+                Text(hasArrived ? String(localized: "Out of Service") : routeName)
                     .font(showsPassengers ? .title2.weight(.bold) : .title3.weight(.bold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
@@ -298,10 +298,10 @@ struct DriverView: View {
     }
 
     private var nextStopHeading: String {
-        if session.activeStopover != nil && !offRoute { return "PLANNED STOPOVER" }
-        guard offRoute else { return "NEXT STOP" }
-        if provisionalProgress != nil { return "NEXT IF REJOINING HERE" }
-        return session.lastReliableProgress == nil ? "NEXT STOP" : "LAST CONFIRMED NEXT STOP"
+        if session.activeStopover != nil && !offRoute { return String(localized: "PLANNED STOPOVER") }
+        guard offRoute else { return String(localized: "NEXT STOP") }
+        if provisionalProgress != nil { return String(localized: "NEXT IF REJOINING HERE") }
+        return session.lastReliableProgress == nil ? String(localized: "NEXT STOP") : String(localized: "LAST CONFIRMED NEXT STOP")
     }
 
     private var nextStopPanel: some View {
@@ -640,7 +640,7 @@ struct DriverView: View {
                 .fill(statusColor)
                 .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 2) {
-                Text("GPS STATUS · \(stateTitle) · \(session.signal.rawValue.capitalized)")
+                Text("GPS STATUS · \(stateTitle) · \(signalTitle)")
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -693,39 +693,48 @@ struct DriverView: View {
 
     private var stateTitle: String {
         switch session.state {
-        case .idle: "Ready to drive"
-        case .acquiringGPS: "Acquiring GPS"
-        case .driving: "Driving"
-        case .locationPermissionDenied: "Location permission needed"
-        case .locationUnavailable: "Location unavailable"
-        case .signalLost: "GPS signal lost"
-        case .arrived: "Destination reached"
-        case .finished: "Drive ended"
+        case .idle: String(localized: "Ready to drive")
+        case .acquiringGPS: String(localized: "Acquiring GPS")
+        case .driving: String(localized: "Driving")
+        case .locationPermissionDenied: String(localized: "Location permission needed")
+        case .locationUnavailable: String(localized: "Location unavailable")
+        case .signalLost: String(localized: "GPS signal lost")
+        case .arrived: String(localized: "Destination reached")
+        case .finished: String(localized: "Drive ended")
         }
     }
 
     private var statusMessage: String {
         switch session.state {
-        case .idle: "Start a drive to begin route guidance."
-        case .acquiringGPS: "Searching for a GPS location. Navigation distances will appear when a reliable route match is available."
+        case .idle: String(localized: "Start a drive to begin route guidance.")
+        case .acquiringGPS: String(localized: "Searching for a GPS location. Navigation distances will appear when a reliable route match is available.")
         case .locationPermissionDenied(.restricted):
-            "Location access is restricted on this device. Check Screen Time or device management settings."
+            String(localized: "Location access is restricted on this device. Check Screen Time or device management settings.")
         case .locationPermissionDenied:
-            "Allow location access while using the app in Settings to follow this route."
+            String(localized: "Allow location access while using the app in Settings to follow this route.")
         case .locationUnavailable:
-            "No GPS fix arrived in time. Move to an open area and try again."
+            String(localized: "No GPS fix arrived in time. Move to an open area and try again.")
         case .signalLost:
-            "GPS signal lost. Next stop uses the last confirmed route position; live progress is paused."
-        case .finished: "This drive has ended."
-        case .arrived: "This drive is complete."
+            String(localized: "GPS signal lost. Next stop uses the last confirmed route position; live progress is paused.")
+        case .finished: String(localized: "This drive has ended.")
+        case .arrived: String(localized: "This drive is complete.")
         case .driving where session.signal != .good:
-            "GPS signal is weak. Next stop uses the last confirmed position; live progress is paused."
+            String(localized: "GPS signal is weak. Next stop uses the last confirmed position; live progress is paused.")
         case .driving where offRoute:
-            "Off route. Stop progression is paused until a rejoin is confirmed."
+            String(localized: "Off route. Stop progression is paused until a rejoin is confirmed.")
         case .driving where reliableProgress == nil:
-            "Waiting for a reliable match to the planned route."
+            String(localized: "Waiting for a reliable match to the planned route.")
         case .driving:
-            "Following the planned route."
+            String(localized: "Following the planned route.")
+        }
+    }
+
+    private var signalTitle: String {
+        switch session.signal {
+        case .acquiring: String(localized: "Acquiring")
+        case .good: String(localized: "Good")
+        case .degraded: String(localized: "Degraded")
+        case .lost: String(localized: "Lost")
         }
     }
 
@@ -740,12 +749,12 @@ struct DriverView: View {
     }
 
     private var noMatchTargetText: String {
-        if provisionalProgress != nil { return "No stop ahead of projected position" }
+        if provisionalProgress != nil { return String(localized: "No stop ahead of projected position") }
         if let progress = progressForNextStop,
            snapshot.geometry.totalLength - progress <= 1 {
-            return reliableProgress == nil ? "Destination (last confirmed)" : "Destination reached"
+            return reliableProgress == nil ? String(localized: "Destination (last confirmed)") : String(localized: "Destination reached")
         }
-        return reliableProgress == nil ? "Waiting for reliable location" : "Destination reached"
+        return reliableProgress == nil ? String(localized: "Waiting for reliable location") : String(localized: "Destination reached")
     }
 
     private var remainingDestinationText: String {
@@ -786,13 +795,13 @@ struct DriverView: View {
 
     private func formattedDistance(_ meters: Double) -> String {
         guard meters.isFinite else { return "—" }
-        if meters > 1_000 { return String(format: "%.1f km", meters / 1_000) }
-        return "\(Int(meters.rounded())) m"
+        if meters > 1_000 { return String(localized: "\(meters / 1_000, specifier: "%.1f") km") }
+        return String(localized: "\(Int(meters.rounded())) m")
     }
 
     private func formattedMinutes(_ interval: TimeInterval?) -> String {
         guard let interval, interval.isFinite else { return "—" }
-        return "\(Int((interval / 60).rounded())) min"
+        return String(localized: "\(Int((interval / 60).rounded())) min")
     }
 
     private func updateCameraForLatestFix() {

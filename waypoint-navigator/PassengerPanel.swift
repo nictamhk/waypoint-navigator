@@ -288,18 +288,18 @@ struct PassengerPanel: View {
     }
 
     private func minutes(_ arrival: Date, from reference: Date) -> String {
-        "\(Int(max(0, arrival.timeIntervalSince(reference) / 60).rounded())) min"
+        String(localized: "\(Int(max(0, arrival.timeIntervalSince(reference) / 60).rounded())) min")
     }
 
     private var nextStopLabel: String {
         if isOffRoute {
             if hasProvisionalNextStop {
-                return isFrench ? "PROCHAIN ARRÊT SI REJOINT" : "NEXT IF REJOINING HERE"
+                return isFrench ? "PROCHAIN ARRÊT SI REJOINT" : String(localized: "NEXT IF REJOINING HERE")
             }
-            return isFrench ? "DERNIER PROCHAIN ARRÊT CONFIRMÉ" : "LAST CONFIRMED NEXT STOP"
+            return isFrench ? "DERNIER PROCHAIN ARRÊT CONFIRMÉ" : String(localized: "LAST CONFIRMED NEXT STOP")
         }
         if isPreview { return String(localized: "NEXT STOP") }
-        return isFrench ? "PROCHAIN ARRÊT" : "NEXT STOP"
+        return isFrench ? "PROCHAIN ARRÊT" : String(localized: "NEXT STOP")
     }
 
     private var vehicleSpeed: String? {
@@ -312,7 +312,7 @@ struct PassengerPanel: View {
               speed.isFinite, (0...70).contains(speed),
               let accuracy = observation.fix.speedAccuracy,
               accuracy.isFinite, (0...2).contains(accuracy) else { return nil }
-        return "\(Int((speed * 3.6).rounded())) km/h"
+        return String(localized: "\(Int((speed * 3.6).rounded())) km/h")
     }
 }
 

@@ -46,7 +46,7 @@ struct LibrarySearch: View {
         HStack(spacing: 6) {
             Picker("Search routes by", selection: $query.mode) {
                 ForEach(LibraryRouteQuery.Mode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    Text(LocalizedStringKey(mode.rawValue)).tag(mode)
                 }
             }
             .pickerStyle(.menu)
@@ -90,7 +90,7 @@ struct LibraryRouteNumberField: View {
             } label: {
                 HStack {
                     Image(systemName: "number")
-                    Text(query.formattedNumber.isEmpty ? "Search route numbers" : query.formattedNumber)
+                    Text(query.formattedNumber.isEmpty ? String(localized: "Search route numbers") : query.formattedNumber)
                         .monospacedDigit()
                     Spacer()
                     Image(systemName: showsNumberPad ? "chevron.up" : "chevron.down")
@@ -126,24 +126,30 @@ struct LibraryNumberPad: View {
         let parts = routes.map { RouteNumberParts($0.routeNumber) }
         let prefixes = Set(parts.map(\.prefix).filter { !$0.isEmpty }).sorted()
         let suffixes = Set(parts.map(\.suffix).filter { !$0.isEmpty }).sorted()
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             if !prefixes.isEmpty { affixes("Prefix", choices: prefixes, selection: $query.prefix) }
             if !suffixes.isEmpty { affixes(nil, choices: suffixes, selection: $query.suffix) }
-            Grid(horizontalSpacing: 7, verticalSpacing: 4) {
+            Grid(horizontalSpacing: 6, verticalSpacing: 3) {
                 ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
                     GridRow {
                         ForEach(row, id: \.self) { digit in digitButton(digit) }
                     }
                 }
                 GridRow {
-                    Button("Clear") { query.clearNumber() }
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                    digitButton("0")
-                    Button("Backspace", systemImage: "delete.left") {
-                        if !query.digits.isEmpty { query.digits.removeLast() }
+                    Button {
+                        query.clearNumber()
+                    } label: {
+                        Text("Clear")
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                    digitButton("0")
+                    Button {
+                        if !query.digits.isEmpty { query.digits.removeLast() }
+                    } label: {
+                        Label("Backspace", systemImage: "delete.left")
+                            .labelStyle(.iconOnly)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
                     .disabled(query.digits.isEmpty)
                 }
             }
@@ -158,7 +164,8 @@ struct LibraryNumberPad: View {
             .accessibilityHint("Hides the number pad")
         }
         .font(.body)
-        .padding(10)
+        .controlSize(.small)
+        .padding(6)
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)

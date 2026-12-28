@@ -29,6 +29,30 @@ struct ContentView: View {
     }
 
     var body: some View {
+        mainContent
+            .fullScreenCover(isPresented: $showsOnboarding) {
+                StopOnboardingView(locationManager: locationManager, onboarding: onboarding) {
+                    showsOnboarding = false
+                }
+            }
+            .onChange(of: navigation.activeDrive?.session.state) { _, state in
+                handleDriveStateChange(state)
+            }
+            .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
+                driveCover
+            }
+            .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: false))
+            .fullScreenCover(item: specialSaveBinding) { request in
+                WaypointMapView(navigation: navigation, locationManager: locationManager, specialSaveRequest: request)
+            }
+            .alert("Route Can't Start", isPresented: driveErrorBinding) {
+                Button("OK", role: .cancel) { navigation.driveError = nil }
+            } message: {
+                Text(navigation.driveError ?? "")
+            }
+    }
+
+    private var tabs: some View {
         TabView(selection: Binding(get: { navigation.tab }, set: { tab in
             if tab == .library {
                 navigation.openRouteLibrary()
@@ -76,79 +100,79 @@ struct ContentView: View {
             }
         }
         .tabBarMinimizeBehavior(.never)
-        .accessibilityHidden(navigation.isPreparingDrive)
-        .overlay {
-            if navigation.isPreparingDrive {
-                DrivePreparationPopup()
-            }
-        }
-        .task {
-            locationManager.start()
-            readyForOnboarding = true
-            presentOnboardingIfNeeded()
-            navigation.resumeRoadTripRefinement()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                locationManager.start()
-                navigation.reloadInterruptedDrive()
-            }
-            if phase == .background { navigation.activeDrive?.session.saveResumeCheckpoint() }
-        }
-        .onChange(of: drivePreventsOnboarding) { _, _ in presentOnboardingIfNeeded() }
-        .task(id: navigation.interruptedDrive?.expiresAt) {
-            guard let expiry = navigation.interruptedDrive?.expiresAt else { return }
-            do {
-                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
-                navigation.reloadInterruptedDrive()
-            } catch {
-                return
-            }
-        }
-        .modifier(OSMCacheOnOpen(locationManager: locationManager))
-        .fullScreenCover(isPresented: $showsOnboarding) {
-            StopOnboardingView(locationManager: locationManager, onboarding: onboarding) {
-                showsOnboarding = false
-            }
-        }
-        .onChange(of: navigation.activeDrive?.session.state) { _, state in
-            if state == .arrived || state == .finished { navigation.offerToSaveSpecialDrive() }
-        }
-        .fullScreenCover(isPresented: $navigation.showsDrive, onDismiss: navigation.driveViewDismissed) {
-            if let tripID = navigation.postDriveTripID {
-                NavigationStack {
-                    TripHistoryDetailView(navigation: navigation, id: tripID, onDeletion: {},
-                                          onClose: navigation.closePostDriveSummary)
+    }
+
+    private var mainContent: some View {
+        tabs
+            .accessibilityHidden(navigation.isPreparingDrive)
+            .overlay {
+                if navigation.isPreparingDrive {
+                    DrivePreparationPopup()
                 }
-                .interactiveDismissDisabled()
-            } else if let drive = navigation.activeDrive {
-                DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
-                           routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
-                           navigation: navigation, locationManager: locationManager,
-                           onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
-                    .routeGenerationFooter(navigation, canOpenRoute: false)
-                    .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: true))
             }
+            .task {
+                locationManager.start()
+                readyForOnboarding = true
+                presentOnboardingIfNeeded()
+                navigation.resumeRoadTripRefinement()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    locationManager.start()
+                    navigation.reloadInterruptedDrive()
+                }
+                if phase == .background { navigation.activeDrive?.session.saveResumeCheckpoint() }
+            }
+            .onChange(of: drivePreventsOnboarding) { _, _ in presentOnboardingIfNeeded() }
+            .task(id: navigation.interruptedDrive?.expiresAt) {
+                guard let expiry = navigation.interruptedDrive?.expiresAt else { return }
+                do {
+                    try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                    navigation.reloadInterruptedDrive()
+                } catch {
+                    return
+                }
+            }
+            .modifier(OSMCacheOnOpen(locationManager: locationManager))
+    }
+
+    @ViewBuilder private var driveCover: some View {
+        if let tripID = navigation.postDriveTripID {
+            NavigationStack {
+                TripHistoryDetailView(navigation: navigation, id: tripID, onDeletion: {},
+                                      onClose: navigation.closePostDriveSummary)
+            }
+            .interactiveDismissDisabled()
+        } else if let drive = navigation.activeDrive {
+            DriverView(snapshot: drive.snapshot, session: drive.session, routeNumber: drive.identity.number,
+                       routeName: drive.identity.name, routeColor: drive.identity.color.swiftUIColor,
+                       navigation: navigation, locationManager: locationManager,
+                       onHome: navigation.showHomeDuringDrive, onEnd: navigation.endDrive)
+                .routeGenerationFooter(navigation, canOpenRoute: false)
+                .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: true))
         }
-        .modifier(SpecialRouteSavePrompt(navigation: navigation, onDriveScreen: false))
-        .fullScreenCover(item: Binding(
+    }
+
+    private var specialSaveBinding: Binding<SpecialRouteSaveRequest?> {
+        Binding(
             get: { navigation.specialSaveRequest },
             set: { request in
                 if request == nil, let current = navigation.specialSaveRequest {
                     navigation.consumeSpecialSaveRequest(current)
                 }
             }
-        )) { request in
-            WaypointMapView(navigation: navigation, locationManager: locationManager, specialSaveRequest: request)
-        }
-        .alert("Route Can't Start", isPresented: Binding(
+        )
+    }
+
+    private var driveErrorBinding: Binding<Bool> {
+        Binding(
             get: { navigation.driveError != nil },
             set: { if !$0 { navigation.driveError = nil } }
-        )) {
-            Button("OK", role: .cancel) { navigation.driveError = nil }
-        } message: {
-            Text(navigation.driveError ?? "")
-        }
+        )
+    }
+
+    private func handleDriveStateChange(_ state: DriveSessionModel.State?) {
+        if state == .arrived || state == .finished { navigation.offerToSaveSpecialDrive() }
     }
 
     private func presentOnboardingIfNeeded() {
