@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import NavigationCore
+import UIKit
 
 struct DebugRouteView: View {
     @State private var model = DebugRouteModel()
@@ -56,7 +57,12 @@ struct DebugRouteView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(model.status).font(.footnote)
                 HStack {
-                    Stepper("Test stops: \(model.interiorStopCount)", value: $model.interiorStopCount, in: 0...12)
+                    Picker("Automatic stop interval", selection: $model.automaticStopInterval) {
+                        Text("200 m").tag(200.0)
+                        Text("300 m").tag(300.0)
+                        Text("500 m").tag(500.0)
+                        Text("1 km").tag(1000.0)
+                    }
                     Button("Build") { Task { await model.build() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canBuild)
@@ -105,6 +111,13 @@ struct DebugRouteView: View {
             }
             .buttonStyle(.borderedProminent)
             Text(model.driveStatus).font(.footnote.monospacedDigit())
+            if case .locationPermissionDenied = model.driveState {
+                Button("Open Settings") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(.bordered)
+            }
         }
     }
 }

@@ -110,7 +110,9 @@ public actor RouteManager {
                 index: index,
                 chainage: index == 0 ? 0 : endChainages[index - 1],
                 baselineOffset: offset,
-                baselineArrival: plannedDeparture.addingTimeInterval(offset)
+                baselineArrival: plannedDeparture.addingTimeInterval(offset),
+                baselineDeparture: plannedDeparture.addingTimeInterval(offset +
+                    (index > 0 && index < waypoints.count - 1 ? configuration.dwellPerStop : 0))
             ))
             if index > 0 && index < waypoints.count - 1 { offset += configuration.dwellPerStop }
         }

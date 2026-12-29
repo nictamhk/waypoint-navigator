@@ -7,6 +7,8 @@ import NavigationCore
 @MainActor
 @Observable
 final class DebugRouteModel {
+    typealias DriveState = DriveSessionModel.State
+
     struct StopRow: Identifiable {
         let id: UUID
         let title: String
@@ -23,6 +25,7 @@ final class DebugRouteModel {
     var origin: GeoCoordinate?
     var destination: GeoCoordinate?
     var interiorStopCount = 4
+    var automaticStopInterval = 500.0
     var snapshot: RouteSnapshot?
     var status = "Tap the map to set the origin, then the destination."
     var isBuilding = false
@@ -34,21 +37,22 @@ final class DebugRouteModel {
     var addJitter = true
     var addDropout = false
     var replaySpeed = 10.0
-    var isDriving = false
-    var latest: RouteMatchingService.Observation?
-    var rawFix: LocationFix?
-    var signal: SignalState = .acquiring
-    var acceptedCount = 0
-    var rejectedCount = 0
+    var driveState: DriveState { driveSession.state }
+    var isDriving: Bool { driveSession.isDriving }
+    var latest: RouteMatchingService.Observation? { driveSession.latest }
+    var rawFix: LocationFix? { driveSession.rawFix }
+    var signal: SignalState { driveSession.signal }
+    var acceptedCount: Int { driveSession.acceptedCount }
+    var rejectedCount: Int { driveSession.rejectedCount }
 
     private let manager: RouteManager
-    private var service: RouteMatchingService?
-    private var driveTask: Task<Void, Never>?
-    private var tickTask: Task<Void, Never>?
-    private var lastFixWall = Date()
+    private let osmProvider = OSMFeatureProvider()
+    private let driveSession: DriveSessionModel
 
-    init() {
-        let store = try? FileSnapshotStore.defaultStore()
+    init(acquisitionTimeout: TimeInterval = 20,
+         sourceFactory: ((Bool, RouteGeometry) -> any LocationServicing)? = nil) {
+        driveSession = DriveSessionModel(acquisitionTimeout: acquisitionTimeout, sourceFactory: sourceFactory)
+        let store = SQLiteSnapshotStore(database: .local)
         manager = RouteManager(provider: MapKitDirectionsProvider(), store: store)
     }
 
@@ -86,16 +90,27 @@ final class DebugRouteModel {
             status = "Fetching corridor route..."
             let corridor = try await manager.buildSnapshot(waypoints: [start, end], plannedDeparture: departure)
 
-            var waypoints = [start]
-            let count = interiorStopCount
-            for k in stride(from: 1, through: count, by: 1) {
-                let chainage = corridor.geometry.totalLength * Double(k) / Double(count + 1)
-                waypoints.append(Waypoint(
-                    coordinate: corridor.geometry.coordinate(atChainage: chainage),
-                    name: LocalizedText("Stop \(k)", language: "en"),
-                    source: .generated))
+            status = "Loading OSM stop and highway features..."
+            let osm = try await ScreenAwake.during {
+                try await osmProvider.features(for: corridor.geometry)
             }
-            waypoints.append(end)
+            let placement = StopPlacementService.generate(
+                geometry: corridor.geometry,
+                interval: automaticStopInterval,
+                features: osm.features,
+                highwayWays: osm.highwayWays
+            )
+            let waypoints = placement.stops.enumerated().map { index, stop in
+                let isOrigin = index == 0
+                let isDestination = index == placement.stops.count - 1
+                let label = isOrigin ? "Origin" : (isDestination ? "Destination" : (stop.name ?? "Stop \(index)"))
+                return Waypoint(
+                    coordinate: stop.coordinate,
+                    name: LocalizedText(label, language: "en"),
+                    source: isOrigin ? .origin : (isDestination ? .destination : .generated),
+                    nameSource: stop.name == nil ? .placeholder : .landmark
+                )
+            }
 
             status = "Fetching \(waypoints.count - 1) legs..."
             let result = try await manager.buildSnapshot(
@@ -106,7 +121,7 @@ final class DebugRouteModel {
             snapshot = result
             probeChainage = 0
             camera = Self.frame(result.geometry.vertices)
-            status = "Route \(Int(result.geometry.totalLength.rounded())) m, \(result.legs.count) legs."
+            status = "Route \(Int(result.geometry.totalLength.rounded())) m, \(result.stops.count - 2) automatic stops (\(Int(placement.effectiveInterval.rounded())) m interval)."
         } catch {
             status = "Failed: \(error)"
         }
@@ -118,7 +133,7 @@ final class DebugRouteModel {
             let waypoint = snapshot.waypoints[stop.index]
             return StopRow(
                 id: stop.waypointID,
-                title: waypoint.name.resolved(preferring: ["en"]) ?? "Stop",
+                title: waypoint.name.resolved(preferring: ["en", "default"]) ?? "Stop",
                 detail: "\(Int(stop.chainage.rounded())) m \u{2022} \(stop.baselineArrival.formatted(date: .omitted, time: .shortened))",
                 coordinate: waypoint.coordinate)
         }
@@ -133,7 +148,7 @@ final class DebugRouteModel {
         guard let next = snapshot.stops.first(where: { $0.chainage > projection.chainage + 0.5 }) else {
             return Probe(coordinate: coordinate, text: String(format: "Chainage %.0f m (round-trip error %.2f m) \u{2022} at destination", projection.chainage, error))
         }
-        let name = snapshot.waypoints[next.index].name.resolved(preferring: ["en"]) ?? "stop"
+        let name = StreetNameNormalizer.displayName(snapshot.waypoints[next.index].name, language: "en") ?? "stop"
         let eta = next.baselineArrival.formatted(date: .omitted, time: .shortened)
         return Probe(coordinate: coordinate, text: String(
             format: "Chainage %.0f m (round-trip error %.2f m) \u{2022} next: %@ in %.0f m, planned %@",
@@ -144,100 +159,20 @@ final class DebugRouteModel {
 
     func startDrive() {
         guard let snapshot else { return }
-        stopDrive()
-        service = RouteMatchingService(geometry: snapshot.geometry)
-        latest = nil
-        rawFix = nil
-        signal = .acquiring
-        acceptedCount = 0
-        rejectedCount = 0
-
-        let live = useLiveGPS
-        let multiplier = live ? 1.0 : replaySpeed
-        let source: any LocationServicing
-        if live {
-            source = CoreLocationService()
-        } else {
-            let track = TrackBuilder.along(snapshot.geometry, speed: 12, interval: 1)
-            var faults = ReplayLocationService.Faults()
-            if addJitter { faults.jitterSigma = 5 }
-            if addDropout {
-                let start = Double(track.count) * 0.4
-                faults.dropouts = [start...(start + 20)]
-            }
-            source = ReplayLocationService(track: track, speedMultiplier: replaySpeed, faults: faults)
-        }
-
-        isDriving = true
-        lastFixWall = Date()
-        driveTask = Task { [weak self] in
-            for await fix in source.fixStream() {
-                guard let self, !Task.isCancelled else { break }
-                self.handle(fix, live: live)
-            }
-            self?.isDriving = false
-        }
-        // Watchdog: signal loss is noticed even when no fixes arrive.
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self else { return }
-                self.tick(live: live, multiplier: multiplier)
-            }
+        do {
+            try driveSession.startDrive(snapshot: snapshot, liveGPS: useLiveGPS,
+                                        replaySpeed: replaySpeed, addJitter: addJitter,
+                                        addDropout: addDropout)
+        } catch {
+            status = error.localizedDescription
         }
     }
 
     func stopDrive() {
-        driveTask?.cancel()
-        tickTask?.cancel()
-        driveTask = nil
-        tickTask = nil
-        isDriving = false
+        driveSession.stopDrive()
     }
 
-    private func handle(_ fix: LocationFix, live: Bool) {
-        guard var current = service else { return }
-        let observation = current.ingest(fix, now: live ? Date() : nil)
-        service = current
-        lastFixWall = Date()
-        rawFix = fix
-        latest = observation
-        signal = observation.signal
-        if case .rejected = observation.verdict { rejectedCount += 1 } else { acceptedCount += 1 }
-    }
-
-    private func tick(live: Bool, multiplier: Double) {
-        guard var current = service, let fix = rawFix else { return }
-        let now = live ? Date() : fix.timestamp.addingTimeInterval(Date().timeIntervalSince(lastFixWall) * multiplier)
-        signal = current.tick(now: now)
-        service = current
-    }
-
-    var driveStatus: String {
-        guard let observation = latest else { return isDriving ? "Waiting for the first fix..." : "" }
-        var lines: [String] = []
-        lines.append("signal \(signal.rawValue) \u{2022} fix \(describe(observation.verdict)) \u{2022} accepted \(acceptedCount), rejected \(rejectedCount)")
-        if let match = observation.match {
-            lines.append(String(format: "chainage %.0f m \u{2022} progress %.0f m \u{2022} speed %.1f m/s", match.chainage, match.progress, match.alongSpeed))
-            let heading = match.headingDelta.map { String(format: "%.0f\u{00B0}", $0) } ?? "n/a"
-            lines.append(String(format: "lateral %+.1f m \u{2022} heading \u{0394} %@ \u{2022} confidence %@ \u{2022} reversing %@ \u{2022} reliable %@",
-                                match.lateralOffset, heading, match.confidence.rawValue,
-                                match.isReversing ? "yes" : "no", observation.isReliable ? "yes" : "no"))
-            if let snapshot, let next = snapshot.stops.first(where: { $0.chainage > match.progress + 1 }) {
-                let name = snapshot.waypoints[next.index].name.resolved(preferring: ["en"]) ?? "stop"
-                lines.append(String(format: "next: %@ in %.0f m", name, next.chainage - match.progress))
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func describe(_ verdict: LocationQualityFilter.Verdict) -> String {
-        switch verdict {
-        case .good: return "good"
-        case .degraded: return "degraded"
-        case .rejected(let reason): return "rejected (\(reason.rawValue))"
-        }
-    }
+    var driveStatus: String { driveSession.status }
 
     private static func frame(_ coordinates: [GeoCoordinate]) -> MapCameraPosition {
         let latitudes = coordinates.map(\.latitude), longitudes = coordinates.map(\.longitude)

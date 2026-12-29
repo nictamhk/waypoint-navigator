@@ -58,3 +58,8 @@ public protocol LocationServicing: Sendable {
     /// Starts a new stream of fixes. Cancelling the consumer stops the source.
     func fixStream() -> AsyncStream<LocationFix>
 }
+
+/// Optional authorization status stream implemented by sources that require permission.
+public protocol LocationAuthorizationProviding: LocationServicing {
+    func authorizationStream() -> AsyncStream<LocationAuthorization>
+}

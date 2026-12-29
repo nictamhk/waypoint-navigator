@@ -12,6 +12,86 @@ final class MatchingTests: XCTestCase {
         try RouteGeometry(legs: [Fixture.path([(0, 0), (0, 1000), (0, 2000)])])
     }
 
+    func testDetourPreviewsWithoutAdvancingUntilConfirmedRejoin() throws {
+        for rejoin in [180.0, 570.0] {
+            var service = RouteMatchingService(geometry: try northRoute())
+            XCTAssertTrue(service.ingest(makeFix(north: 100, t: 0)).isReliable)
+            XCTAssertFalse(service.ingest(makeFix(north: 120, east: 75, t: 3)).isOffRoute)
+            XCTAssertFalse(service.ingest(makeFix(north: 150, east: 75, t: 6)).isOffRoute)
+            let departed = service.ingest(makeFix(north: 170, east: 75, t: 8))
+            XCTAssertTrue(departed.isOffRoute)
+            let preview = service.ingest(makeFix(north: 550, east: 80, t: 20))
+            XCTAssertEqual(try XCTUnwrap(preview.provisionalChainage), 550, accuracy: 2)
+            XCTAssertFalse(preview.isReliable)
+            _ = service.tick(now: Date(timeIntervalSinceReferenceDate: 38))
+            for k in 0..<3 {
+                let observation = service.ingest(makeFix(north: rejoin + Double(k) * 10, t: 40 + Double(k)))
+                XCTAssertEqual(observation.isOffRoute, k < 2)
+                XCTAssertEqual(observation.isReliable, k == 2)
+                if k == 2 {
+                    XCTAssertNil(observation.provisionalChainage)
+                    XCTAssertEqual(try XCTUnwrap(observation.match).progress, rejoin + 20, accuracy: 2)
+                }
+            }
+        }
+    }
+
+    func testOverlappingPassesNeedDirectionalEvidenceForPreview() throws {
+        let route = try RouteGeometry(legs: [Fixture.path([(0, 0), (0, 1000), (0, 0)])])
+        var service = RouteMatchingService(geometry: route)
+        _ = service.ingest(makeFix(north: 100, t: 0))
+        for t in [3.0, 6.0, 9.0] {
+            let fix = makeFix(north: 150, east: 75, t: t, course: nil)
+            let observation = service.ingest(fix)
+            if t == 9 {
+                XCTAssertTrue(observation.isOffRoute)
+                XCTAssertNil(observation.provisionalChainage)
+            }
+        }
+        let southbound = service.ingest(makeFix(north: 150, east: 75, t: 10, course: 180))
+        XCTAssertEqual(try XCTUnwrap(southbound.provisionalChainage), 1850, accuracy: 4)
+    }
+
+    func testPoorFixAndSignalGapCannotConfirmDeparture() throws {
+        var service = RouteMatchingService(geometry: try northRoute())
+        _ = service.ingest(makeFix(north: 100, t: 0))
+        for t in [3.0, 6.0] {
+            XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: t)).isOffRoute)
+        }
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 7, accuracy: 60)).isOffRoute)
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 8)).isOffRoute)
+        _ = service.tick(now: Date(timeIntervalSinceReferenceDate: 25))
+        XCTAssertFalse(service.ingest(makeFix(north: 110, east: 80, t: 26)).isOffRoute)
+    }
+
+    func testMatcherUsesMultiLegSnapshotGeometryDuringReplay() async throws {
+        let waypoints = Fixture.path([(0, 0), (0, 100), (100, 100)])
+        let manager = RouteManager(provider: StraightLineDirections(), configuration: {
+            var configuration = RouteManager.Configuration()
+            configuration.sleep = { _ in }
+            return configuration
+        }())
+        let snapshot = try await manager.buildSnapshot(waypoints: [
+            Waypoint(coordinate: waypoints[0], name: LocalizedText(), source: .origin),
+            Waypoint(coordinate: waypoints[1], name: LocalizedText(), source: .manual),
+            Waypoint(coordinate: waypoints[2], name: LocalizedText(), source: .destination)
+        ], plannedDeparture: Date(timeIntervalSinceReferenceDate: 0))
+        var matcher = RouteMatchingService(geometry: snapshot.geometry)
+        XCTAssertEqual(matcher.geometry.vertices, waypoints)
+        XCTAssertEqual(matcher.geometry.legEndVertexIndices, [1, 2])
+        XCTAssertEqual(matcher.signalState, .acquiring)
+
+        let fix = makeFix(north: 100, east: 50, t: 0, course: 90)
+        let replay = ReplayLocationService(track: [fix], speedMultiplier: .infinity)
+        let fixes = await collect(replay.fixStream())
+        XCTAssertEqual(fixes, [fix])
+        let observation = matcher.ingest(try XCTUnwrap(fixes.first))
+        let match = try XCTUnwrap(observation.match)
+        XCTAssertTrue(observation.isReliable)
+        XCTAssertEqual(match.progress, 150, accuracy: 0.5)
+        XCTAssertEqual(snapshot.geometry.totalLength - match.progress, 50, accuracy: 0.5)
+    }
+
     func testCleanTrackMatchesTruth() throws {
         let geometry = try northRoute()
         var service = RouteMatchingService(geometry: geometry)
@@ -142,5 +222,11 @@ final class MatchingTests: XCTestCase {
         let match = try XCTUnwrap(service.ingest(makeFix(north: 300, t: 21)).match)
         XCTAssertEqual(match.chainage, 150, accuracy: 1)   // 150 m along the new route
         XCTAssertEqual(match.progress, match.chainage, accuracy: 0.001)
+    }
+}
+
+private struct StraightLineDirections: DirectionsProviding {
+    func route(from: GeoCoordinate, to: GeoCoordinate, departure: Date?) async throws -> DirectionsResult {
+        DirectionsResult(coordinates: [from, to], distance: from.distance(to: to), expectedTravelTime: 60)
     }
 }

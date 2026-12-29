@@ -10,7 +10,9 @@ let package = Package(
     targets: [
         .target(
             name: "NavigationCore",
-            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")]
+            resources: [.process("PrivacyInfo.xcprivacy")],
+            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")],
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .testTarget(
             name: "NavigationCoreTests",
