@@ -89,6 +89,14 @@ public enum StreetNameNormalizer {
         let directionToken: String?
         var numberedRoad = false
 
+        private var civicAddress: (number: Substring, street: Substring)? {
+            guard let separator = distinctive.firstIndex(where: \.isWhitespace) else { return nil }
+            let first = distinctive[..<separator]
+            let number = first.last == "," ? first.dropLast() : first
+            guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return (number, distinctive[separator...].drop(while: \.isWhitespace))
+        }
+
         func render(_ language: String, spoken: Bool, frenchStopFallback: Bool = false,
                     abbreviateTranslation: Bool = false) -> String {
             let translates = source != language
@@ -100,12 +108,15 @@ public enum StreetNameNormalizer {
             } else {
                 head = spoken ? type.full : generic
             }
+            let address = language == "fr" && translates ? civicAddress : nil
             let formatFrenchStop = frenchStopFallback && language == "fr" && translates
-            let genericName = formatFrenchStop ? head.lowercased() : head
+            let genericName = formatFrenchStop || address != nil ? head.lowercased() : head
+            let streetName = address.map { String($0.street) } ?? distinctive
             let specificName = formatFrenchStop
-                ? distinctive.split(whereSeparator: \.isWhitespace).joined(separator: "-") : distinctive
-            let name = language == "fr" || numberedRoad
+                ? streetName.split(whereSeparator: \.isWhitespace).joined(separator: "-") : streetName
+            let street = language == "fr" || numberedRoad
                 ? "\(genericName) \(specificName)" : "\(specificName) \(genericName)"
+            let name = address.map { "\($0.number), \(street)" } ?? street
             guard let direction else { return name }
             let full = language == "fr" ? direction.fr : direction.en
             let short = language == "fr" ? direction.frShort : direction.enShort

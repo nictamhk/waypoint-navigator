@@ -69,6 +69,22 @@ final class StreetNameNormalizerTests: XCTestCase {
         XCTAssertEqual(StreetNameNormalizer.displayName(landmark, language: "fr"), "Market Square")
     }
 
+    func testEnglishCivicAddressUsesFrenchAddressOrder() {
+        let source = "3505 Steeles Avenue East"
+        let names = LocalizedText(["en": source, "default": source])
+        let french = "3505, avenue Steeles Est"
+        XCTAssertEqual(StreetNameNormalizer.streetLanguage(of: source), "en")
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "fr"), french)
+        XCTAssertEqual(StreetNameNormalizer.spokenName(names, language: "fr"), [.init(text: french, language: "fr")])
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "en"), source)
+        XCTAssertEqual(StreetNameNormalizer.displayName(names, language: "fr", translates: false), source)
+        XCTAssertEqual(StreetNameNormalizer.displayName(.init(), original: "3505, Steeles Avenue East", language: "fr"), french)
+        XCTAssertEqual(StreetNameNormalizer.displayName(.init(), original: "21 Main St. NW", language: "fr"), "21, rue Main NO")
+        XCTAssertEqual(StreetNameNormalizer.displayName(.init(), original: "1st Avenue", language: "fr"), "Avenue 1st")
+        XCTAssertEqual(StreetNameNormalizer.displayName(.init(["en": source, "fr": "Adresse officielle"]), language: "fr"),
+                       "Adresse officielle")
+    }
+
     func testStructuredIntersectionKeepsEachLanguageProvidedByItsSource() throws {
         let bank = try XCTUnwrap(MultilingualStopName(names: ["default": "Bank St", "fr": "Rue de la Banque"]))
         let laurier = try XCTUnwrap(MultilingualStopName(names: ["default": "Laurier Ave W"]))

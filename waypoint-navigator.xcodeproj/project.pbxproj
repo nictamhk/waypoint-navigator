@@ -353,7 +353,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/Configuration/GenerateBuildNumber.sh\"";
+			shellScript = "/bin/sh \"$SRCROOT/Configuration/GenerateBuildNumber.sh\"\n";
 		};
 		AC7200000000000000000007 /* Stamp Build Number */ = {
 			isa = PBXShellScriptBuildPhase;
